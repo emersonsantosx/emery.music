@@ -557,6 +557,39 @@ public class EmeryMusicPlugin extends CordovaPlugin {
         } catch (Exception ignorado) {}
     }
 
+    /* Cache antigo de baixa resolucao sai sozinho na atualizacao:
+       arquivos das versoes anteriores sao apagados na primeira
+       busca de foto, sem o Emerson precisar limpar nada. */
+    private static boolean cacheAntigoLimpo = false;
+    private void limparCacheAntigo(File pasta) {
+        if (cacheAntigoLimpo) return;
+        cacheAntigoLimpo = true;
+        try {
+            File[] arquivos = pasta.listFiles();
+            if (arquivos == null) return;
+            for (File arquivo : arquivos) {
+                String nome = arquivo.getName();
+                if (nome.contains("-v1") || nome.contains("-v2")
+                        || nome.endsWith("-audiodb.json")) {
+                    arquivo.delete();
+                }
+            }
+        } catch (Exception ignorado) {}
+    }
+
+    /* Foto guardada pequena demais nao serve: apaga e busca de novo
+       em alta, em vez de mostrar borrada pra sempre. */
+    private boolean fotoGuardadaBoa(File arquivo, int minimo) {
+        try {
+            BitmapFactory.Options opcoes = new BitmapFactory.Options();
+            opcoes.inJustDecodeBounds = true;
+            BitmapFactory.decodeFile(arquivo.getAbsolutePath(), opcoes);
+            return Math.min(opcoes.outWidth, opcoes.outHeight) >= minimo;
+        } catch (Exception erro) {
+            return false;
+        }
+    }
+
     private boolean marcadorRecente(File marcador) {
         return marcador.exists()
                 && System.currentTimeMillis() - marcador.lastModified() < 7L * 24 * 3600 * 1000;
@@ -577,7 +610,7 @@ public class EmeryMusicPlugin extends CordovaPlugin {
     private static long ultimaChamadaAudioDb = 0;
 
     private JSONObject buscarAudioDb(String nome, File pasta, String chave) {
-        File cache = new File(pasta, chave + "-audiodb.json");
+        File cache = new File(pasta, chave + "-audiodb-v3.json");
         try {
             if (cache.exists() && cache.length() > 0) {
                 byte[] bytes = new byte[(int) cache.length()];
@@ -666,12 +699,17 @@ public class EmeryMusicPlugin extends CordovaPlugin {
         Context contexto = cordova.getActivity().getApplicationContext();
         File pasta = pastaFotos(contexto);
         String chave = chaveArtista(nome);
-        File arquivo = new File(pasta, chave + "-quadrada-v2.jpg");
-        File marcador = new File(pasta, chave + "-quadrada-v2.sem");
+        limparCacheAntigo(pasta);
+        limparCacheAntigo(pasta);
+        File arquivo = new File(pasta, chave + "-quadrada-v3.jpg");
+        File marcador = new File(pasta, chave + "-quadrada-v3.sem");
         try {
             if (arquivo.exists() && arquivo.length() > 0) {
-                retorno.success(lerComoDataUri(arquivo));
-                return;
+                if (fotoGuardadaBoa(arquivo, 600)) {
+                    retorno.success(lerComoDataUri(arquivo));
+                    return;
+                }
+                arquivo.delete();
             }
             if (marcadorRecente(marcador)) { retorno.success(""); return; }
             Bitmap melhor = null;
@@ -777,12 +815,17 @@ public class EmeryMusicPlugin extends CordovaPlugin {
         Context contexto = cordova.getActivity().getApplicationContext();
         File pasta = pastaFotos(contexto);
         String chave = chaveArtista(nome);
-        File marcador = new File(pasta, chave + "-verticais-v2.sem");
+        limparCacheAntigo(pasta);
+        limparCacheAntigo(pasta);
+        File marcador = new File(pasta, chave + "-verticais-v3.sem");
         try {
             List<File> guardadas = new ArrayList<>();
             for (int i = 0; i < 5; i++) {
-                File arquivo = new File(pasta, chave + "-vertical-v2-" + i + ".jpg");
-                if (arquivo.exists() && arquivo.length() > 0) guardadas.add(arquivo);
+                File arquivo = new File(pasta, chave + "-vertical-v3-" + i + ".jpg");
+                if (arquivo.exists() && arquivo.length() > 0) {
+                    if (fotoGuardadaBoa(arquivo, 500)) guardadas.add(arquivo);
+                    else arquivo.delete();
+                }
             }
             if (!guardadas.isEmpty()) {
                 for (File arquivo : guardadas) resultado.put(lerComoDataUri(arquivo));
@@ -803,7 +846,7 @@ public class EmeryMusicPlugin extends CordovaPlugin {
                     Bitmap bitmap = baixarBitmap(url);
                     if (bitmap == null) continue;
                     if (bitmap.getWidth() < 700 || bitmap.getHeight() < 500) continue;
-                    File arquivo = new File(pasta, chave + "-vertical-v2-" + indice + ".jpg");
+                    File arquivo = new File(pasta, chave + "-vertical-v3-" + indice + ".jpg");
                     resultado.put(guardarEDevolver(arquivo, recortar(bitmap, 900, 1600), 86));
                     indice++;
                 }
@@ -814,7 +857,7 @@ public class EmeryMusicPlugin extends CordovaPlugin {
                 if (fotoUrl != null) {
                     Bitmap bitmap = baixarBitmap(fotoUrl);
                     if (bitmap != null) {
-                        File arquivo = new File(pasta, chave + "-vertical-v2-" + indice + ".jpg");
+                        File arquivo = new File(pasta, chave + "-vertical-v3-" + indice + ".jpg");
                         resultado.put(guardarEDevolver(arquivo, recortar(bitmap, 900, 1600), 86));
                         indice++;
                     }
@@ -825,7 +868,7 @@ public class EmeryMusicPlugin extends CordovaPlugin {
                 for (String url : urls) {
                     Bitmap bitmap = baixarBitmap(url);
                     if (bitmap == null) continue;
-                    File arquivo = new File(pasta, chave + "-vertical-v2-" + indice + ".jpg");
+                    File arquivo = new File(pasta, chave + "-vertical-v3-" + indice + ".jpg");
                     resultado.put(guardarEDevolver(arquivo, recortar(bitmap, 900, 1600), 86));
                     indice++;
                 }

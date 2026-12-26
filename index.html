@@ -417,22 +417,23 @@
         -webkit-overflow-scrolling: touch; scrollbar-width: none;
       }
       .letra-vazia.plana::-webkit-scrollbar { display: none; }
-      /* Aba de generos: lista propria, sem lotar a aba de musicas. */
+      /* Aba de generos no padrao Apple Music: lista limpa, nome a
+         esquerda, contagem discreta e seta pequena a direita, com
+         divisor fino entre linhas. Nada de icone gigante: o svg da
+         seta tem tamanho fixo aqui, senao ele estica e espreme o
+         texto, que foi o defeito da 0.2.3. */
+      .lista-generos { border-top: 1px solid var(--linha, rgba(127,127,127,.22)); }
       .genero-linha {
-        display: flex; align-items: center; gap: 14px; width: 100%;
-        min-height: 68px; padding: 10px 14px; border-radius: 18px;
-        text-align: left; transition: background .16s ease, transform .1s ease;
+        display: flex; align-items: center; gap: 10px; width: 100%;
+        min-height: 56px; padding: 8px 4px 8px 2px;
+        border-bottom: 1px solid var(--linha, rgba(127,127,127,.22));
+        text-align: left; transition: background .16s ease;
       }
-      .genero-linha:active { background: var(--superficie2); transform: scale(.99); }
-      .genero-icone {
-        width: 46px; height: 46px; border-radius: 14px; flex: none;
-        display: grid; place-items: center; color: #fff;
-      }
-      .genero-icone svg { width: 22px; height: 22px; }
-      .genero-textos { flex: 1; min-width: 0; }
-      .genero-textos .nome { display: block; font-size: 16.5px; font-weight: 700; letter-spacing: -.012em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-      .genero-textos .quem { display: block; margin-top: 2px; font-size: 13px; font-weight: 500; color: var(--texto2); }
-      .genero-linha .seta { width: 18px; height: 18px; color: var(--texto3); flex: none; }
+      .genero-linha:active { background: var(--superficie2); }
+      .genero-textos { flex: 1 1 auto; min-width: 0; }
+      .genero-textos .nome { display: block; font-size: 17px; font-weight: 600; letter-spacing: -.012em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .genero-contagem { flex: none; font-size: 13.5px; font-weight: 500; color: var(--texto2); white-space: nowrap; }
+      .genero-linha > svg { width: 16px; height: 16px; min-width: 16px; color: var(--texto3); flex: none; }
 
       /* Detalhe de álbum, artista e playlist */
       .detalhe-topo { position: relative; margin: 6px -20px 0; padding: 0 20px; }
@@ -2562,18 +2563,13 @@
             + '<p class="sub-tela">' + generosDetalhe.length + " gêneros · "
             + contagemMusicas(MUSICAS.length) + "</p>"
             + '<div class="secao" style="margin-top:20px">'
-            + '<div class="lista-musicas" id="listaGeneros"></div></div>';
+            + '<div class="lista-generos" id="listaGeneros"></div></div>';
           montarEmLotes(document.getElementById("listaGeneros"), generosDetalhe, 40, 40,
             function (g, indice) {
-              var cores = PALETA_ARTISTA[resumoTexto(g.nome) % PALETA_ARTISTA.length];
               return '<button class="genero-linha" type="button" data-genero-abrir="'
                 + escapar(g.nome) + '" aria-label="Abrir gênero ' + escapar(g.nome) + '">'
-                + '<span class="genero-icone" style="background:linear-gradient(135deg,'
-                + cores[0] + "," + cores[1] + ')">'
-                + '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18.2V6l10-2v11.6"/><circle cx="6.4" cy="18.2" r="2.6"/><circle cx="16.4" cy="15.6" r="2.6"/></svg></span>'
-                + '<span class="genero-textos"><span class="nome">' + escapar(g.nome) + "</span>"
-                + '<span class="quem">' + contagemMusicas(g.qtd) + " · "
-                + duracaoTotal(musicasPorGenero[g.nome] || []) + "</span></span>"
+                + '<span class="genero-textos"><span class="nome">' + escapar(g.nome) + "</span></span>"
+                + '<span class="genero-contagem">' + contagemMusicas(g.qtd) + "</span>"
                 + ICONES.seta + "</button>";
             });
         }
@@ -2912,7 +2908,7 @@
             + '<div class="config-grupo"><h3>Sobre</h3><div class="config-cartao">'
             + '<div class="sobre-marca">'
             + '<div class="marca"><span class="leve">eme</span><span class="forte">ry</span><span class="ponto">.</span><span class="music">music</span></div>'
-            + "<p>Versão 0.2.3</p>"
+            + "<p>Versão 0.2.4</p>"
             + "</div>"
             + "</div></div>";
           ligarConfig();
@@ -3197,11 +3193,35 @@
           if (trilho && trilho.clientWidth) larguraTrilho = trilho.clientWidth;
         }
         function desenharProgresso(forcarAncora) {
-          if (forcarAncora || ancoraPosicao === null
-              || Math.abs(estado.posicao - posicaoContinua()) > 0.35) {
+          var agoraAncora = performance.now();
+          if (forcarAncora || ancoraPosicao === null) {
             ancoraPosicao = estado.posicao;
-            ancoraEm = performance.now();
+            ancoraEm = agoraAncora;
             pisoPosicaoContinua = null;
+          } else if (estado.tocando && !arrastando) {
+            /* Correcao suave da ancora: o nativo avisa a posicao a
+               cada 500ms e ela pode vir um fio atras da extrapolada.
+               Reancorar de uma vez fazia a letra voltar pra tras e
+               piscar/saltar a cada aviso. Agora o erro pequeno e
+               absorvido aos poucos, sem nunca recuar: se estamos
+               adiantados, a ancora anda um fio mais devagar ate o
+               nativo alcancar; se atrasados, avanca um fio. Salto
+               grande de verdade (busca) continua forcando acima. */
+            var continua = posicaoContinua(agoraAncora);
+            var erro = estado.posicao - continua;
+            if (Math.abs(erro) > 1.2) {
+              ancoraPosicao = estado.posicao;
+              ancoraEm = agoraAncora;
+              pisoPosicaoContinua = null;
+            } else if (Math.abs(erro) > 0.02) {
+              var ajuste = Math.max(-0.06, Math.min(0.06, erro * 0.25));
+              ancoraPosicao = continua + ajuste;
+              ancoraEm = agoraAncora;
+              if (pisoPosicaoContinua !== null
+                  && ancoraPosicao < pisoPosicaoContinua) {
+                ancoraPosicao = pisoPosicaoContinua;
+              }
+            }
           }
           if (!larguraTrilho
               && document.body.classList.contains("reprodutor-aberto")) {
@@ -3998,6 +4018,16 @@
             : 0;
           if (!cancelado && (arrasto.dy > 130
               || (arrasto.dy > 44 && velocidade > 0.55))) {
+            if (document.body.classList.contains("letras-abertas")) {
+              reprodutorArrastoEl.classList.remove("arrastando-reprodutor");
+              reprodutorArrastoEl.style.removeProperty("transform");
+              reprodutorArrastoEl.style.removeProperty("border-radius");
+              document.body.classList.remove("arrastando-reprodutor");
+              document.body.style.removeProperty("--revelar");
+              fecharLetras();
+              vibrar();
+              return;
+            }
             fecharReprodutorTela(true);
             vibrar();
             return;
@@ -5083,7 +5113,7 @@
               trocaDeMusicaLetra = false;
             } else if (trocaDeMusicaLetra
                 || (ultimoTempoPintado !== null
-                  && Math.abs(tempoReal - ultimoTempoPintado) > 0.35)) {
+                  && Math.abs(tempoReal - ultimoTempoPintado) > 1.2)) {
               /* Salto de tempo: volta do ciclo, troca de musica ou busca.
                  Volta do ciclo, troca e pulo pra muito longe cruzam
                  desvanecendo; busca perto desliza com as molas ate la. */
@@ -5247,6 +5277,7 @@
           arrastoLetra.ultimoY = evento.clientY;
           arrastoLetra.ultimoT = performance.now();
           arrastoLetra.moveu = false;
+          arrastoLetra.fechando = false;
           manualLetra.arrastando = true;
           manualLetra.fase = "";
           manualLetra.v = 0;
@@ -5269,6 +5300,23 @@
           }
           if (!arrastoLetra.moveu) return;
           evento.preventDefault();
+          /* Arrastar pra baixo alem do topo da letra fecha a letra e
+             volta ao reprodutor, como arrastar o reprodutor pra
+             baixo. So depois de a rolagem manual ja estar no limite
+             de cima e o dedo continuar descendo, pra nao brigar com
+             a rolagem normal da letra. */
+          if (!arrastoLetra.fechando && dy > 0
+              && arrastoLetra.x0 + dy > limitesManual.max + 110) {
+            arrastoLetra.fechando = true;
+            suprimirCliqueAte = performance.now() + 500;
+            manualLetra.arrastando = false;
+            manualLetra.fase = "retorno";
+            letrasJanela.classList.remove("arrastando");
+            fecharLetras();
+            vibrar();
+            return;
+          }
+          if (arrastoLetra.fechando) return;
           var exibido = borrachaManual(arrastoLetra.x0 + dy);
           deslocarLinhas(exibido - manualLetra.x);
           manualLetra.x = exibido;
@@ -5593,7 +5641,7 @@
             if (!art || art.foto) { delete buscandoFoto[art && art.id]; continue; }
             fotosArtistaAtivas += 1;
             (function (artistaAtual) {
-              var chave = "emery-music:foto:v2:" + slugTexto(artistaAtual.nome);
+              var chave = "emery-music:foto:v3:" + slugTexto(artistaAtual.nome);
               var ponte = nativo();
               var pedido = ponte && ponte.fotoArtista
                 ? ponte.fotoArtista(artistaAtual.nome)
@@ -5623,10 +5671,25 @@
             })(art);
           }
         }
+        var cacheFotoAntigoLimpo = false;
+        function limparCacheFotoAntigo() {
+          if (cacheFotoAntigoLimpo) return;
+          cacheFotoAntigoLimpo = true;
+          try {
+            var remover = [];
+            for (var i = 0; i < localStorage.length; i++) {
+              var k = localStorage.key(i);
+              if (k && (k.indexOf("emery-music:foto:v1:") === 0
+                  || k.indexOf("emery-music:foto:v2:") === 0)) remover.push(k);
+            }
+            remover.forEach(function (k) { localStorage.removeItem(k); });
+          } catch (erro) {}
+        }
         function buscarFotoArtista(art, prioridade) {
+          limparCacheFotoAntigo();
           if (!art || art.foto || buscandoFoto[art.id]) return;
           if (art.nome === "Artista desconhecido") return;
-          var chave = "emery-music:foto:v2:" + slugTexto(art.nome);
+          var chave = "emery-music:foto:v3:" + slugTexto(art.nome);
           var guardada = null;
           try { guardada = localStorage.getItem(chave); } catch (erro) {}
           if (guardada) {
@@ -6900,7 +6963,7 @@
             if (typeof evento.posicao === "number" && !arrastando) {
               var diferenca = Math.abs(evento.posicao - posicaoContinua());
               estado.posicao = evento.posicao;
-              desenharProgresso(diferenca > 0.45);
+              desenharProgresso(diferenca > 1.2);
             }
             if (mudouPlay) {
               desenharPlay();
