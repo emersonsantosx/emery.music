@@ -219,7 +219,7 @@ private fun SizedImage(model: Any?, sizePx: Int, modifier: Modifier = Modifier, 
     val request = remember(model, sizePx) {
         ImageRequest.Builder(context)
             .data(model)
-            .size(sizePx)
+            .size(sizePx, sizePx)
             .crossfade(false)
             .memoryCacheKey("$model@$sizePx")
             .diskCacheKey("$model@$sizePx")
