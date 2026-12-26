@@ -9,3 +9,18 @@ plugins {
 
 
 
+
+// Diagnostico temporario: imprime os erros de compilacao como anotacoes.
+gradle.projectsEvaluated {
+    tasks.getByPath(":app:assembleDebug").doFirst {
+        val proc = ProcessBuilder(
+            "gradle", ":app:compileDebugKotlin", "--console=plain", "--no-daemon"
+        ).directory(rootDir).redirectErrorStream(true).start()
+        proc.inputStream.bufferedReader().forEachLine { line ->
+            if (line.startsWith("e:") || line.contains("error:")) {
+                println("::error::$line")
+            }
+        }
+        proc.waitFor()
+    }
+}
