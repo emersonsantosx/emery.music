@@ -56,6 +56,9 @@ public class EmeryMusicPlugin extends CordovaPlugin {
             case "listSongs":
                 cordova.getThreadPool().execute(() -> listarMusicas(retorno));
                 return true;
+            case "pickFolder":
+                selecionarPasta(retorno);
+                return true;
             case "cover":
                 cordova.getThreadPool().execute(() -> capa(args, retorno));
                 return true;
@@ -100,6 +103,99 @@ public class EmeryMusicPlugin extends CordovaPlugin {
             default:
                 return false;
         }
+    }
+
+
+    private CallbackContext retornoPasta;
+    private static final int PEDIDO_PASTA = 4103;
+
+    @Override
+    public void onActivityResult(int codigo, int resultado, Intent dados) {
+        super.onActivityResult(codigo, resultado, dados);
+        if (codigo != PEDIDO_PASTA || retornoPasta == null) return;
+        CallbackContext retorno = retornoPasta;
+        retornoPasta = null;
+        if (resultado != android.app.Activity.RESULT_OK || dados == null || dados.getData() == null) {
+            retorno.success(0);
+            return;
+        }
+        Uri pasta = dados.getData();
+        try {
+            cordova.getActivity().getContentResolver().takePersistableUriPermission(
+                    pasta, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        } catch (Exception ignored) {}
+        cordova.getActivity().getSharedPreferences("emery-music", Context.MODE_PRIVATE)
+                .edit().putString("pasta", pasta.toString()).apply();
+        retorno.success(1);
+    }
+
+    private void selecionarPasta(CallbackContext retorno) {
+        retornoPasta = retorno;
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
+                | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+        cordova.startActivityForResult(this, intent, PEDIDO_PASTA);
+    }
+
+    private JSONArray listarDaPasta(Context contexto, Uri pasta) throws Exception {
+        JSONArray musicas = new JSONArray();
+        java.util.ArrayDeque<Uri> fila = new java.util.ArrayDeque<>();
+        fila.add(android.provider.DocumentsContract.buildChildDocumentsUriUsingTree(
+                pasta, android.provider.DocumentsContract.getTreeDocumentId(pasta)));
+        int contador = 0;
+        while (!fila.isEmpty() && contador < 5000) {
+            Uri filhos = fila.poll();
+            try (Cursor c = contexto.getContentResolver().query(filhos,
+                    new String[]{android.provider.DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                            android.provider.DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                            android.provider.DocumentsContract.Document.COLUMN_MIME_TYPE,
+                            android.provider.DocumentsContract.Document.COLUMN_LAST_MODIFIED},
+                    null, null, null)) {
+                if (c == null) continue;
+                while (c.moveToNext()) {
+                    String docId = c.getString(0);
+                    String nome = c.getString(1);
+                    String mime = c.getString(2);
+                    Uri doc = android.provider.DocumentsContract.buildDocumentUriUsingTree(pasta, docId);
+                    if (android.provider.DocumentsContract.Document.MIME_TYPE_DIR.equals(mime)) {
+                        fila.add(android.provider.DocumentsContract.buildChildDocumentsUriUsingTree(pasta, docId));
+                        continue;
+                    }
+                    if (mime == null || !mime.startsWith("audio/")) continue;
+                    android.media.MediaMetadataRetriever r = new android.media.MediaMetadataRetriever();
+                    try {
+                        r.setDataSource(contexto, doc);
+                        String titulo = r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_TITLE);
+                        String artista = r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_ARTIST);
+                        String album = r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_ALBUM);
+                        String ano = r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_YEAR);
+                        String genero = r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_GENRE);
+                        String faixa = r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_CD_TRACK_NUMBER);
+                        String dur = r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION);
+                        long durMs = dur == null ? 0 : Long.parseLong(dur);
+                        if (durMs <= 0) continue;
+                        JSONObject m = new JSONObject();
+                        m.put("id", Math.abs(docId.hashCode()));
+                        m.put("titulo", limpar(titulo != null ? titulo : nome));
+                        m.put("artista", limpar(artista));
+                        m.put("album", limpar(album));
+                        m.put("albumId", Math.abs(((artista==null?"":artista)+(album==null?"":album)).hashCode()));
+                        m.put("ano", ano == null ? 0 : Integer.parseInt(ano.substring(0, Math.min(4, ano.length()))));
+                        m.put("genero", limpar(genero));
+                        m.put("duracao", durMs / 1000.0);
+                        m.put("faixa", faixa == null ? 0 : Integer.parseInt(faixa.split("/")[0]));
+                        m.put("adicionadaEm", c.getLong(3) / 1000);
+                        m.put("uri", doc.toString());
+                        musicas.put(m);
+                        contador++;
+                    } catch (Exception ignored) {
+                    } finally {
+                        try { r.release(); } catch (Exception ignored) {}
+                    }
+                }
+            }
+        }
+        return musicas;
     }
 
     /* ---------------- Permissoes ---------------- */
@@ -159,6 +255,14 @@ public class EmeryMusicPlugin extends CordovaPlugin {
 
     private void listarMusicas(CallbackContext retorno) {
         Context contexto = cordova.getActivity().getApplicationContext();
+        String pastaSalva = contexto.getSharedPreferences("emery-music", Context.MODE_PRIVATE)
+                .getString("pasta", "");
+        if (!pastaSalva.isEmpty()) {
+            try {
+                JSONArray daPasta = listarDaPasta(contexto, Uri.parse(pastaSalva));
+                if (daPasta.length() > 0) { retorno.success(daPasta); return; }
+            } catch (Exception ignored) {}
+        }
         JSONArray musicas = new JSONArray();
 
         boolean temGenero = Build.VERSION.SDK_INT >= 30;

@@ -1728,6 +1728,7 @@
           pedirPermissaoNotificacao: function () { return chamar("requestNotification"); },
           abrirConfiguracoes: function () { return chamar("openSettings"); },
           listarMusicas: function () { return chamar("listSongs"); },
+          selecionarPasta: function () { return chamar("pickFolder"); },
           capa: function (albumId, musicaId) { return chamar("cover", [albumId, musicaId]); },
           tocar: function (faixa) { return chamar("play", [faixa]); },
           pausar: function () { return chamar("pause"); },
@@ -2146,7 +2147,8 @@
           if (bibliotecaEstado === "erro") {
             return '<div class="busca-vazia"><div class="grande">A leitura demorou demais</div>'
               + "<p>Não conseguimos ler suas músicas agora. Tente de novo.</p>"
-              + '<button class="botao-acao principal" type="button" data-recarregar>Tentar de novo</button></div>';
+              + '<button class="botao-acao principal" type="button" data-recarregar>Tentar de novo</button>'
+              + '<div><button class="botao-acao" type="button" data-pasta style="margin-top:10px">Selecionar pasta das músicas</button></div></div>';
           }
           if (bibliotecaEstado === "sem-aparelho") {
             return '<div class="busca-vazia"><div class="grande">Sua biblioteca mora no aparelho</div>'
@@ -2154,7 +2156,8 @@
           }
           return '<div class="busca-vazia"><div class="grande">Nenhuma música por aqui ainda</div>'
             + "<p>Quando você colocar músicas no aparelho, elas aparecem aqui com artista, álbum e capa.</p>"
-            + '<button class="botao-acao" type="button" data-recarregar>Ler de novo</button></div>';
+            + '<button class="botao-acao principal" type="button" data-pasta>Selecionar pasta das músicas</button>'
+            + '<div><button class="botao-acao" type="button" data-recarregar style="margin-top:10px">Ler de novo</button></div></div>';
         }
         function bibliotecaVazia() {
           return bibliotecaEstado !== "pronta" || !MUSICAS.length;
@@ -2589,10 +2592,16 @@
             + '<span class="seta">' + ICONES.seta + "</span></button>"
             + "</div></div>"
 
+            + '<div class="config-grupo"><h3>Biblioteca</h3><div class="config-cartao">'
+            + '<button class="config-linha" type="button" data-pasta>'
+            + iconeConfig("#0066ff", '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/>')
+            + '<span class="config-textos"><span class="nome">Pasta das músicas</span></span>'
+            + '<span class="seta">' + ICONES.seta + "</span></button>"
+            + "</div></div>"
             + '<div class="config-grupo"><h3>Sobre</h3><div class="config-cartao">'
             + '<div class="sobre-marca">'
             + '<div class="marca"><span class="leve">eme</span><span class="forte">ry</span><span class="ponto">.</span><span class="music">music</span></div>'
-            + "<p>Versão 0.2.0</p>"
+            + "<p>Versão 0.2.1</p>"
             + "</div>"
             + "</div></div>";
           ligarConfig();
@@ -6086,6 +6095,16 @@
           if (alvo.closest("[data-permissao]") || alvo.closest("[data-recarregar]")) {
             vibrar();
             carregarBiblioteca();
+            return;
+          }
+          if (alvo.closest("[data-pasta]")) {
+            vibrar();
+            var pontePasta = nativo();
+            if (pontePasta && pontePasta.selecionarPasta) {
+              pontePasta.selecionarPasta().then(function (ok) {
+                if (ok) carregarBiblioteca();
+              }).catch(function () {});
+            }
             return;
           }
           if (alvo.closest("[data-abrir-configuracoes]")) {
