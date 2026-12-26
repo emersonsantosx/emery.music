@@ -2617,10 +2617,9 @@ private fun LyricsView(
     var manualToken by remember(song.id) { mutableIntStateOf(0) }
     var lastManualMs by remember(song.id) { mutableLongStateOf(0L) }
     suspend fun scrollToLine(index: Int) {
-        listState.animateScrollToItem(
-            (index - 1).coerceAtLeast(0), 0,
-            spring(dampingRatio = 0.92f, stiffness = 105f)
-        )
+        // A rolagem animada da lista ja e por mola; o que faltava era
+        // nao brigar com o dedo nem contar rolagem como toque.
+        listState.animateScrollToItem((index - 1).coerceAtLeast(0))
     }
     LaunchedEffect(manual, manualToken) {
         if (manual) {
