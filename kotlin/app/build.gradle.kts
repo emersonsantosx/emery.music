@@ -25,10 +25,11 @@ android {
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
         debug {
-            isMinifyEnabled = true
-            isShrinkResources = true
+            // R8 no debug derrubou o build 0.3.2; o ganho de fluidez vem de
+            // isDebuggable = false, sem as checagens do Compose em runtime.
+            isMinifyEnabled = false
+            isShrinkResources = false
             isDebuggable = false
-            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
     }
     compileOptions {
