@@ -8,6 +8,8 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.graphics.BitmapFactory
+import android.media.MediaMetadataRetriever
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -119,6 +121,8 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
@@ -194,6 +198,104 @@ private object ThemeState {
 }
 private val PhotoColor = Color(0xFF7A3A20)
 private val PhotoLight = Color(0xFFE8A06A)
+
+/**
+ * Cor predominante do album tocando, estilo Samsung Music: o app inteiro
+ * e tingido por ela, fundo, destaques, barra de baixo, mini player e
+ * opcoes de destaque, com transicao suave ao trocar de musica. Sem
+ * musica, volta ao quente aprovado no escuro e ao azul emery no claro.
+ * A marca ry continua azul: identidade nao muda com o album.
+ */
+private object TintState {
+    var accent by mutableStateOf(PhotoLight)
+    var deep by mutableStateOf(PhotoColor)
+    var active by mutableStateOf(false)
+}
+
+private val albumTintCache = mutableMapOf<String, Color?>()
+
+/** Extrai a cor predominante da capa amostrando pixels saturados. */
+private fun extractAlbumColor(context: Context, song: Song): Color? {
+    synchronized(albumTintCache) {
+        if (albumTintCache.containsKey(song.albumKey)) return albumTintCache[song.albumKey]
+    }
+    var result: Color? = null
+    try {
+        val bytes: ByteArray? = song.albumArtUri?.let { uri ->
+            context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+        } ?: run {
+            val retriever = MediaMetadataRetriever()
+            try {
+                retriever.setDataSource(context, song.uri)
+                retriever.embeddedPicture
+            } catch (_: Exception) { null } finally {
+                try { retriever.release() } catch (_: Exception) {}
+            }
+        }
+        if (bytes != null) {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+            var sample = 1
+            while (bounds.outWidth / (sample * 2) >= 96 && bounds.outHeight / (sample * 2) >= 96) sample *= 2
+            val bitmap = BitmapFactory.decodeByteArray(
+                bytes, 0, bytes.size,
+                BitmapFactory.Options().apply { inSampleSize = sample }
+            )
+            if (bitmap != null) {
+                var rSum = 0.0; var gSum = 0.0; var bSum = 0.0; var wSum = 0.0
+                val hsv = FloatArray(3)
+                var y = 0
+                while (y < bitmap.height) {
+                    var x = 0
+                    while (x < bitmap.width) {
+                        val pixel = bitmap.getPixel(x, y)
+                        val r = android.graphics.Color.red(pixel)
+                        val g = android.graphics.Color.green(pixel)
+                        val b = android.graphics.Color.blue(pixel)
+                        android.graphics.Color.RGBToHSV(r, g, b, hsv)
+                        if (hsv[1] > 0.18f && hsv[2] in 0.12f..0.97f) {
+                            val w = hsv[1] * hsv[1] * (1f - kotlin.math.abs(hsv[2] - 0.55f))
+                            rSum += r * w; gSum += g * w; bSum += b * w; wSum += w
+                        }
+                        x += 2
+                    }
+                    y += 2
+                }
+                bitmap.recycle()
+                if (wSum > 1.0) {
+                    result = Color(
+                        (rSum / wSum).toInt().coerceIn(0, 255),
+                        (gSum / wSum).toInt().coerceIn(0, 255),
+                        (bSum / wSum).toInt().coerceIn(0, 255)
+                    )
+                }
+            }
+        }
+    } catch (_: Exception) {
+        result = null
+    }
+    synchronized(albumTintCache) { albumTintCache[song.albumKey] = result }
+    return result
+}
+
+private fun adjustedTint(raw: Color?, light: Boolean, deep: Boolean): Color {
+    if (raw == null) {
+        return if (deep) PhotoColor else if (light) Blue else PhotoLight
+    }
+    val hsv = FloatArray(3)
+    android.graphics.Color.RGBToHSV(
+        (raw.red * 255).toInt(), (raw.green * 255).toInt(), (raw.blue * 255).toInt(), hsv
+    )
+    if (hsv[1] < 0.14f) return if (deep) PhotoColor else if (light) Blue else PhotoLight
+    hsv[1] = if (deep) hsv[1].coerceIn(0.45f, 0.80f) else hsv[1].coerceIn(0.50f, 0.85f)
+    hsv[2] = when {
+        deep && light -> hsv[2].coerceIn(0.62f, 0.86f)
+        deep -> hsv[2].coerceIn(0.30f, 0.52f)
+        light -> hsv[2].coerceIn(0.48f, 0.70f)
+        else -> hsv[2].coerceIn(0.78f, 0.96f)
+    }
+    return Color(android.graphics.Color.HSVToColor(hsv))
+}
 // Manrope, a mesma fonte da versao aprovada, baixada uma vez pelo Google Fonts.
 private val ManropeProvider = GoogleFont.Provider(
     providerAuthority = "com.google.android.gms.fonts",
@@ -641,6 +743,28 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
     // fica iluminada como se ainda estivesse reproduzindo.
     val highlightId = if (miniClosed) Long.MIN_VALUE else pb.currentId
 
+    // Tinta do album tocando: extrai fora da thread principal, guarda em
+    // cache por album e anima a troca de cor do app inteiro. Fechar o
+    // card volta a cor aprovada, como o destaque da musica.
+    val tintSong = if (miniClosed) null else currentSong
+    var rawTint by remember { mutableStateOf<Color?>(null) }
+    LaunchedEffect(tintSong?.albumKey) {
+        rawTint = tintSong?.let { song ->
+            withContext(Dispatchers.IO) { extractAlbumColor(context, song) }
+        }
+    }
+    val targetAccent = adjustedTint(if (tintSong == null) null else rawTint, ThemeState.light, deep = false)
+    val targetDeep = adjustedTint(if (tintSong == null) null else rawTint, ThemeState.light, deep = true)
+    LaunchedEffect(targetAccent, targetDeep) {
+        TintState.active = tintSong != null && rawTint != null
+        val fromAccent = TintState.accent
+        val fromDeep = TintState.deep
+        Animatable(0f).animateTo(1f, tween(720)) {
+            TintState.accent = lerp(fromAccent, targetAccent, value)
+            TintState.deep = lerp(fromDeep, targetDeep, value)
+        }
+    }
+
     val searchResults = remember(songs, query, searchOpen) {
         if (!searchOpen || query.isBlank()) emptyList()
         else {
@@ -657,7 +781,7 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
             Box(
                 modifier = Modifier.fillMaxSize().background(
                     Brush.radialGradient(
-                        colors = listOf(PhotoColor.copy(alpha = 0.44f), Color.Transparent),
+                        colors = listOf(TintState.deep.copy(alpha = if (ThemeState.light) 0.30f else 0.46f), Color.Transparent),
                         center = Offset(980f, -60f), radius = 780f
                     )
                 )
@@ -665,12 +789,22 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
             Box(
                 modifier = Modifier.fillMaxSize().background(
                     Brush.radialGradient(
-                        colors = listOf(PhotoLight.copy(alpha = 0.22f), Color.Transparent),
+                        colors = listOf(TintState.accent.copy(alpha = if (ThemeState.light) 0.16f else 0.22f), Color.Transparent),
                         center = Offset(40f, -90f), radius = 640f
                     )
                 )
             )
         }
+        // Veu da cor do album descendo pela tela, sem competir com o texto.
+        Box(
+            modifier = Modifier.fillMaxSize().background(
+                Brush.verticalGradient(
+                    0f to TintState.deep.copy(alpha = if (ThemeState.light) 0.10f else 0.16f),
+                    0.42f to TintState.deep.copy(alpha = if (ThemeState.light) 0.04f else 0.06f),
+                    0.75f to Color.Transparent
+                )
+            )
+        )
         // Conteudo rola por baixo do cabecalho e da barra, como no aprovado.
         val screenKey = "${tab.name}|${detail?.toString() ?: ""}|$searchOpen"
         val screenEnter = remember(screenKey) { Animatable(0f) }
@@ -792,17 +926,33 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
             }
         }
         if (detail !is Detail.Artist) {
-            Column(
+            // Veu unico do topo, nos dois temas: antes eram tres
+            // gradientes empilhados, o do cabecalho, o da coluna e o da
+            // cauda, e cada emenda desenhava uma linha de corte ao rolar,
+            // pior ainda no escuro, com o texto fantasma atras da marca.
+            // Agora e um gradiente so, quase opaco na zona da marca e
+            // desvanecendo numa cauda longa, na cor do fundo ja tingida
+            // pelo album para a emenda com o brilho do topo nao aparecer.
+            val scrimBase = lerp(
+                ThemeState.colors.bg, TintState.deep,
+                if (ThemeState.light) 0.10f else 0.18f
+            )
+            Box(
                 modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth()
+                    .height(topPad + 72.dp)
                     .background(
                         Brush.verticalGradient(
-                            listOf(
-                                ThemeState.colors.bg.copy(alpha = 0.94f),
-                                ThemeState.colors.bg.copy(alpha = 0.78f),
-                                Color.Transparent
-                            )
+                            0f to scrimBase.copy(alpha = 0.98f),
+                            0.52f to scrimBase.copy(alpha = 0.96f),
+                            0.68f to scrimBase.copy(alpha = 0.82f),
+                            0.82f to scrimBase.copy(alpha = 0.48f),
+                            0.93f to scrimBase.copy(alpha = 0.18f),
+                            1f to Color.Transparent
                         )
                     )
+            )
+            Column(
+                modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth()
             ) {
                 Header(
                     searchOpen = searchOpen,
@@ -827,7 +977,7 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                             .background(ThemeState.colors.surface)
                             .border(
                                 1.dp,
-                                if (query.isNotEmpty()) PhotoLight.copy(alpha = 0.65f) else ThemeState.colors.line,
+                                if (query.isNotEmpty()) TintState.accent.copy(alpha = 0.65f) else ThemeState.colors.line,
                                 RoundedCornerShape(16.dp)
                             )
                             .padding(start = 16.dp, end = 8.dp),
@@ -839,7 +989,7 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                             onValueChange = { query = it },
                             singleLine = true,
                             textStyle = TextStyle(color = ThemeState.colors.text, fontSize = 16.sp, fontWeight = FontWeight.Medium, fontFamily = EmeryFont),
-                            cursorBrush = SolidColor(PhotoLight),
+                            cursorBrush = SolidColor(TintState.accent),
                             modifier = Modifier.weight(1f).padding(start = 11.dp),
                             decorationBox = { inner ->
                                 if (query.isEmpty()) Text("Músicas, álbuns e artistas", color = ThemeState.colors.faint, fontSize = 16.sp, fontWeight = FontWeight.Medium, fontFamily = EmeryFont)
@@ -856,42 +1006,47 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                         }
                     }
                 }
-                // Cauda do desvanecimento do topo: a lista some suave
-                // sob o cabecalho, sem a linha seca de recorte.
-                Box(
-                    modifier = Modifier.fillMaxWidth().height(38.dp)
-                        .background(
-                            Brush.verticalGradient(
-                                listOf(
-                                    ThemeState.colors.bg.copy(alpha = 0.66f),
-                                    Color.Transparent
-                                )
-                            )
-                        )
-                )
             }
         }
         // Desvanecimento da base: o conteudo some suave sob o mini
         // player e a barra, sem corte seco nem faixa branca vazia.
+        val baseBase = lerp(
+            ThemeState.colors.bg, TintState.deep,
+            if (ThemeState.light) 0.08f else 0.14f
+        )
         Box(
             modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()
-                .height(bottomPad + 42.dp)
+                .height(bottomPad + 72.dp)
                 .background(
                     Brush.verticalGradient(
                         0f to Color.Transparent,
-                        0.45f to ThemeState.colors.bg.copy(alpha = 0.55f),
-                        1f to ThemeState.colors.bg.copy(alpha = 0.96f)
+                        0.38f to baseBase.copy(alpha = 0.42f),
+                        0.62f to baseBase.copy(alpha = 0.78f),
+                        0.82f to baseBase.copy(alpha = 0.96f),
+                        1f to baseBase
                     )
                 )
         )
-        Column(modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()) {
+        val screenHeightPx = with(LocalDensity.current) {
+            LocalConfiguration.current.screenHeightDp.dp.toPx()
+        }
+        val playerFraction = (playerDrag / screenHeightPx).coerceIn(0f, 1f)
+        Column(
+            modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                .graphicsLayer {
+                    if (playerOpen) {
+                        alpha = (playerFraction * 2.4f).coerceIn(0f, 1f)
+                        translationY = (1f - (playerFraction * 2.4f).coerceIn(0f, 1f)) * 46f
+                    }
+                }
+        ) {
             AnimatedVisibility(
                 visible = currentSong != null && !miniClosed && (!playerOpen || playerDrag > 0f),
                 enter = fadeIn(spring(dampingRatio = 0.9f, stiffness = 320f)) +
                     slideInVertically(spring(dampingRatio = 0.82f, stiffness = 320f)) { it / 2 },
                 exit = fadeOut(tween(220)) + slideOutVertically(tween(220)) { it / 2 }
             ) {
-                if (currentSong != null) Box(modifier = Modifier.alpha(if (playerOpen) (playerDrag / 240f).coerceIn(0f, 1f) else 1f)) {
+                if (currentSong != null) Box {
                     MiniPlayer(
                         song = currentSong,
                         pb = pb,
@@ -908,6 +1063,14 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
         }
 
         if (playerOpen && currentSong != null) {
+            val playerScrim by animateFloatAsState(
+                targetValue = if (playerDrag > 0f) (1f - playerFraction * 1.5f).coerceIn(0f, 1f) else 1f,
+                animationSpec = tween(320), label = "veu-reprodutor"
+            )
+            Box(
+                modifier = Modifier.fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.38f * playerScrim))
+            )
             PlayerScreen(
                 song = currentSong,
                 pb = pb,
@@ -943,7 +1106,10 @@ private fun BottomBar(tab: Tab, detailOpen: Boolean, onSelect: (Tab) -> Unit) {
     // .barra-inferior + .nav-item do aprovado: vidro, linha no topo,
     // icone de linha 23dp, ativo sobe e cresce um fio na cor clara,
     // rotulo 11sp bold. Sem pilula do Material.
-    Column(modifier = Modifier.fillMaxWidth().background(ThemeState.colors.glass)) {
+    Column(
+        modifier = Modifier.fillMaxWidth()
+            .background(lerp(ThemeState.colors.glass, TintState.deep.copy(alpha = 0.55f), if (TintState.active) 0.30f else 0f))
+    ) {
         Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(ThemeState.colors.line))
         Row(
             modifier = Modifier.fillMaxWidth().navigationBarsPadding()
@@ -959,9 +1125,7 @@ private fun BottomBar(tab: Tab, detailOpen: Boolean, onSelect: (Tab) -> Unit) {
                     verticalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
                     val iconColor by animateColorAsState(
-                        if (active) {
-                            if (ThemeState.light) Blue else PhotoLight
-                        } else ThemeState.colors.faint,
+                        if (active) TintState.accent else ThemeState.colors.faint,
                         spring(dampingRatio = 0.9f, stiffness = 380f), label = "nav-icone"
                     )
                     val iconScale by animateFloatAsState(
@@ -1002,7 +1166,6 @@ private fun Header(searchOpen: Boolean = false, settingsOpen: Boolean = false, o
     // .cabecalho + .marca + .icone-topo do aprovado.
     Row(
         modifier = Modifier.fillMaxWidth()
-            .background(Brush.verticalGradient(listOf(ThemeState.colors.bg.copy(alpha = 0.88f), ThemeState.colors.bg.copy(alpha = 0.42f), Color.Transparent)))
             .statusBarsPadding().height(62.dp).padding(start = 20.dp, end = 16.dp, top = 10.dp, bottom = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -1016,9 +1179,9 @@ private fun Header(searchOpen: Boolean = false, settingsOpen: Boolean = false, o
             fontSize = 26.sp, lineHeight = 32.sp, letterSpacing = (-0.91).sp, fontFamily = EmeryFont,
             modifier = Modifier.weight(1f)
         )
-        // Ativo iluminado como na barra de baixo, sem o circulo cinza
-        // generico: cor de destaque, leve crescimento e pontinho embaixo.
-        val accent = if (ThemeState.light) Blue else PhotoLight
+        // Ativo so iluminado na cor do album, sem circulo generico e
+        // sem pontinho embaixo: iluminado ja basta.
+        val accent = TintState.accent
         val searchColor by animateColorAsState(
             if (searchOpen) accent else ThemeState.colors.text,
             spring(dampingRatio = 0.9f, stiffness = 380f), label = "lupa-cor"
@@ -1043,10 +1206,6 @@ private fun Header(searchOpen: Boolean = false, settingsOpen: Boolean = false, o
                 LineIcons.search, searchColor,
                 Modifier.size(21.dp).graphicsLayer { scaleX = searchScale; scaleY = searchScale }, 1.9f
             )
-            if (searchOpen) Box(
-                modifier = Modifier.align(Alignment.BottomCenter).offset(y = (-4).dp)
-                    .size(4.dp).clip(CircleShape).background(accent)
-            )
         }
         Spacer(Modifier.size(4.dp))
         Box(
@@ -1056,10 +1215,6 @@ private fun Header(searchOpen: Boolean = false, settingsOpen: Boolean = false, o
             LineIcon(
                 LineIcons.settings, settingsColor,
                 Modifier.size(21.dp).graphicsLayer { scaleX = settingsScale; scaleY = settingsScale }, 1.8f
-            )
-            if (settingsOpen) Box(
-                modifier = Modifier.align(Alignment.BottomCenter).offset(y = (-4).dp)
-                    .size(4.dp).clip(CircleShape).background(accent)
             )
         }
     }
@@ -1071,7 +1226,7 @@ private fun LoadingScreen() {
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {
-        CircularProgressIndicator(color = Blue)
+        CircularProgressIndicator(color = TintState.accent)
         Spacer(Modifier.height(18.dp))
         Text("Lendo suas músicas", color = ThemeState.colors.text, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
         Text("Um instante, estamos olhando a biblioteca do aparelho.", color = ThemeState.colors.muted)
@@ -1173,7 +1328,7 @@ private fun SettingsScreen(
                     config.photos = it; onChanged()
                 }
                 SettingsDivider()
-                SettingsSwitch(Blue, LineIcons.book, "Letras", config.lyrics) {
+                SettingsSwitch(TintState.accent, LineIcons.book, "Letras", config.lyrics) {
                     config.lyrics = it; onChanged()
                 }
                 SettingsDivider()
@@ -1227,7 +1382,7 @@ private fun SettingsScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(label, color = c.text, fontSize = 15.5.sp, fontWeight = FontWeight.Medium, fontFamily = EmeryFont, modifier = Modifier.weight(1f))
-                            if (chosen) LineIcon(LineIcons.check, Blue, Modifier.size(18.dp), 2.2f)
+                            if (chosen) LineIcon(LineIcons.check, TintState.accent, Modifier.size(18.dp), 2.2f)
                         }
                     }
                     }
@@ -1235,7 +1390,7 @@ private fun SettingsScreen(
             }
 
             SettingsGroup("Biblioteca") {
-                SettingsRow(Blue, LineIcons.folder, "Pasta das músicas", "$songCount músicas") { onFolder() }
+                SettingsRow(TintState.accent, LineIcons.folder, "Pasta das músicas", "$songCount músicas") { onFolder() }
             }
 
             SettingsGroup("Sobre") {
@@ -1252,7 +1407,7 @@ private fun SettingsScreen(
                         },
                         fontSize = 34.sp, letterSpacing = (-1.19).sp, fontFamily = EmeryFont
                     )
-                    Text("Versão 0.3.6", color = c.muted, fontSize = 13.5.sp, fontWeight = FontWeight.Medium, fontFamily = EmeryFont, modifier = Modifier.padding(top = 10.dp))
+                    Text("Versão 0.3.7", color = c.muted, fontSize = 13.5.sp, fontWeight = FontWeight.Medium, fontFamily = EmeryFont, modifier = Modifier.padding(top = 10.dp))
                 }
             }
         }
@@ -1304,7 +1459,7 @@ private fun SettingsSwitch(color: Color, paths: List<String>, name: String, chec
         // Interruptor com mola: bolinha desliza e a trilha muda de cor
         // junto, sem o corte seco de antes.
         val trackColor by animateColorAsState(
-            if (checked) Blue else c.surface2,
+            if (checked) TintState.accent else c.surface2,
             spring(dampingRatio = 0.9f, stiffness = 380f), label = "interruptor-trilha"
         )
         val thumbX by animateDpAsState(
@@ -1314,7 +1469,7 @@ private fun SettingsSwitch(color: Color, paths: List<String>, name: String, chec
         Box(
             modifier = Modifier.size(width = 52.dp, height = 31.dp).clip(RoundedCornerShape(999.dp))
                 .background(trackColor)
-                .border(1.dp, if (checked) Blue else c.line, RoundedCornerShape(999.dp))
+                .border(1.dp, if (checked) TintState.accent else c.line, RoundedCornerShape(999.dp))
                 .padding(2.dp),
             contentAlignment = Alignment.CenterStart
         ) {
@@ -1390,8 +1545,8 @@ private fun EqualizerPanel(config: AppConfig, onChanged: () -> Unit) {
                     valueRange = -12f..12f,
                     steps = 23,
                     colors = SliderDefaults.colors(
-                        thumbColor = PhotoLight,
-                        activeTrackColor = PhotoLight,
+                        thumbColor = TintState.accent,
+                        activeTrackColor = TintState.accent,
                         inactiveTrackColor = c.surface2
                     ),
                     modifier = Modifier.weight(1f)
@@ -1472,7 +1627,7 @@ private fun SongRow(
         SizedImage(song.albumArtUri, 156, Modifier.size(52.dp).shadow(10.dp, RoundedCornerShape(12.dp)).clip(RoundedCornerShape(12.dp)).background(ThemeState.colors.surface2))
         Column(modifier = Modifier.weight(1f).padding(horizontal = 13.dp)) {
             val titleColor by animateColorAsState(
-                if (current) PhotoLight else ThemeState.colors.text,
+                if (current) TintState.accent else ThemeState.colors.text,
                 spring(dampingRatio = 0.9f, stiffness = 340f), label = "musica-atual"
             )
             Text(
@@ -1500,9 +1655,7 @@ private fun SongRow(
         ) {
             LineIcon(
                 if (favorite) LineIcons.heartFill else LineIcons.heart,
-                if (favorite) {
-                    if (ThemeState.light) Blue else PhotoLight
-                } else ThemeState.colors.faint,
+                if (favorite) TintState.accent else ThemeState.colors.faint,
                 Modifier.size(19.dp), 1.8f
             )
         }
@@ -1976,13 +2129,13 @@ private fun ArtistScreen(
                             ) {
                                 Text(
                                     if (expanded) "Ler menos" else "Ler mais",
-                                    color = if (ThemeState.light) Blue else PhotoLight,
+                                    color = TintState.accent,
                                     fontSize = 14.5.sp, fontWeight = FontWeight.Bold, fontFamily = EmeryFont
                                 )
                                 Spacer(Modifier.size(4.dp))
                                 LineIcon(
                                     if (expanded) LineIcons.chevronDown else LineIcons.chevronRight,
-                                    if (ThemeState.light) Blue else PhotoLight,
+                                    TintState.accent,
                                     Modifier.size(16.dp), 2f
                                 )
                             }
@@ -2070,7 +2223,7 @@ private fun AlbumScreen(
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         song.title,
-                        color = if (song.id == currentId) Blue else ThemeState.colors.text,
+                        color = if (song.id == currentId) TintState.accent else ThemeState.colors.text,
                         maxLines = 1, overflow = TextOverflow.Ellipsis
                     )
                     Text(song.artist, color = ThemeState.colors.muted, fontSize = 13.sp)
@@ -2173,9 +2326,9 @@ private fun MiniPlayer(
             }
             .shadow(20.dp, RoundedCornerShape(20.dp))
             .clip(RoundedCornerShape(20.dp))
-            .background(PhotoColor.copy(alpha = 0.34f))
+            .background(TintState.deep.copy(alpha = 0.42f))
             .background(ThemeState.colors.glass.copy(alpha = 0.72f))
-            .border(1.dp, ThemeState.colors.line, RoundedCornerShape(20.dp))
+            .border(1.dp, if (TintState.active) TintState.accent.copy(alpha = 0.28f) else ThemeState.colors.line, RoundedCornerShape(20.dp))
             .pointerInput(Unit) {
                 detectVerticalDragGestures(
                     onVerticalDrag = { change, amount ->
@@ -2203,7 +2356,7 @@ private fun MiniPlayer(
         val progress = if (pb.durationMs > 0) (pb.positionMs.toFloat() / pb.durationMs).coerceIn(0f, 1f) else 0f
         Box(
             modifier = Modifier.fillMaxWidth(progress).height(2.5.dp)
-                .align(Alignment.TopStart).background(PhotoLight, RoundedCornerShape(999.dp))
+                .align(Alignment.TopStart).background(TintState.accent, RoundedCornerShape(999.dp))
         )
         Row(
             modifier = Modifier.fillMaxWidth().padding(start = 9.dp, end = 10.dp, top = 9.dp, bottom = 9.dp),
@@ -2329,41 +2482,94 @@ private fun PlayerScreen(
         targetValue = if (lyricsOpen) 1f else 0f,
         animationSpec = tween(650), label = "fundo-letra"
     )
-    // Minimizar arrastando a partir do topo: o reprodutor segue o dedo,
-    // encolhe e arredonda, revelando mini player e barra atras, e volta
-    // por mola no arrasto curto. Igual ao aprovado.
+    // Minimizar arrastando para baixo, do topo ou da foto: o cartao
+    // segue o dedo com a velocidade do gesto, encolhe, arredonda e
+    // ganha sombra enquanto mini player e barra reaparecem atras com
+    // alfa e deslize proporcionais. Soltar com forca ou passar de um
+    // quarto da tela fecha deslizando ate sair; arrasto curto volta
+    // por mola com a velocidade que o dedo tinha. Antes era limiar
+    // fixo em pixel, encolhimento timido e o fundo vazando seco dos
+    // lados, a animacao tosca do print.
+    val screenHeightPx = with(LocalDensity.current) {
+        LocalConfiguration.current.screenHeightDp.dp.toPx()
+    }
     val dragY = remember { Animatable(0f) }
-    val enterY = remember { Animatable(1100f) }
+    val enterY = remember { Animatable(screenHeightPx) }
     LaunchedEffect(Unit) {
-        enterY.animateTo(0f, spring(dampingRatio = 0.84f, stiffness = 280f))
+        enterY.animateTo(0f, spring(dampingRatio = 0.86f, stiffness = 240f))
     }
     val scope = rememberCoroutineScope()
+    var dragVelocity by remember { mutableStateOf(0f) }
+    var lastDragTime by remember { mutableLongStateOf(0L) }
     fun settleDrag() {
+        val velocity = dragVelocity
+        dragVelocity = 0f
         scope.launch {
-            if (dragY.value > 170f) {
-                dragY.animateTo(1500f, spring(dampingRatio = 0.92f, stiffness = 300f))
+            if (dragY.value > screenHeightPx * 0.24f || velocity > 1500f) {
+                val job = launch {
+                    dragY.animateTo(
+                        screenHeightPx,
+                        spring(dampingRatio = 0.94f, stiffness = 260f),
+                        initialVelocity = velocity.coerceAtLeast(0f)
+                    )
+                }
+                while (job.isActive) { onDragChange(dragY.value); delay(16) }
                 onDragChange(0f)
                 if (lyricsOpen) onLyrics() else onClose()
                 dragY.snapTo(0f)
             } else {
                 val job = launch {
-                    dragY.animateTo(0f, spring(dampingRatio = 0.74f, stiffness = 360f))
+                    dragY.animateTo(
+                        0f,
+                        spring(dampingRatio = 0.78f, stiffness = 340f),
+                        initialVelocity = velocity
+                    )
                 }
                 while (job.isActive) { onDragChange(dragY.value); delay(16) }
                 onDragChange(0f)
             }
         }
     }
+    fun Modifier.playerDrag(): Modifier = this.pointerInput(lyricsOpen, screenHeightPx) {
+        detectVerticalDragGestures(
+            onDragStart = {
+                dragVelocity = 0f
+                lastDragTime = 0L
+            },
+            onVerticalDrag = { change, amount ->
+                change.consume()
+                val now = change.uptimeMillis
+                if (lastDragTime > 0L && now > lastDragTime) {
+                    val instant = amount / (now - lastDragTime).toFloat() * 1000f
+                    dragVelocity = dragVelocity * 0.65f + instant * 0.35f
+                }
+                lastDragTime = now
+                scope.launch {
+                    // Resistencia suave perto do topo: puxar para cima
+                    // nao descola o cartao da tela.
+                    val next = (dragY.value + amount).coerceAtLeast(0f)
+                    dragY.snapTo(next)
+                    onDragChange(next)
+                }
+            },
+            onDragEnd = { settleDrag() },
+            onDragCancel = { settleDrag() }
+        )
+    }
 
     Box(
         modifier = Modifier.fillMaxSize()
             .graphicsLayer {
-                translationY = dragY.value + enterY.value
-                val progress = (dragY.value / 700f).coerceIn(0f, 1f)
-                val shrink = 1f - progress * 0.07f
+                val offset = dragY.value + enterY.value
+                translationY = offset
+                val progress = (offset / screenHeightPx).coerceIn(0f, 1f)
+                val shrink = 1f - progress * 0.10f
                 scaleX = shrink; scaleY = shrink
+                transformOrigin = TransformOrigin(0.5f, 0f)
+                shape = RoundedCornerShape((progress * 38f).dp)
+                clip = progress > 0.001f
+                shadowElevation = progress * 36f
             }
-            .clip(RoundedCornerShape((dragY.value / 14f).coerceIn(0f, 30f).dp))
             .background(ThemeState.colors.bg)
     ) {
         // Foto do artista sangrando a tela inteira, estilo Groove Music:
@@ -2384,7 +2590,7 @@ private fun PlayerScreen(
             Box(
                 modifier = Modifier.fillMaxSize().background(
                     Brush.verticalGradient(
-                        0f to PhotoColor.copy(alpha = 0.26f),
+                        0f to TintState.deep.copy(alpha = 0.30f),
                         0.32f to Color.Transparent,
                         0.62f to Color.Transparent,
                         1f to Color.Black.copy(alpha = 0.88f)
@@ -2401,20 +2607,7 @@ private fun PlayerScreen(
             Row(
                 modifier = Modifier.fillMaxWidth().alpha(controlsAlpha)
                     .then(if (!controlsVisible) Modifier.tap { userTouched() } else Modifier)
-                    .pointerInput(lyricsOpen) {
-                        detectVerticalDragGestures(
-                            onVerticalDrag = { change, amount ->
-                                change.consume()
-                                scope.launch {
-                                    val next = (dragY.value + amount).coerceAtLeast(0f)
-                                    dragY.snapTo(next)
-                                    onDragChange(next)
-                                }
-                            },
-                            onDragEnd = { settleDrag() },
-                            onDragCancel = { settleDrag() }
-                        )
-                    }
+                    .playerDrag()
                     .padding(start = 12.dp, end = 12.dp, top = 14.dp, bottom = 6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -2475,6 +2668,7 @@ private fun PlayerScreen(
             if (!lyricsOpen) {
                 Box(
                     modifier = Modifier.weight(1f).fillMaxWidth()
+                        .playerDrag()
                         .tap { interfaceVisible = false }
                         .padding(horizontal = 22.dp, vertical = 6.dp),
                     contentAlignment = Alignment.BottomStart
@@ -2576,7 +2770,7 @@ private fun PlayerScreen(
                         Box(modifier = Modifier.size(54.dp).clip(CircleShape).tap(enabled = controlsVisible) { userTouched(); onShuffle() }, contentAlignment = Alignment.Center) {
                             LineIcon(LineIcons.shuffle, Color.White.copy(alpha = if (pb.shuffle) 1f else 0.72f), Modifier.size(20.dp), 1.5f)
                         }
-                        if (pb.shuffle) Box(modifier = Modifier.size(4.dp).offset(y = (-6).dp).clip(CircleShape).background(Blue))
+                        if (pb.shuffle) Box(modifier = Modifier.size(4.dp).offset(y = (-6).dp).clip(CircleShape).background(TintState.accent))
                     }
                     Box(modifier = Modifier.size(54.dp).clip(CircleShape).tap(enabled = controlsVisible) { userTouched(); onPrevious() }, contentAlignment = Alignment.Center) {
                         OutlineSkip(next = false, modifier = Modifier.size(25.dp))
@@ -2592,10 +2786,10 @@ private fun PlayerScreen(
                             LineIcon(LineIcons.repeat, Color.White.copy(alpha = if (pb.repeat != Player.REPEAT_MODE_OFF) 1f else 0.72f), Modifier.size(20.dp), 1.5f)
                         }
                         if (pb.repeat == Player.REPEAT_MODE_ONE) {
-                            Text("1", color = Blue, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold,
+                            Text("1", color = TintState.accent, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold,
                                 modifier = Modifier.align(Alignment.TopEnd).offset(x = (-8).dp, y = 7.dp))
                         }
-                        if (pb.repeat != Player.REPEAT_MODE_OFF) Box(modifier = Modifier.size(4.dp).offset(y = (-6).dp).clip(CircleShape).background(Blue))
+                        if (pb.repeat != Player.REPEAT_MODE_OFF) Box(modifier = Modifier.size(4.dp).offset(y = (-6).dp).clip(CircleShape).background(TintState.accent))
                     }
                 }
             }
