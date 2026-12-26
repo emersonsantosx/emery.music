@@ -196,19 +196,21 @@ private object ThemeState {
     var colors by mutableStateOf(DarkColors)
     var light by mutableStateOf(false)
 }
-private val PhotoColor = Color(0xFF7A3A20)
-private val PhotoLight = Color(0xFFE8A06A)
+// Padrao da identidade emery.: azul, nao o laranja de antes.
+private val EmeryDeep = Color(0xFF0047B3)
+private val EmeryLight = Color(0xFF4D94FF)
 
 /**
  * Cor predominante do album tocando, estilo Samsung Music: o app inteiro
  * e tingido por ela, fundo, destaques, barra de baixo, mini player e
  * opcoes de destaque, com transicao suave ao trocar de musica. Sem
- * musica, volta ao quente aprovado no escuro e ao azul emery no claro.
+ * musica, com capa cinza ou preta, ou ao fechar o mini player, o
+ * padrao e o azul emery nos dois temas.
  * A marca ry continua azul: identidade nao muda com o album.
  */
 private object TintState {
-    var accent by mutableStateOf(PhotoLight)
-    var deep by mutableStateOf(PhotoColor)
+    var accent by mutableStateOf(EmeryLight)
+    var deep by mutableStateOf(EmeryDeep)
     var active by mutableStateOf(false)
 }
 
@@ -280,13 +282,13 @@ private fun extractAlbumColor(context: Context, song: Song): Color? {
 
 private fun adjustedTint(raw: Color?, light: Boolean, deep: Boolean): Color {
     if (raw == null) {
-        return if (deep) PhotoColor else if (light) Blue else PhotoLight
+        return if (deep) EmeryDeep else if (light) Blue else EmeryLight
     }
     val hsv = FloatArray(3)
     android.graphics.Color.RGBToHSV(
         (raw.red * 255).toInt(), (raw.green * 255).toInt(), (raw.blue * 255).toInt(), hsv
     )
-    if (hsv[1] < 0.14f) return if (deep) PhotoColor else if (light) Blue else PhotoLight
+    if (hsv[1] < 0.14f) return if (deep) EmeryDeep else if (light) Blue else EmeryLight
     hsv[1] = if (deep) hsv[1].coerceIn(0.45f, 0.80f) else hsv[1].coerceIn(0.50f, 0.85f)
     hsv[2] = when {
         deep && light -> hsv[2].coerceIn(0.62f, 0.86f)
@@ -1834,7 +1836,7 @@ private fun HomeScreen(
                             .clip(RoundedCornerShape(18.dp))
                             .background(
                                 Brush.linearGradient(
-                                    listOf(Color(0xFF7A3A20), Color(0xFFB44A2E), PhotoLight)
+                                    listOf(EmeryDeep, Blue, EmeryLight)
                                 )
                             ),
                         contentAlignment = Alignment.Center
