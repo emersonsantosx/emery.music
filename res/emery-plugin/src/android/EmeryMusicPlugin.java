@@ -462,7 +462,7 @@ public class EmeryMusicPlugin extends CordovaPlugin {
         conexao.setConnectTimeout(8000);
         conexao.setReadTimeout(12000);
         conexao.setRequestProperty("User-Agent",
-                "emery-music/0.2.5 (emery.devsupport@gmail.com)");
+                "emery-music/0.2.6 (emery.devsupport@gmail.com)");
         conexao.setInstanceFollowRedirects(true);
         try {
             int codigo = conexao.getResponseCode();
@@ -585,7 +585,7 @@ public class EmeryMusicPlugin extends CordovaPlugin {
             for (File arquivo : arquivos) {
                 String nome = arquivo.getName();
                 if (nome.contains("-v1") || nome.contains("-v2")
-                        || nome.contains("-v3")
+                        || nome.contains("-v3") || nome.contains("-v4")
                         || nome.endsWith("-audiodb.json")) {
                     arquivo.delete();
                 }
@@ -604,6 +604,22 @@ public class EmeryMusicPlugin extends CordovaPlugin {
         } catch (Exception erro) {
             return false;
         }
+    }
+
+    /* Tela cheia estilo Groove: foto larga demais obriga zoom
+       absurdo numa tela em pe e sobra orelha. Pontua pela
+       proximidade da proporcao de tela em pe e pela resolucao;
+       proporcao acima de 1,5 e descartada. */
+    private double pontuacaoTelaCheia(Bitmap bitmap) {
+        if (bitmap == null) return -1;
+        int largura = bitmap.getWidth();
+        int altura = bitmap.getHeight();
+        if (largura < 600 || altura < 600) return -1;
+        double proporcao = (double) largura / altura;
+        if (proporcao > 1.5) return -1;
+        double distancia = Math.abs(Math.log(proporcao / 0.75));
+        return 100 - distancia * 55
+                + Math.min(20, Math.min(largura, altura) / 80.0);
     }
 
     private boolean marcadorRecente(File marcador) {
@@ -626,7 +642,7 @@ public class EmeryMusicPlugin extends CordovaPlugin {
     private static long ultimaChamadaAudioDb = 0;
 
     private JSONObject buscarAudioDb(String nome, File pasta, String chave) {
-        File cache = new File(pasta, chave + "-audiodb-v4.json");
+        File cache = new File(pasta, chave + "-audiodb-v5.json");
         try {
             if (cache.exists() && cache.length() > 0) {
                 byte[] bytes = new byte[(int) cache.length()];
@@ -716,8 +732,8 @@ public class EmeryMusicPlugin extends CordovaPlugin {
         File pasta = pastaFotos(contexto);
         String chave = chaveArtista(nome);
         limparCacheAntigo(pasta);
-        File arquivo = new File(pasta, chave + "-oficial-v4.jpg");
-        File marcador = new File(pasta, chave + "-oficial-v4.sem");
+        File arquivo = new File(pasta, chave + "-groove-v5.jpg");
+        File marcador = new File(pasta, chave + "-groove-v5.sem");
         try {
             if (arquivo.exists() && arquivo.length() > 0) {
                 if (fotoGuardadaBoa(arquivo, 500)) {
@@ -733,23 +749,25 @@ public class EmeryMusicPlugin extends CordovaPlugin {
             if (deezer != null) melhor = baixarBitmap(deezer);
             JSONObject audioDb = buscarAudioDb(nome, pasta, chave);
             if (audioDb != null) {
-                String[] campos = {"strArtistThumb", "strArtistWideThumb", "strArtistFanart"};
+                String[] campos = {"strArtistThumb", "strArtistFanart", "strArtistFanart2", "strArtistWideThumb"};
                 for (String campo : campos) {
                     String url = audioDb.optString(campo, "");
                     if (url.isEmpty()) continue;
                     Bitmap candidata = baixarBitmap(url);
                     if (candidata == null) continue;
-                    int menorCandidata = Math.min(candidata.getWidth(), candidata.getHeight());
-                    int menorMelhor = melhor == null ? 0
-                            : Math.min(melhor.getWidth(), melhor.getHeight());
-                    if (menorCandidata > menorMelhor) melhor = candidata;
-                    if (menorCandidata >= 1000) break;
+                    if (pontuacaoTelaCheia(candidata)
+                            > pontuacaoTelaCheia(melhor)) melhor = candidata;
                 }
             }
-            if (melhor == null) {
-                List<String> doCommons = buscarFotosCommons(nome, false, 1);
-                if (!doCommons.isEmpty()) melhor = baixarBitmap(doCommons.get(0));
+            if (pontuacaoTelaCheia(melhor) < 0) {
+                List<String> doCommons = buscarFotosCommons(nome, true, 1);
+                if (!doCommons.isEmpty()) {
+                    Bitmap doCommonsBitmap = baixarBitmap(doCommons.get(0));
+                    if (pontuacaoTelaCheia(doCommonsBitmap)
+                            > pontuacaoTelaCheia(melhor)) melhor = doCommonsBitmap;
+                }
             }
+            if (pontuacaoTelaCheia(melhor) < 0) melhor = null;
             if (melhor == null) {
                 marcarSemFoto(marcador);
                 retorno.success("");
@@ -833,11 +851,11 @@ public class EmeryMusicPlugin extends CordovaPlugin {
         File pasta = pastaFotos(contexto);
         String chave = chaveArtista(nome);
         limparCacheAntigo(pasta);
-        File marcador = new File(pasta, chave + "-oficiais-v4.sem");
+        File marcador = new File(pasta, chave + "-groove-v5.sem");
         try {
             List<File> guardadas = new ArrayList<>();
             for (int i = 0; i < 5; i++) {
-                File arquivo = new File(pasta, chave + "-oficial-v4-" + i + ".jpg");
+                File arquivo = new File(pasta, chave + "-groove-v5-" + i + ".jpg");
                 if (arquivo.exists() && arquivo.length() > 0) {
                     if (fotoGuardadaBoa(arquivo, 500)) guardadas.add(arquivo);
                     else arquivo.delete();
@@ -849,46 +867,41 @@ public class EmeryMusicPlugin extends CordovaPlugin {
                 return;
             }
             if (marcadorRecente(marcador)) { retorno.success(resultado); return; }
-            int indice = 0;
+            List<Bitmap> candidatas = new ArrayList<>();
             JSONObject audioDb = buscarAudioDb(nome, pasta, chave);
             if (audioDb != null) {
-                String[] campos = {"strArtistFanart", "strArtistFanart2",
-                        "strArtistFanart3", "strArtistFanart4",
-                        "strArtistThumb", "strArtistWideThumb",
+                String[] campos = {"strArtistThumb", "strArtistFanart",
+                        "strArtistFanart2", "strArtistFanart3",
+                        "strArtistFanart4", "strArtistWideThumb",
                         "strArtistClearart"};
                 for (String campo : campos) {
-                    if (indice >= 5) break;
                     String url = audioDb.optString(campo, "");
                     if (url.isEmpty()) continue;
                     Bitmap bitmap = baixarBitmap(url);
-                    if (bitmap == null) continue;
-                    if (bitmap.getWidth() < 700 || bitmap.getHeight() < 500) continue;
-                    File arquivo = new File(pasta, chave + "-oficial-v4-" + indice + ".jpg");
-                    resultado.put(guardarEDevolver(arquivo, reduzirInteira(bitmap, 1600), 88));
-                    indice++;
+                    if (pontuacaoTelaCheia(bitmap) >= 0) candidatas.add(bitmap);
                 }
             }
-            if (resultado.length() < 2) {
-                String fotoUrl = null;
-                try { fotoUrl = buscarFotoDeezer(nome); } catch (Exception ignorado) {}
+            try {
+                String fotoUrl = buscarFotoDeezer(nome);
                 if (fotoUrl != null) {
                     Bitmap bitmap = baixarBitmap(fotoUrl);
-                    if (bitmap != null) {
-                        File arquivo = new File(pasta, chave + "-oficial-v4-" + indice + ".jpg");
-                        resultado.put(guardarEDevolver(arquivo, reduzirInteira(bitmap, 1600), 88));
-                        indice++;
-                    }
+                    if (pontuacaoTelaCheia(bitmap) >= 0) candidatas.add(bitmap);
+                }
+            } catch (Exception ignorado) {}
+            if (candidatas.size() < 2) {
+                for (String url : buscarFotosCommons(nome, true, 5)) {
+                    Bitmap bitmap = baixarBitmap(url);
+                    if (pontuacaoTelaCheia(bitmap) >= 0) candidatas.add(bitmap);
                 }
             }
-            if (resultado.length() < 2) {
-                List<String> urls = buscarFotosCommons(nome, false, 5 - indice);
-                for (String url : urls) {
-                    Bitmap bitmap = baixarBitmap(url);
-                    if (bitmap == null) continue;
-                    File arquivo = new File(pasta, chave + "-oficial-v4-" + indice + ".jpg");
-                    resultado.put(guardarEDevolver(arquivo, reduzirInteira(bitmap, 1600), 88));
-                    indice++;
-                }
+            candidatas.sort((a, b) -> Double.compare(
+                    pontuacaoTelaCheia(b), pontuacaoTelaCheia(a)));
+            int indice = 0;
+            for (Bitmap bitmap : candidatas) {
+                if (indice >= 5) break;
+                File arquivo = new File(pasta, chave + "-groove-v5-" + indice + ".jpg");
+                resultado.put(guardarEDevolver(arquivo, reduzirInteira(bitmap, 1600), 88));
+                indice++;
             }
             if (resultado.length() == 0) marcarSemFoto(marcador);
             retorno.success(resultado);
