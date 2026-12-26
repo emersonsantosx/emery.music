@@ -6,25 +6,23 @@ plugins {
 
 
 
+
 // Diagnostico temporario: expoe erro do compilador nas anotacoes.
-subprojects {
-    tasks.matching { it.name == "assembleDebug" }.configureEach {
-        doFirst {
-            try {
-                val proc = ProcessBuilder(
-                    "gradle", ":app:compileDebugKotlin",
-                    "--console=plain", "--no-daemon", "-q"
-                ).directory(rootProject.projectDir)
-                    .redirectErrorStream(true).start()
-                proc.inputStream.bufferedReader().forEachLine { line ->
-                    if (line.startsWith("e:") || line.contains("error:")) {
-                        println("::error::" + line.replace("%", "%25"))
-                    }
-                }
-                proc.waitFor()
-            } catch (e: Exception) {
-                println("::error::diagnostico falhou: " + e.message)
+if (System.getenv("EMERY_DIAG") == null) {
+    try {
+        val pb = ProcessBuilder(
+            "gradle", ":app:compileDebugKotlin",
+            "--console=plain", "--no-daemon", "-q"
+        ).directory(projectDir).redirectErrorStream(true)
+        pb.environment()["EMERY_DIAG"] = "1"
+        val proc = pb.start()
+        proc.inputStream.bufferedReader().forEachLine { line ->
+            if (line.startsWith("e:") || line.contains("error:")) {
+                println("::error::" + line.replace("%", "%25"))
             }
         }
+        proc.waitFor()
+    } catch (e: Exception) {
+        println("::error::diagnostico falhou: " + e.message)
     }
 }
