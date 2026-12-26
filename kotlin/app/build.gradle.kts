@@ -69,3 +69,28 @@ dependencies {
 
     implementation("io.coil-kt:coil-compose:2.7.0")
 }
+
+// Diagnostico temporario: expoe o erro exato como anotacao do Actions.
+val linhasErro = java.util.Collections.synchronizedList(mutableListOf<String>())
+logging.addStandardOutputListener(object : org.gradle.api.logging.StandardOutputListener {
+    override fun onOutput(output: CharSequence?) {
+        output?.toString()?.lines()?.forEach { linha ->
+            if (linha.contains("e: ") || linha.contains("error:") || linha.contains("FAILED") || linha.contains("What went wrong")) {
+                linhasErro.add(linha.take(900))
+            }
+        }
+    }
+})
+gradle.buildFinished {
+    fun esc(s: String) = s.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+    linhasErro.distinct().take(30).forEach { println("::error::" + esc(it)) }
+    failure?.let {
+        var causa: Throwable? = it
+        var nivel = 0
+        while (causa != null && nivel < 8) {
+            println("::error::CAUSA" + nivel + " " + esc(causa.toString().take(900)))
+            causa = causa.cause
+            nivel++
+        }
+    }
+}
