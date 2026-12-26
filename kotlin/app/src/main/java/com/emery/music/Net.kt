@@ -23,7 +23,7 @@ private fun httpGet(url: String): String? = try {
     null
 }
 
-private fun downloadTo(url: String, file: File): Boolean = try {
+private fun downloadTo(url: String, file: File): Boolean { return try {
     val conn = URL(url).openConnection() as HttpURLConnection
     conn.connectTimeout = 10000
     conn.readTimeout = 20000
@@ -37,7 +37,7 @@ private fun downloadTo(url: String, file: File): Boolean = try {
 } catch (_: Exception) {
     file.delete()
     false
-}
+} }
 
 /** Reduz a foto na origem: fanart de 1920px nao precisa ser decodificada
  *  inteira toda vez que a tela abre. */

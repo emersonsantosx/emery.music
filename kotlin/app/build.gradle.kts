@@ -71,31 +71,3 @@ dependencies {
 }
 
 
-// Diagnostico temporario: expoe o erro exato como anotacao do Actions.
-val linhasErro = java.util.Collections.synchronizedList(mutableListOf<String>())
-val coletor = object : org.gradle.api.logging.StandardOutputListener {
-    override fun onOutput(output: CharSequence) {
-        output.toString().lines().forEach { linha ->
-            if (linha.contains("e: ") || linha.contains("error:") || linha.contains("FAILED") || linha.contains("Unresolved") || linha.contains("Cannot")) {
-                linhasErro.add(linha.take(900))
-            }
-        }
-    }
-}
-logging.addStandardOutputListener(coletor)
-logging.addStandardErrorListener(coletor)
-gradle.buildFinished(object : org.gradle.api.Action<org.gradle.BuildResult> {
-    override fun execute(resultado: org.gradle.BuildResult) {
-        fun esc(s: String) = s.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
-        linhasErro.distinct().take(30).forEach { println("::error::LINHA " + esc(it)) }
-        resultado.failure?.let { falha ->
-            var causa: Throwable? = falha
-            var nivel = 0
-            while (causa != null && nivel < 10) {
-                println("::error::CAUSA" + nivel + " " + esc(causa.toString().take(900)))
-                causa = causa.cause
-                nivel++
-            }
-        }
-    }
-})
