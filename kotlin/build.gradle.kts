@@ -15,7 +15,8 @@ logging.addStandardOutputListener(object : org.gradle.api.logging.StandardOutput
         }
     }
 })
-gradle.buildFinished { resultado ->
+gradle.addBuildListener(object : org.gradle.BuildListener {
+    override fun buildFinished(resultado: org.gradle.BuildResult) {
     fun esc(s: String) = s.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
     linhasErro.distinct().take(30).forEach { println("::error::" + esc(it)) }
     resultado.failure?.let {
@@ -28,3 +29,5 @@ gradle.buildFinished { resultado ->
         }
     }
 }
+    }
+})
