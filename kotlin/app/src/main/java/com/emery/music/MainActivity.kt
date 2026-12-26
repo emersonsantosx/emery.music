@@ -926,27 +926,26 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
             }
         }
         if (detail !is Detail.Artist) {
-            // Veu unico do topo, nos dois temas: antes eram tres
-            // gradientes empilhados, o do cabecalho, o da coluna e o da
-            // cauda, e cada emenda desenhava uma linha de corte ao rolar,
-            // pior ainda no escuro, com o texto fantasma atras da marca.
-            // Agora e um gradiente so, quase opaco na zona da marca e
-            // desvanecendo numa cauda longa, na cor do fundo ja tingida
-            // pelo album para a emenda com o brilho do topo nao aparecer.
+            // Veu unico do topo, nos dois temas: quase opaco so na zona
+            // da marca e desvanecendo logo abaixo do cabecalho. A cauda
+            // longa anterior descia 72dp alem do respiro e apagava o
+            // titulo recem-nascido, Boa noite e os titulos das abas,
+            // mesmo sem rolar. Agora o titulo nasce legivel e so
+            // desvanece quando rola por baixo do cabecalho.
             val scrimBase = lerp(
                 ThemeState.colors.bg, TintState.deep,
                 if (ThemeState.light) 0.10f else 0.18f
             )
             Box(
                 modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth()
-                    .height(topPad + 72.dp)
+                    .height(topPad + 16.dp)
                     .background(
                         Brush.verticalGradient(
                             0f to scrimBase.copy(alpha = 0.98f),
-                            0.52f to scrimBase.copy(alpha = 0.96f),
-                            0.68f to scrimBase.copy(alpha = 0.82f),
-                            0.82f to scrimBase.copy(alpha = 0.48f),
-                            0.93f to scrimBase.copy(alpha = 0.18f),
+                            0.66f to scrimBase.copy(alpha = 0.96f),
+                            0.78f to scrimBase.copy(alpha = 0.66f),
+                            0.88f to scrimBase.copy(alpha = 0.26f),
+                            0.96f to scrimBase.copy(alpha = 0.05f),
                             1f to Color.Transparent
                         )
                     )
@@ -1407,7 +1406,7 @@ private fun SettingsScreen(
                         },
                         fontSize = 34.sp, letterSpacing = (-1.19).sp, fontFamily = EmeryFont
                     )
-                    Text("Versão 0.3.7", color = c.muted, fontSize = 13.5.sp, fontWeight = FontWeight.Medium, fontFamily = EmeryFont, modifier = Modifier.padding(top = 10.dp))
+                    Text("Versão 0.3.8", color = c.muted, fontSize = 13.5.sp, fontWeight = FontWeight.Medium, fontFamily = EmeryFont, modifier = Modifier.padding(top = 10.dp))
                 }
             }
         }
@@ -2649,12 +2648,19 @@ private fun PlayerScreen(
                 }
             }
 
+            // Letra em tela cheia por baixo dos controles, como no
+            // Apple Music: antes a letra morava numa caixa acima dos
+            // controles e a linha era cortada seca na borda dessa
+            // caixa, com uma faixa vazia embaixo quando os controles
+            // sumiam. Agora ela rola por tras, desvanecendo nas
+            // bordas, e os controles flutuam sobre ela.
+            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             AnimatedVisibility(
                 visible = lyricsOpen,
                 enter = fadeIn(spring(dampingRatio = 0.9f, stiffness = 300f)) +
                     slideInVertically(spring(dampingRatio = 0.86f, stiffness = 300f)) { it / 14 },
                 exit = fadeOut(tween(240)) + slideOutVertically(tween(240)) { it / 18 },
-                modifier = Modifier.weight(1f)
+                modifier = Modifier.fillMaxSize()
             ) {
                 LyricsView(
                     song = song, pb = pb, contrast = contrast,
@@ -2665,12 +2671,36 @@ private fun PlayerScreen(
                     modifier = Modifier.fillMaxSize()
                 )
             }
+            if (lyricsOpen) {
+                // Desvanecimento das bordas da letra: a linha some
+                // suave em cima e embaixo, atras dos controles, sem
+                // o corte seco de antes em nenhuma das duas pontas.
+                Box(
+                    modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth().height(76.dp)
+                        .background(
+                            Brush.verticalGradient(
+                                0f to Color.Black.copy(alpha = 0.42f),
+                                1f to Color.Transparent
+                            )
+                        )
+                )
+                Box(
+                    modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(196.dp)
+                        .background(
+                            Brush.verticalGradient(
+                                0f to Color.Transparent,
+                                0.55f to Color.Black.copy(alpha = 0.28f),
+                                1f to Color.Black.copy(alpha = 0.58f)
+                            )
+                        )
+                )
+            }
             if (!lyricsOpen) {
                 Box(
-                    modifier = Modifier.weight(1f).fillMaxWidth()
+                    modifier = Modifier.fillMaxSize()
                         .playerDrag()
                         .tap { interfaceVisible = false }
-                        .padding(horizontal = 22.dp, vertical = 6.dp),
+                        .padding(start = 22.dp, end = 22.dp, top = 6.dp, bottom = 202.dp),
                     contentAlignment = Alignment.BottomStart
                 ) {
                     Column {
@@ -2702,7 +2732,7 @@ private fun PlayerScreen(
             }
 
             Column(
-                modifier = Modifier.fillMaxWidth().alpha(controlsAlpha)
+                modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().alpha(controlsAlpha)
                     .then(if (!controlsVisible) Modifier.tap { userTouched() } else Modifier)
                     .navigationBarsPadding()
                     .padding(start = 22.dp, end = 22.dp, top = 28.dp, bottom = 18.dp)
@@ -2792,6 +2822,7 @@ private fun PlayerScreen(
                         if (pb.repeat != Player.REPEAT_MODE_OFF) Box(modifier = Modifier.size(4.dp).offset(y = (-6).dp).clip(CircleShape).background(TintState.accent))
                     }
                 }
+            }
             }
         }
         // Interface oculta: so a foto passando e a linha discreta na
@@ -3085,8 +3116,11 @@ private fun LyricsView(
                         }
                     }
                 },
+            // Respiro de cima para a primeira linha nascer abaixo do
+            // cabecalho da letra e de baixo para a ultima subir acima
+            // dos controles flutuantes, sem corte em nenhuma borda.
             contentPadding = PaddingValues(
-                start = 24.dp, end = 24.dp, top = 108.dp, bottom = 240.dp
+                start = 24.dp, end = 24.dp, top = 64.dp, bottom = 216.dp
             ),
             verticalArrangement = Arrangement.spacedBy(20.dp)
         ) {
