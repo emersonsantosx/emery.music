@@ -625,6 +625,29 @@ public class EmeryMusicPlugin extends CordovaPlugin {
         }
     }
 
+
+    /* Deezer: busca o artista pelo nome e devolve picture_xl
+       (1000x1000), preferindo nome exato normalizado. */
+    private String buscarFotoDeezer(String nome) throws Exception {
+        String endereco = "https://api.deezer.com/search/artist?limit=10&q="
+                + URLEncoder.encode(nome, "UTF-8");
+        JSONObject dados = new JSONObject(baixarTexto(endereco));
+        JSONArray artistas = dados.optJSONArray("data");
+        if (artistas == null || artistas.length() == 0) return null;
+        String alvo = normalizarNome(nome);
+        String primeira = null;
+        for (int i = 0; i < artistas.length(); i++) {
+            JSONObject item = artistas.optJSONObject(i);
+            if (item == null) continue;
+            String url = item.optString("picture_xl", "");
+            if (url.isEmpty()) url = item.optString("picture_big", "");
+            if (url.isEmpty()) continue;
+            if (primeira == null) primeira = url;
+            if (normalizarNome(item.optString("name")).equals(alvo)) return url;
+        }
+        return primeira;
+    }
+
     private Bitmap baixarBitmap(String url) {
         try {
             byte[] bytes = baixarBytes(url);
