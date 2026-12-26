@@ -40,6 +40,7 @@ jobs:
           rm -rf www/*
           cp ../index.html www/index.html
           cp ../config.xml .
+          [ -f ../icon.png ] || base64 -d ../icon.png.b64 > ../icon.png
           cp ../icon.png .
           pip install --quiet pillow
           mkdir -p ../res/icon/android
@@ -99,4 +100,3 @@ jobs:
         with:
           name: emery-music-v${{ env.VERSAO }}
           path: emery-music-v${{ env.VERSAO }}.apk
-          
