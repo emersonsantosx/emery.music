@@ -1,6 +1,7 @@
 package com.emery.music
 
 import android.Manifest
+import android.app.Activity
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -139,6 +140,9 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.TextStyle
 import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
@@ -2964,6 +2968,17 @@ private fun PlayerScreen(
     onDragChange: (Float) -> Unit = {}
 ) {
     val context = LocalContext.current
+    // Imersivo: a barra de status some ao abrir o reprodutor e volta
+    // ao sair, letra incluida. Deslizar do topo mostra por um instante,
+    // sem quebrar o gesto de minimizar nem o retorno.
+    DisposableEffect(context) {
+        val window = (context as? Activity)?.window
+        val controller = window?.let { WindowCompat.getInsetsController(it, it.decorView) }
+        controller?.systemBarsBehavior =
+            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        controller?.hide(WindowInsetsCompat.Type.statusBars())
+        onDispose { controller?.show(WindowInsetsCompat.Type.statusBars()) }
+    }
     val photos by produceState<List<File>>(
         if (showPhotos) ArtistArt.cachedPhotos(context, song.artist) else emptyList(),
         song.artist, showPhotos
