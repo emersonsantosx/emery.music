@@ -29,4 +29,5 @@
     <access origin="*" />
     <allow-intent href="http://*/*" />
     <allow-intent href="https://*/*" />
+    <plugin name="com.emery.music.plugin" spec="./res/emery-plugin" />
 </widget>
