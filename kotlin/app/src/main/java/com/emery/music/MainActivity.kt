@@ -293,8 +293,8 @@ private fun LineIcon(
         paths.map { spec ->
             when {
                 spec.startsWith("C ") || spec.startsWith("R ") -> null
-                spec.startsWith("F ") -> PathParser().parsePathData(spec.drop(2)).toPath()
-                else -> PathParser().parsePathData(spec).toPath()
+                spec.startsWith("F ") -> PathParser().parsePathString(spec.drop(2)).toPath()
+                else -> PathParser().parsePathString(spec).toPath()
             }
         }
     }
@@ -418,9 +418,9 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
     var playerOpen by remember { mutableStateOf(false) }
     var miniClosed by remember { mutableStateOf(false) }
     var playerDrag by remember { mutableStateOf(0f) }
-    LaunchedEffect(pb.currentId, pb.playing) { if (pb.playing) miniClosed = false }
     var lyricsOpen by remember { mutableStateOf(false) }
     val pb = remember { PlaybackState() }
+    LaunchedEffect(pb.currentId, pb.playing) { if (pb.playing) miniClosed = false }
     val prefs = remember { context.getSharedPreferences("emery", Context.MODE_PRIVATE) }
     var favorites by remember {
         mutableStateOf(prefs.getStringSet("favoritos", emptySet())?.mapNotNull { it.toLongOrNull() }?.toSet() ?: emptySet())
