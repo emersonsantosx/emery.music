@@ -12,7 +12,12 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
@@ -630,8 +635,16 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
             )
         }
         // Conteudo rola por baixo do cabecalho e da barra, como no aprovado.
+        val screenKey = "${tab.name}|${detail?.toString() ?: ""}|$searchOpen"
+        val screenEnter = remember(screenKey) { Animatable(0f) }
+        LaunchedEffect(screenKey) {
+            screenEnter.animateTo(1f, spring(dampingRatio = 0.86f, stiffness = 300f))
+        }
         Box(
-            modifier = Modifier.fillMaxSize().padding(
+            modifier = Modifier.fillMaxSize().graphicsLayer {
+                alpha = screenEnter.value
+                translationY = (1f - screenEnter.value) * 26f
+            }.padding(
                 top = when {
                     detail is Detail.Artist -> 0.dp
                     searchOpen -> 138.dp
@@ -1900,11 +1913,15 @@ private fun MiniPlayer(
     // Arrastar o card para baixo fecha, seguindo o dedo, com retorno
     // por mola no arrasto curto, como no WebView aprovado.
     val dragY = remember { Animatable(0f) }
+    val enterY = remember { Animatable(90f) }
+    LaunchedEffect(Unit) {
+        enterY.animateTo(0f, spring(dampingRatio = 0.78f, stiffness = 340f))
+    }
     val scope = rememberCoroutineScope()
     Box(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)
             .graphicsLayer {
-                translationY = dragY.value
+                translationY = dragY.value + enterY.value
                 val shrink = 1f - (dragY.value / 900f).coerceIn(0f, 0.04f)
                 scaleX = shrink; scaleY = shrink
                 alpha = 1f - (dragY.value / 420f).coerceIn(0f, 0.75f)
@@ -2031,6 +2048,10 @@ private fun PlayerScreen(
     // encolhe e arredonda, revelando mini player e barra atras, e volta
     // por mola no arrasto curto. Igual ao aprovado.
     val dragY = remember { Animatable(0f) }
+    val enterY = remember { Animatable(1100f) }
+    LaunchedEffect(Unit) {
+        enterY.animateTo(0f, spring(dampingRatio = 0.84f, stiffness = 280f))
+    }
     val scope = rememberCoroutineScope()
     fun settleDrag() {
         scope.launch {
@@ -2060,7 +2081,7 @@ private fun PlayerScreen(
     Box(
         modifier = Modifier.fillMaxSize()
             .graphicsLayer {
-                translationY = dragY.value
+                translationY = dragY.value + enterY.value
                 val progress = (dragY.value / 700f).coerceIn(0f, 1f)
                 val shrink = 1f - progress * 0.07f
                 scaleX = shrink; scaleY = shrink
@@ -2069,13 +2090,24 @@ private fun PlayerScreen(
             .background(ThemeState.colors.bg)
     ) {
         // Foto do artista sangrando a tela inteira, estilo Groove Music.
+        // Troca de foto com cruzamento longo e zoom lento, estilo Groove.
+        val photoZoom = remember(photoIndex) { Animatable(1f) }
+        LaunchedEffect(photoIndex) {
+            photoZoom.animateTo(1.08f, tween(8000))
+        }
         Crossfade(
             targetState = photos.getOrNull(photoIndex),
             animationSpec = tween(1400),
             label = "foto-artista"
         ) { photo ->
             if (photo != null) {
-                SizedImage(photo, 1440, Modifier.fillMaxSize(), song.artist)
+                SizedImage(
+                    photo, 1440,
+                    Modifier.fillMaxSize().graphicsLayer {
+                        scaleX = photoZoom.value; scaleY = photoZoom.value
+                    },
+                    song.artist
+                )
             } else {
                 SizedImage(song.albumArtUri, 1080, Modifier.fillMaxSize().alpha(0.55f), song.album)
             }
@@ -2186,9 +2218,16 @@ private fun PlayerScreen(
                 }
             }
 
-            if (lyricsOpen) {
-                LyricsView(song, pb, contrast, Modifier.weight(1f))
-            } else {
+            AnimatedVisibility(
+                visible = lyricsOpen,
+                enter = fadeIn(spring(dampingRatio = 0.9f, stiffness = 300f)) +
+                    slideInVertically(spring(dampingRatio = 0.86f, stiffness = 300f)) { it / 14 },
+                exit = fadeOut(tween(240)) + slideOutVertically(tween(240)) { it / 18 },
+                modifier = Modifier.weight(1f)
+            ) {
+                LyricsView(song, pb, contrast, Modifier.fillMaxSize())
+            }
+            if (!lyricsOpen) {
                 Box(
                     modifier = Modifier.weight(1f).fillMaxWidth()
                         .clickable { interfaceVisible = false }
