@@ -18,6 +18,10 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.core.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
@@ -95,6 +99,9 @@ import androidx.compose.ui.graphics.drawscope.Stroke as DrawStroke
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -159,6 +166,13 @@ private val LightColors = EmeryColors(
     text = Color(0xFF101318), muted = Color(0xFF101318).copy(alpha = 0.62f),
     faint = Color(0xFF101318).copy(alpha = 0.42f), line = Color(0xFF0A0E16).copy(alpha = 0.09f),
     glass = Color(0xFFF8F9FB).copy(alpha = 0.86f)
+)
+private fun lerpColors(a: EmeryColors, b: EmeryColors, t: Float) = EmeryColors(
+    bg = lerp(a.bg, b.bg, t), bg2 = lerp(a.bg2, b.bg2, t), card = lerp(a.card, b.card, t),
+    surface = lerp(a.surface, b.surface, t), surface2 = lerp(a.surface2, b.surface2, t),
+    text = lerp(a.text, b.text, t), muted = lerp(a.muted, b.muted, t),
+    faint = lerp(a.faint, b.faint, t), line = lerp(a.line, b.line, t),
+    glass = lerp(a.glass, b.glass, t)
 )
 private object ThemeState {
     var colors by mutableStateOf(DarkColors)
@@ -441,10 +455,21 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
             .apply()
     }
     val systemDark = isSystemInDarkTheme()
+    var themeInitialized by remember { mutableStateOf(false) }
     LaunchedEffect(config.theme, systemDark) {
         val light = config.theme == "claro" || (config.theme == "sistema" && !systemDark)
+        val target = if (light) LightColors else DarkColors
         ThemeState.light = light
-        ThemeState.colors = if (light) LightColors else DarkColors
+        if (!themeInitialized) {
+            ThemeState.colors = target
+            themeInitialized = true
+        } else {
+            // Troca de tema com transicao suave de cor, sem corte seco.
+            val from = ThemeState.colors
+            Animatable(0f).animateTo(1f, tween(560)) {
+                ThemeState.colors = lerpColors(from, target, value)
+            }
+        }
     }
     // Timer de sono: pausa depois dos minutos ou no fim da musica.
     LaunchedEffect(config.timerMinutes, config.timerEndsAt) {
@@ -593,10 +618,14 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
             c.prepare()
             c.play()
             pb.currentId = start.id
+            miniClosed = false
         }
     }
 
     val currentSong = remember(songs, pb.currentId) { songs.firstOrNull { it.id == pb.currentId } }
+    // Fechar o card limpa o destaque: sem mini player, nenhuma musica
+    // fica iluminada como se ainda estivesse reproduzindo.
+    val highlightId = if (miniClosed) Long.MIN_VALUE else pb.currentId
 
     val searchResults = remember(songs, query, searchOpen) {
         if (!searchOpen || query.isBlank()) emptyList()
@@ -634,18 +663,27 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
         LaunchedEffect(screenKey) {
             screenEnter.animateTo(1f, spring(dampingRatio = 0.86f, stiffness = 300f))
         }
+        // Respiro do topo: o conteudo comeca abaixo do cabecalho com
+        // margem harmonica, sem colar o titulo no logotipo. Embaixo, o
+        // respiro acompanha o mini player: sem card, o conteudo flui
+        // ate a barra, sem faixa vazia onde o card ficava.
+        val topPad by animateDpAsState(
+            targetValue = when {
+                detail is Detail.Artist -> 0.dp
+                searchOpen -> 168.dp
+                else -> 104.dp
+            },
+            animationSpec = spring(dampingRatio = 0.9f, stiffness = 320f), label = "respiro-topo"
+        )
+        val bottomPad by animateDpAsState(
+            targetValue = if (currentSong != null && !miniClosed) 164.dp else 92.dp,
+            animationSpec = spring(dampingRatio = 0.9f, stiffness = 320f), label = "respiro-base"
+        )
         Box(
             modifier = Modifier.fillMaxSize().graphicsLayer {
                 alpha = screenEnter.value
                 translationY = (1f - screenEnter.value) * 26f
-            }.padding(
-                top = when {
-                    detail is Detail.Artist -> 0.dp
-                    searchOpen -> 142.dp
-                    else -> 72.dp
-                },
-                bottom = if (currentSong != null && !playerOpen) 164.dp else 92.dp
-            )
+            }.padding(top = topPad, bottom = bottomPad)
         ) {
             when {
                 loading -> LoadingScreen()
@@ -664,7 +702,7 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                     title = "Favoritas",
                     subtitle = "${favorites.size} músicas",
                     songs = songs.filter { it.id in favorites },
-                    currentId = pb.currentId,
+                    currentId = highlightId,
                     favorites = favorites,
                     onFavorite = { toggleFavorite(it) },
                     onPlay = { song -> playQueue(songs.filter { it.id in favorites }, song) }
@@ -672,7 +710,7 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                 detail is Detail.Artist -> ArtistScreen(
                     name = (detail as Detail.Artist).name,
                     songs = songs,
-                    currentId = pb.currentId,
+                    currentId = highlightId,
                     favorites = favorites,
                     onFavorite = { toggleFavorite(it) },
                     onBack = { detail = null },
@@ -682,7 +720,7 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                 detail is Detail.Album -> AlbumScreen(
                     albumKey = (detail as Detail.Album).key,
                     songs = songs,
-                    currentId = pb.currentId,
+                    currentId = highlightId,
                     onBack = { detail = null },
                     onPlay = { queue, song, sh -> playQueue(queue, song, sh) },
                     onArtist = { detail = Detail.Artist(it) }
@@ -690,7 +728,7 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                 detail is Detail.Genre -> GenreScreen(
                     name = (detail as Detail.Genre).name,
                     songs = songs,
-                    currentId = pb.currentId,
+                    currentId = highlightId,
                     favorites = favorites,
                     onFavorite = { toggleFavorite(it) },
                     onBack = { detail = null },
@@ -699,7 +737,7 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                 searchOpen && query.isNotBlank() -> SongList(
                     title = "Busca",
                     songs = searchResults,
-                    currentId = pb.currentId,
+                    currentId = highlightId,
                     favorites = favorites,
                     onFavorite = { toggleFavorite(it) },
                     onPlay = { song -> playQueue(searchResults, song) }
@@ -708,7 +746,7 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                     Tab.Inicio -> HomeScreen(
                         songs = songs,
                         favorites = favorites,
-                        currentId = pb.currentId,
+                        currentId = highlightId,
                         onPlay = { queue, song, sh -> playQueue(queue, song, sh) },
                         onAlbum = { detail = Detail.Album(it) },
                         onArtist = { detail = Detail.Artist(it) },
@@ -720,7 +758,7 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                         title = "Músicas",
                         subtitle = "${songs.size} músicas · $totalDuration",
                         songs = songs,
-                        currentId = pb.currentId,
+                        currentId = highlightId,
                         favorites = favorites,
                         onFavorite = { toggleFavorite(it) },
                         onPlay = { song -> playQueue(songs, song) },
@@ -801,8 +839,13 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
             }
         }
         Column(modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()) {
-            if (currentSong != null && !miniClosed && (!playerOpen || playerDrag > 0f)) {
-                Box(modifier = Modifier.alpha(if (playerOpen) (playerDrag / 240f).coerceIn(0f, 1f) else 1f)) {
+            AnimatedVisibility(
+                visible = currentSong != null && !miniClosed && (!playerOpen || playerDrag > 0f),
+                enter = fadeIn(spring(dampingRatio = 0.9f, stiffness = 320f)) +
+                    slideInVertically(spring(dampingRatio = 0.82f, stiffness = 320f)) { it / 2 },
+                exit = fadeOut(tween(220)) + slideOutVertically(tween(220)) { it / 2 }
+            ) {
+                if (currentSong != null) Box(modifier = Modifier.alpha(if (playerOpen) (playerDrag / 240f).coerceIn(0f, 1f) else 1f)) {
                     MiniPlayer(
                         song = currentSong,
                         pb = pb,
@@ -869,6 +912,20 @@ private fun BottomBar(tab: Tab, detailOpen: Boolean, onSelect: (Tab) -> Unit) {
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
+                    val iconColor by animateColorAsState(
+                        if (active) {
+                            if (ThemeState.light) Blue else PhotoLight
+                        } else ThemeState.colors.faint,
+                        spring(dampingRatio = 0.9f, stiffness = 380f), label = "nav-icone"
+                    )
+                    val iconScale by animateFloatAsState(
+                        if (active) 1.1f else 1f,
+                        spring(dampingRatio = 0.62f, stiffness = 420f), label = "nav-escala"
+                    )
+                    val labelColor by animateColorAsState(
+                        if (active) ThemeState.colors.text else ThemeState.colors.faint,
+                        spring(dampingRatio = 0.9f, stiffness = 380f), label = "nav-rotulo"
+                    )
                     LineIcon(
                         when (item) {
                             Tab.Inicio -> LineIcons.home
@@ -877,16 +934,15 @@ private fun BottomBar(tab: Tab, detailOpen: Boolean, onSelect: (Tab) -> Unit) {
                             Tab.Artistas -> LineIcons.person
                             Tab.Generos -> LineIcons.tag
                         },
-                        color = if (active) {
-                            if (ThemeState.light) Blue else PhotoLight
-                        } else ThemeState.colors.faint,
+                        color = iconColor,
                         modifier = Modifier.size(23.dp).graphicsLayer {
-                            if (active) { scaleX = 1.1f; scaleY = 1.1f; translationY = -1f }
+                            scaleX = iconScale; scaleY = iconScale
+                            translationY = if (active) -1f else 0f
                         }
                     )
                     Text(
                         item.label,
-                        color = if (active) ThemeState.colors.text else ThemeState.colors.faint,
+                        color = labelColor,
                         fontSize = 11.sp, fontWeight = FontWeight.Bold,
                         letterSpacing = 0.11.sp, fontFamily = EmeryFont
                     )
@@ -914,25 +970,52 @@ private fun Header(searchOpen: Boolean = false, settingsOpen: Boolean = false, o
             fontSize = 26.sp, lineHeight = 32.sp, letterSpacing = (-0.91).sp, fontFamily = EmeryFont,
             modifier = Modifier.weight(1f)
         )
+        // Ativo iluminado como na barra de baixo, sem o circulo cinza
+        // generico: cor de destaque, leve crescimento e pontinho embaixo.
+        val accent = if (ThemeState.light) Blue else PhotoLight
+        val searchColor by animateColorAsState(
+            if (searchOpen) accent else ThemeState.colors.text,
+            spring(dampingRatio = 0.9f, stiffness = 380f), label = "lupa-cor"
+        )
+        val searchScale by animateFloatAsState(
+            if (searchOpen) 1.12f else 1f,
+            spring(dampingRatio = 0.62f, stiffness = 420f), label = "lupa-escala"
+        )
+        val settingsColor by animateColorAsState(
+            if (settingsOpen) accent else ThemeState.colors.text,
+            spring(dampingRatio = 0.9f, stiffness = 380f), label = "engrenagem-cor"
+        )
+        val settingsScale by animateFloatAsState(
+            if (settingsOpen) 1.12f else 1f,
+            spring(dampingRatio = 0.62f, stiffness = 420f), label = "engrenagem-escala"
+        )
         Box(
-            modifier = Modifier.size(42.dp).clip(CircleShape)
-                .background(if (searchOpen) ThemeState.colors.surface2 else Color.Transparent)
-                .tap { onSearch() },
+            modifier = Modifier.size(42.dp).clip(CircleShape).tap { onSearch() },
             contentAlignment = Alignment.Center
         ) {
             LineIcon(
-                LineIcons.search,
-                if (searchOpen && !ThemeState.light) PhotoLight else ThemeState.colors.text,
-                Modifier.size(21.dp), 1.9f
+                LineIcons.search, searchColor,
+                Modifier.size(21.dp).graphicsLayer { scaleX = searchScale; scaleY = searchScale }, 1.9f
+            )
+            if (searchOpen) Box(
+                modifier = Modifier.align(Alignment.BottomCenter).offset(y = (-4).dp)
+                    .size(4.dp).clip(CircleShape).background(accent)
             )
         }
         Spacer(Modifier.size(4.dp))
         Box(
-            modifier = Modifier.size(42.dp).clip(CircleShape)
-                .background(if (settingsOpen) ThemeState.colors.surface2 else Color.Transparent)
-                .tap { onSettings() },
+            modifier = Modifier.size(42.dp).clip(CircleShape).tap { onSettings() },
             contentAlignment = Alignment.Center
-        ) { LineIcon(LineIcons.settings, ThemeState.colors.text, Modifier.size(21.dp), 1.8f) }
+        ) {
+            LineIcon(
+                LineIcons.settings, settingsColor,
+                Modifier.size(21.dp).graphicsLayer { scaleX = settingsScale; scaleY = settingsScale }, 1.8f
+            )
+            if (settingsOpen) Box(
+                modifier = Modifier.align(Alignment.BottomCenter).offset(y = (-4).dp)
+                    .size(4.dp).clip(CircleShape).background(accent)
+            )
+        }
     }
 }
 @Composable
@@ -983,7 +1066,7 @@ private fun SettingsScreen(
     val c = ThemeState.colors
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 6.dp, bottom = 36.dp)
+        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 36.dp)
     ) {
         item {
             Row(
@@ -1013,16 +1096,24 @@ private fun SettingsScreen(
                     ) {
                         listOf("claro" to "Claro", "escuro" to "Escuro", "sistema" to "Sistema").forEach { (value, label) ->
                             val active = config.theme == value
+                            val segBg by animateColorAsState(
+                                if (active) c.text else Color.Transparent,
+                                spring(dampingRatio = 0.9f, stiffness = 340f), label = "tema-fundo"
+                            )
+                            val segText by animateColorAsState(
+                                if (active) c.bg else c.muted,
+                                spring(dampingRatio = 0.9f, stiffness = 340f), label = "tema-texto"
+                            )
                             Box(
                                 modifier = Modifier.weight(1f).clip(RoundedCornerShape(999.dp))
-                                    .background(if (active) c.text else Color.Transparent)
+                                    .background(segBg)
                                     .tap { config.theme = value; onChanged() }
                                     .padding(horizontal = 6.dp, vertical = 7.dp),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
                                     label,
-                                    color = if (active) c.bg else c.muted,
+                                    color = segText,
                                     fontSize = 13.sp, fontWeight = FontWeight.Bold, fontFamily = EmeryFont
                                 )
                             }
@@ -1045,7 +1136,12 @@ private fun SettingsScreen(
                 }
                 SettingsDivider()
                 SettingsRow(Color(0xFF8A3B54), LineIcons.equalizer, "Equalizador", config.eqPreset) { eqOpen = !eqOpen }
-                if (eqOpen) EqualizerPanel(config, onChanged)
+                AnimatedVisibility(
+                    visible = eqOpen,
+                    enter = fadeIn(spring(dampingRatio = 0.9f, stiffness = 320f)) +
+                        expandVertically(spring(dampingRatio = 0.88f, stiffness = 320f)),
+                    exit = fadeOut(tween(200)) + shrinkVertically(tween(200))
+                ) { EqualizerPanel(config, onChanged) }
                 SettingsDivider()
                 val timerLabel = when {
                     config.timerEndOfSong -> "Fim da música"
@@ -1056,7 +1152,13 @@ private fun SettingsScreen(
                     else -> "Desligado"
                 }
                 SettingsRow(Color(0xFF5B4A8A), LineIcons.timer, "Timer de sono", timerLabel) { timerOpen = !timerOpen }
-                if (timerOpen) {
+                AnimatedVisibility(
+                    visible = timerOpen,
+                    enter = fadeIn(spring(dampingRatio = 0.9f, stiffness = 320f)) +
+                        expandVertically(spring(dampingRatio = 0.88f, stiffness = 320f)),
+                    exit = fadeOut(tween(200)) + shrinkVertically(tween(200))
+                ) {
+                    Column {
                     val options = listOf(
                         0 to "Desligado", -1 to "No fim desta música",
                         15 to "15 minutos", 30 to "30 minutos", 45 to "45 minutos", 60 to "1 hora"
@@ -1082,6 +1184,7 @@ private fun SettingsScreen(
                             if (chosen) LineIcon(LineIcons.check, Blue, Modifier.size(18.dp), 2.2f)
                         }
                     }
+                    }
                 }
             }
 
@@ -1103,7 +1206,7 @@ private fun SettingsScreen(
                         },
                         fontSize = 34.sp, letterSpacing = (-1.19).sp, fontFamily = EmeryFont
                     )
-                    Text("Versão 0.3.4", color = c.muted, fontSize = 13.5.sp, fontWeight = FontWeight.Medium, fontFamily = EmeryFont, modifier = Modifier.padding(top = 10.dp))
+                    Text("Versão 0.3.5", color = c.muted, fontSize = 13.5.sp, fontWeight = FontWeight.Medium, fontFamily = EmeryFont, modifier = Modifier.padding(top = 10.dp))
                 }
             }
         }
@@ -1152,14 +1255,27 @@ private fun SettingsSwitch(color: Color, paths: List<String>, name: String, chec
     ) {
         SettingsIcon(color, paths)
         Text(name, color = c.text, fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.16).sp, fontFamily = EmeryFont, modifier = Modifier.weight(1f))
+        // Interruptor com mola: bolinha desliza e a trilha muda de cor
+        // junto, sem o corte seco de antes.
+        val trackColor by animateColorAsState(
+            if (checked) Blue else c.surface2,
+            spring(dampingRatio = 0.9f, stiffness = 380f), label = "interruptor-trilha"
+        )
+        val thumbX by animateDpAsState(
+            if (checked) 21.dp else 0.dp,
+            spring(dampingRatio = 0.68f, stiffness = 460f), label = "interruptor-bolinha"
+        )
         Box(
             modifier = Modifier.size(width = 52.dp, height = 31.dp).clip(RoundedCornerShape(999.dp))
-                .background(if (checked) Blue else c.surface2)
+                .background(trackColor)
                 .border(1.dp, if (checked) Blue else c.line, RoundedCornerShape(999.dp))
                 .padding(2.dp),
-            contentAlignment = if (checked) Alignment.CenterEnd else Alignment.CenterStart
+            contentAlignment = Alignment.CenterStart
         ) {
-            Box(modifier = Modifier.size(25.dp).shadow(4.dp, CircleShape).clip(CircleShape).background(Color.White))
+            Box(
+                modifier = Modifier.offset(x = thumbX).size(25.dp)
+                    .shadow(4.dp, CircleShape).clip(CircleShape).background(Color.White)
+            )
         }
     }
 }
@@ -1309,9 +1425,13 @@ private fun SongRow(
     ) {
         SizedImage(song.albumArtUri, 156, Modifier.size(52.dp).shadow(10.dp, RoundedCornerShape(12.dp)).clip(RoundedCornerShape(12.dp)).background(ThemeState.colors.surface2))
         Column(modifier = Modifier.weight(1f).padding(horizontal = 13.dp)) {
+            val titleColor by animateColorAsState(
+                if (current) PhotoLight else ThemeState.colors.text,
+                spring(dampingRatio = 0.9f, stiffness = 340f), label = "musica-atual"
+            )
             Text(
                 song.title,
-                color = if (current) PhotoLight else ThemeState.colors.text,
+                color = titleColor,
                 fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.15).sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
@@ -1430,7 +1550,7 @@ private fun HomeScreen(
                 color = ThemeState.colors.text,
                 fontSize = 32.sp, lineHeight = 39.sp, letterSpacing = (-0.96).sp,
                 fontWeight = FontWeight.ExtraLight, fontFamily = EmeryFont,
-                modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 6.dp)
+                modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 10.dp)
             )
             Spacer(Modifier.height(30.dp))
             SectionHead("Músicas") { onSeeAll(Tab.Musicas) }
@@ -1990,7 +2110,6 @@ private fun MiniPlayer(
                             if (dragY.value > 110f) {
                                 dragY.animateTo(340f, spring(dampingRatio = 0.9f, stiffness = 320f))
                                 onDismiss()
-                                dragY.snapTo(0f)
                             } else {
                                 dragY.animateTo(0f, spring(dampingRatio = 0.72f, stiffness = 380f))
                             }
@@ -2099,13 +2218,25 @@ private fun PlayerScreen(
     // qualquer toque, e o primeiro toque com eles ocultos so mostra,
     // nao pula de linha nem aciona botao escondido. Igual ao aprovado.
     var controlsVisible by remember(song.id) { mutableStateOf(true) }
-    var touchToken by remember(song.id) { mutableIntStateOf(0) }
-    fun userTouched() { touchToken++ }
-    LaunchedEffect(lyricsOpen, touchToken, song.id) {
+    var lastTouchMs by remember(song.id) { mutableLongStateOf(System.currentTimeMillis()) }
+    fun userTouched() {
+        val now = System.currentTimeMillis()
+        if (!controlsVisible || now - lastTouchMs > 400) lastTouchMs = now
         controlsVisible = true
+    }
+    // Antes cada rolagem automatica da letra contava como toque e os
+    // controles reapareciam do nada a cada linha. Agora so toque de
+    // verdade traz os controles de volta, e eles somem apos 3s parados.
+    LaunchedEffect(lyricsOpen, song.id) {
+        controlsVisible = true
+        lastTouchMs = System.currentTimeMillis()
         if (lyricsOpen) {
-            delay(3000)
-            controlsVisible = false
+            while (true) {
+                delay(200)
+                if (controlsVisible && System.currentTimeMillis() - lastTouchMs > 3000) {
+                    controlsVisible = false
+                }
+            }
         }
     }
     val controlsAlpha by animateFloatAsState(
@@ -2192,17 +2323,21 @@ private fun PlayerScreen(
             // Fundo da letra aprovado: capa desfocada e saturada com veu
             // radial suave. Antes havia uma camada escura por cima que
             // virava sombra atras da letra, relatada pelo Emerson.
+            // Campo de cor da capa, como no aprovado: cor viva desfocada
+            // atras da letra, veu so nas bordas para leitura.
             SizedImage(
                 song.albumArtUri, 720,
-                Modifier.fillMaxSize().graphicsLayer { scaleX = 1.24f; scaleY = 1.24f }
-                    .blur(52.dp).alpha(if (contrast) 0.52f else 0.72f),
+                Modifier.fillMaxSize().graphicsLayer { scaleX = 1.36f; scaleY = 1.36f }
+                    .blur(64.dp).alpha(if (contrast) 0.58f else 0.88f),
                 song.album
             )
             Box(
                 modifier = Modifier.fillMaxSize().background(
-                    Brush.radialGradient(
-                        listOf(Color.Transparent, Color.Black.copy(alpha = if (contrast) 0.55f else 0.42f)),
-                        radius = 1150f
+                    Brush.verticalGradient(
+                        0f to Color.Black.copy(alpha = if (contrast) 0.42f else 0.24f),
+                        0.30f to Color.Transparent,
+                        0.68f to Color.Transparent,
+                        1f to Color.Black.copy(alpha = if (contrast) 0.62f else 0.48f)
                     )
                 )
             )
@@ -2473,28 +2608,33 @@ private fun LyricsView(
     val wordsByLine = remember(lines) {
         lines?.map { it.text.split(" ").filter { w -> w.isNotBlank() } } ?: emptyList()
     }
-    // Rolagem manual como no aprovado: o dedo manda, com inercia da lista,
-    // e depois de 2,8s sem tocar a letra desliza de volta pra linha
-    // cantada. Antes a rolagem automatica brigava com o dedo a cada linha
-    // e a letra parecia uma janela que nao aceita toque.
+    // Rolagem como no aprovado: a linha cantada fica na area superior e
+    // a lista desliza com mola macia a cada linha, sem salto. O dedo
+    // manda quando arrasta, com inercia, e depois de 2,8s sem tocar a
+    // letra volta deslizando. Rolagem automatica nao conta como toque:
+    // era isso que fazia os controles reaparecerem do nada.
     var manual by remember(song.id) { mutableStateOf(false) }
-    LaunchedEffect(listState.isScrollInProgress) {
-        if (listState.isScrollInProgress) {
-            manual = true
-            onUserTouch()
-        } else if (manual) {
+    var manualToken by remember(song.id) { mutableIntStateOf(0) }
+    var lastManualMs by remember(song.id) { mutableLongStateOf(0L) }
+    suspend fun scrollToLine(index: Int) {
+        listState.animateScrollToItem(
+            (index - 1).coerceAtLeast(0), 0,
+            spring(dampingRatio = 0.92f, stiffness = 105f)
+        )
+    }
+    LaunchedEffect(manual, manualToken) {
+        if (manual) {
             delay(2800)
             if (!listState.isScrollInProgress) {
                 manual = false
-                val target = (currentIndexNow - 1).coerceAtLeast(0)
-                if (lines?.isNotEmpty() == true) listState.animateScrollToItem(target)
+                if (lines?.isNotEmpty() == true && currentIndexNow >= 0) {
+                    scrollToLine(currentIndexNow)
+                }
             }
         }
     }
     LaunchedEffect(currentIndex, manual) {
-        if (!manual && currentIndex >= 0 && !listState.isScrollInProgress) {
-            listState.animateScrollToItem((currentIndex - 1).coerceAtLeast(0))
-        }
+        if (!manual && currentIndex >= 0) scrollToLine(currentIndex)
     }
     // Arrastar pra baixo alem do topo da letra fecha a letra, sem brigar
     // com a rolagem normal: so entra quando a lista ja esta no topo e o
@@ -2503,9 +2643,18 @@ private fun LyricsView(
     val closeConnection = remember(song.id) {
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (source == NestedScrollSource.Drag) {
+                    manual = true
+                    val now = System.currentTimeMillis()
+                    if (now - lastManualMs > 350) {
+                        lastManualMs = now
+                        manualToken++
+                        onUserTouch()
+                    }
+                }
                 val atTop = listState.firstVisibleItemIndex == 0 &&
                     listState.firstVisibleItemScrollOffset == 0
-                if (available.y > 0 && atTop) {
+                if (available.y > 0 && atTop && source == NestedScrollSource.Drag) {
                     overscroll += available.y
                     if (overscroll > 260f) {
                         overscroll = 0f
@@ -2529,29 +2678,67 @@ private fun LyricsView(
         }
         else -> LazyColumn(
             state = listState,
-            modifier = modifier.fillMaxWidth().nestedScroll(closeConnection),
-            contentPadding = PaddingValues(horizontal = 22.dp, vertical = 90.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+            modifier = modifier.fillMaxWidth().nestedScroll(closeConnection)
+                .pointerInput(song.id) {
+                    // Observa o toque sem consumir: traz os controles de
+                    // volta sem roubar o gesto da rolagem nem do toque
+                    // na linha.
+                    awaitPointerEventScope {
+                        while (true) {
+                            val event = awaitPointerEvent(
+                                androidx.compose.ui.input.pointer.PointerEventPass.Initial
+                            )
+                            if (event.changes.any { it.pressed && !it.previousPressed }) {
+                                onUserTouch()
+                            }
+                        }
+                    }
+                },
+            contentPadding = PaddingValues(
+                start = 24.dp, end = 24.dp, top = 108.dp, bottom = 240.dp
+            ),
+            verticalArrangement = Arrangement.spacedBy(20.dp)
         ) {
             itemsIndexed(loaded, key = { index, line -> "$index-${line.timeMs}" }) { index, line ->
                 val nextTime = loaded.getOrNull(index + 1)?.timeMs ?: (line.timeMs + 4000)
                 // Tocar numa linha pula pra aquele ponto da musica, como
                 // no Apple Music e no aprovado. Com controles ocultos, o
                 // primeiro toque so traz os controles de volta.
+                val distance = if (currentIndex >= 0) kotlin.math.abs(index - currentIndex) else 0
+                val lineScale by animateFloatAsState(
+                    when {
+                        index == currentIndex -> 1f
+                        distance == 1 -> 0.965f
+                        else -> 0.935f
+                    },
+                    spring(dampingRatio = 0.86f, stiffness = 240f), label = "letra-escala"
+                )
+                val lineBlur by animateDpAsState(
+                    when {
+                        index == currentIndex || distance <= 1 -> 0.dp
+                        distance == 2 -> 1.6.dp
+                        else -> 3.2.dp
+                    },
+                    spring(dampingRatio = 0.9f, stiffness = 240f), label = "letra-desfoque"
+                )
                 Box(
                     modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
                         .tap {
                             if (!controlsVisible) {
                                 onUserTouch()
                             } else {
-                                manual = false
+                                manual = true
+                                manualToken++
                                 onSeek(line.timeMs + 10)
-                                scope.launch {
-                                    listState.animateScrollToItem((index - 1).coerceAtLeast(0))
-                                }
+                                scope.launch { scrollToLine(index) }
                             }
                         }
-                        .padding(vertical = 8.dp)
+                        .padding(vertical = 6.dp)
+                        .graphicsLayer {
+                            scaleX = lineScale; scaleY = lineScale
+                            transformOrigin = TransformOrigin(0f, 0.5f)
+                        }
+                        .blur(lineBlur)
                 ) {
                     LyricLineText(
                         words = wordsByLine.getOrElse(index) { listOf(line.text) },
@@ -2560,6 +2747,7 @@ private fun LyricsView(
                             index < currentIndex -> 2
                             else -> 0
                         },
+                        distance = distance,
                         pb = if (index == currentIndex) pb else null,
                         startMs = line.timeMs,
                         endMs = nextTime,
@@ -2575,6 +2763,7 @@ private fun LyricsView(
 private fun LyricLineText(
     words: List<String>,
     state: Int,
+    distance: Int = 0,
     pb: PlaybackState?,
     startMs: Long,
     endMs: Long,
@@ -2585,8 +2774,15 @@ private fun LyricLineText(
     val lineProgress = if (isCurrent && pb != null && endMs > startMs) {
         ((pb.positionMs - startMs).toFloat() / (endMs - startMs).toFloat()).coerceIn(0f, 1f)
     } else if (state == 2) 1f else 0f
-    val dim = if (contrast) 0.55f else 0.34f
-    val past = if (contrast) 0.62f else 0.42f
+    // Vizinhas legiveis, longe apagando: profundidade sem virar cinza
+    // generico. A cantada clareia palavra a palavra com brilho suave.
+    val dim = when {
+        contrast -> 0.58f
+        distance <= 1 -> 0.44f
+        distance == 2 -> 0.31f
+        else -> 0.21f
+    }
+    val past = if (contrast) 0.60f else if (distance <= 1) 0.40f else 0.27f
     if (words.isEmpty()) {
         // Trecho instrumental: tres pontinhos que acendem com o tempo.
         Row(
@@ -2618,16 +2814,26 @@ private fun LyricLineText(
                     state == 2 -> past
                     !isCurrent -> dim
                     lineProgress >= wordEnd -> 1f
-                    lineProgress <= wordStart -> if (contrast) 0.55f else 0.38f
-                    else -> (if (contrast) 0.55f else 0.38f) +
-                        (if (contrast) 0.45f else 0.62f) * ((lineProgress - wordStart) / (wordEnd - wordStart))
+                    lineProgress <= wordStart -> if (contrast) 0.58f else 0.46f
+                    else -> (if (contrast) 0.58f else 0.46f) +
+                        (if (contrast) 0.42f else 0.54f) * ((lineProgress - wordStart) / (wordEnd - wordStart))
                 }
-                withStyle(SpanStyle(color = Color.White.copy(alpha = lit))) { append(word) }
+                withStyle(
+                    SpanStyle(
+                        color = Color.White.copy(alpha = lit),
+                        shadow = if (isCurrent && lit > 0.6f) {
+                            Shadow(
+                                color = Color.White.copy(alpha = (lit - 0.6f) * 0.55f),
+                                blurRadius = 22f
+                            )
+                        } else null
+                    )
+                ) { append(word) }
                 if (wordIndex < words.lastIndex) append(" ")
             }
         },
-        fontSize = if (isCurrent) 34.sp else 30.sp,
-        lineHeight = 40.sp,
+        fontSize = 33.sp,
+        lineHeight = 42.sp,
         fontWeight = FontWeight.Bold,
         fontFamily = EmeryFont
     )
