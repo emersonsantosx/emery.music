@@ -22,11 +22,14 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -54,41 +57,9 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Album
-import androidx.compose.material.icons.filled.ArrowBack
-import androidx.compose.material.icons.filled.Favorite
-import androidx.compose.material.icons.filled.FavoriteBorder
-import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.LocalOffer
-import androidx.compose.material.icons.filled.MenuBook
-import androidx.compose.material.icons.filled.MusicNote
-import androidx.compose.material.icons.filled.Pause
-import androidx.compose.material.icons.filled.Person
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Repeat
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.Shuffle
-import androidx.compose.material.icons.filled.SkipNext
-import androidx.compose.material.icons.filled.SkipPrevious
-import androidx.compose.material.icons.outlined.Album
-import androidx.compose.material.icons.outlined.FavoriteBorder
-import androidx.compose.material.icons.outlined.Home
-import androidx.compose.material.icons.outlined.LocalOffer
-import androidx.compose.material.icons.outlined.MenuBook
-import androidx.compose.material.icons.outlined.MusicNote
-import androidx.compose.material.icons.outlined.Person
-import androidx.compose.material.icons.outlined.Repeat
-import androidx.compose.material.icons.outlined.Search
-import androidx.compose.material.icons.outlined.Settings
-import androidx.compose.material.icons.outlined.Shuffle
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -96,8 +67,6 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Typography
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -113,6 +82,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -131,8 +101,10 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.SpanStyle
@@ -248,6 +220,18 @@ private fun SizedImage(model: Any?, sizePx: Int, modifier: Modifier = Modifier, 
 }
 
 
+
+/** Toque instantaneo sem o ripple cinzento do Material, que vazava como
+ *  circulo generico em cima de cada botao e linha. */
+@Composable
+private fun Modifier.tap(enabled: Boolean = true, onClick: () -> Unit): Modifier =
+    this.clickable(
+        interactionSource = remember { MutableInteractionSource() },
+        indication = null,
+        enabled = enabled,
+        onClick = onClick
+    )
+
 /**
  * Icones de linha portados dos SVG aprovados do WebView, mesmo viewBox 24,
  * mesmo traco. Nada de icone Material preenchido nem glifo de texto:
@@ -300,30 +284,39 @@ private fun LineIcon(
     }
     Canvas(modifier = modifier) {
         val scale = size.minDimension / 24f
-        val stroke = DrawStroke(width = strokeWidth * scale, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        val dx = (size.width - size.minDimension) / 2f
+        val dy = (size.height - size.minDimension) / 2f
+        // O traco ja vive no viewBox 24: dentro do transform ele e
+        // strokeWidth puro, porque o transform escala o desenho inteiro.
+        // Antes era strokeWidth * scale dentro do transform, escalado de
+        // novo: em 23dp no Samsung o traco saia 2,5x mais grosso e todo
+        // icone virava borrao, enquanto circulo e retangulo, desenhados
+        // fora do transform, ficavam finos. Era o icone bugado da 0.3.3.
+        val pathStroke = DrawStroke(width = strokeWidth, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        val shapeStroke = DrawStroke(width = strokeWidth * scale, cap = StrokeCap.Round, join = StrokeJoin.Round)
         paths.forEachIndexed { index, spec ->
             when {
                 spec.startsWith("C ") -> {
                     val v = spec.drop(2).split(" ").map { it.toFloat() }
-                    drawCircle(color, radius = v[2] * scale, center = Offset(v[0] * scale, v[1] * scale), style = stroke)
+                    drawCircle(color, radius = v[2] * scale, center = Offset(dx + v[0] * scale, dy + v[1] * scale), style = shapeStroke)
                 }
                 spec.startsWith("R ") -> {
                     val v = spec.drop(2).split(" ").map { it.toFloat() }
                     drawRoundRect(
                         color,
-                        topLeft = Offset(v[0] * scale, v[1] * scale),
+                        topLeft = Offset(dx + v[0] * scale, dy + v[1] * scale),
                         size = androidx.compose.ui.geometry.Size(v[2] * scale, v[3] * scale),
                         cornerRadius = androidx.compose.ui.geometry.CornerRadius(v[4] * scale, v[4] * scale),
-                        style = stroke
+                        style = shapeStroke
                     )
                 }
                 spec.startsWith("F ") -> {
                     val path = parsed[index] ?: return@forEachIndexed
-                    withTransform({ scale(scale, scale) }) { drawPath(path, color) }
+                    withTransform({ translate(dx, dy); scale(scale, scale, pivot = Offset.Zero) }) { drawPath(path, color) }
                 }
                 else -> {
                     val path = parsed[index] ?: return@forEachIndexed
-                    withTransform({ scale(scale, scale) }) { drawPath(path, color, style = stroke) }
+                    withTransform({ translate(dx, dy); scale(scale, scale, pivot = Offset.Zero) }) { drawPath(path, color, style = pathStroke) }
                 }
             }
         }
@@ -680,6 +673,8 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                     name = (detail as Detail.Artist).name,
                     songs = songs,
                     currentId = pb.currentId,
+                    favorites = favorites,
+                    onFavorite = { toggleFavorite(it) },
                     onBack = { detail = null },
                     onPlay = { queue, song, sh -> playQueue(queue, song, sh) },
                     onAlbum = { detail = Detail.Album(it) }
@@ -696,6 +691,8 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                     name = (detail as Detail.Genre).name,
                     songs = songs,
                     currentId = pb.currentId,
+                    favorites = favorites,
+                    onFavorite = { toggleFavorite(it) },
                     onBack = { detail = null },
                     onPlay = { queue, song, sh -> playQueue(queue, song, sh) }
                 )
@@ -705,7 +702,7 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                     currentId = pb.currentId,
                     favorites = favorites,
                     onFavorite = { toggleFavorite(it) },
-                    onPlay = { song -> playQueue(songs, song) }
+                    onPlay = { song -> playQueue(searchResults, song) }
                 )
                 else -> when (tab) {
                     Tab.Inicio -> HomeScreen(
@@ -795,7 +792,7 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                             Box(
                                 modifier = Modifier.size(38.dp).clip(CircleShape)
                                     .background(ThemeState.colors.surface2)
-                                    .clickable { query = "" },
+                                    .tap { query = "" },
                                 contentAlignment = Alignment.Center
                             ) { LineIcon(LineIcons.close, ThemeState.colors.muted, Modifier.size(16.dp), 2.2f) }
                         }
@@ -867,7 +864,7 @@ private fun BottomBar(tab: Tab, detailOpen: Boolean, onSelect: (Tab) -> Unit) {
                 val active = tab == item && !detailOpen
                 Column(
                     modifier = Modifier.weight(1f).clip(RoundedCornerShape(16.dp))
-                        .clickable { onSelect(item) }
+                        .tap { onSelect(item) }
                         .padding(top = 7.dp, bottom = 5.dp, start = 2.dp, end = 2.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(3.dp)
@@ -920,7 +917,7 @@ private fun Header(searchOpen: Boolean = false, settingsOpen: Boolean = false, o
         Box(
             modifier = Modifier.size(42.dp).clip(CircleShape)
                 .background(if (searchOpen) ThemeState.colors.surface2 else Color.Transparent)
-                .clickable { onSearch() },
+                .tap { onSearch() },
             contentAlignment = Alignment.Center
         ) {
             LineIcon(
@@ -933,7 +930,7 @@ private fun Header(searchOpen: Boolean = false, settingsOpen: Boolean = false, o
         Box(
             modifier = Modifier.size(42.dp).clip(CircleShape)
                 .background(if (settingsOpen) ThemeState.colors.surface2 else Color.Transparent)
-                .clickable { onSettings() },
+                .tap { onSettings() },
             contentAlignment = Alignment.Center
         ) { LineIcon(LineIcons.settings, ThemeState.colors.text, Modifier.size(21.dp), 1.8f) }
     }
@@ -990,7 +987,7 @@ private fun SettingsScreen(
     ) {
         item {
             Row(
-                modifier = Modifier.clickable { onBack() }.padding(vertical = 8.dp),
+                modifier = Modifier.tap { onBack() }.padding(vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 LineIcon(LineIcons.chevronLeft, c.muted, Modifier.size(19.dp), 2f)
@@ -1019,7 +1016,7 @@ private fun SettingsScreen(
                             Box(
                                 modifier = Modifier.weight(1f).clip(RoundedCornerShape(999.dp))
                                     .background(if (active) c.text else Color.Transparent)
-                                    .clickable { config.theme = value; onChanged() }
+                                    .tap { config.theme = value; onChanged() }
                                     .padding(horizontal = 6.dp, vertical = 7.dp),
                                 contentAlignment = Alignment.Center
                             ) {
@@ -1067,7 +1064,7 @@ private fun SettingsScreen(
                     options.forEach { (value, label) ->
                         val chosen = if (config.timerEndOfSong) value == -1 else config.timerMinutes == value
                         Row(
-                            modifier = Modifier.fillMaxWidth().clickable {
+                            modifier = Modifier.fillMaxWidth().tap {
                                 when (value) {
                                     0 -> { config.timerMinutes = 0; config.timerEndOfSong = false; config.timerEndsAt = 0 }
                                     -1 -> { config.timerEndOfSong = true; config.timerMinutes = 0; config.timerEndsAt = 0 }
@@ -1106,7 +1103,7 @@ private fun SettingsScreen(
                         },
                         fontSize = 34.sp, letterSpacing = (-1.19).sp, fontFamily = EmeryFont
                     )
-                    Text("Versão 0.3.3", color = c.muted, fontSize = 13.5.sp, fontWeight = FontWeight.Medium, fontFamily = EmeryFont, modifier = Modifier.padding(top = 10.dp))
+                    Text("Versão 0.3.4", color = c.muted, fontSize = 13.5.sp, fontWeight = FontWeight.Medium, fontFamily = EmeryFont, modifier = Modifier.padding(top = 10.dp))
                 }
             }
         }
@@ -1149,7 +1146,7 @@ private fun SettingsSwitch(color: Color, paths: List<String>, name: String, chec
     // interruptor verde do Material.
     val c = ThemeState.colors
     Row(
-        modifier = Modifier.fillMaxWidth().clickable { onChange(!checked) }
+        modifier = Modifier.fillMaxWidth().tap { onChange(!checked) }
             .padding(horizontal = 16.dp, vertical = 12.dp).height(40.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -1170,7 +1167,7 @@ private fun SettingsSwitch(color: Color, paths: List<String>, name: String, chec
 private fun SettingsRow(color: Color, paths: List<String>, name: String, value: String, onClick: () -> Unit) {
     val c = ThemeState.colors
     Row(
-        modifier = Modifier.fillMaxWidth().clickable { onClick() }
+        modifier = Modifier.fillMaxWidth().tap { onClick() }
             .padding(horizontal = 16.dp, vertical = 12.dp).height(40.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -1193,13 +1190,13 @@ private fun EqualizerPanel(config: AppConfig, onChanged: () -> Unit) {
     )
     val labels = listOf("60 Hz", "230 Hz", "910 Hz", "3.6 kHz", "14 kHz")
     Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             presets.forEach { (name, bands) ->
                 val active = config.eqPreset == name
                 Box(
                     modifier = Modifier.clip(RoundedCornerShape(999.dp))
                         .background(if (active) c.text else c.surface2)
-                        .clickable {
+                        .tap {
                             config.eqPreset = name
                             if (bands != null) {
                                 config.eqBands = bands
@@ -1251,7 +1248,7 @@ private fun EqualizerPanel(config: AppConfig, onChanged: () -> Unit) {
 private fun BackTitle(title: String, onBack: () -> Unit) {
     Column {
         Row(
-            modifier = Modifier.clip(RoundedCornerShape(999.dp)).clickable { onBack() }
+            modifier = Modifier.clip(RoundedCornerShape(999.dp)).tap { onBack() }
                 .padding(start = 6.dp, end = 12.dp, top = 8.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -1276,7 +1273,7 @@ private fun PlayButtons(onPlay: () -> Unit, onShuffle: () -> Unit, tall: Boolean
     ) {
         Row(
             modifier = Modifier.weight(1f).height(if (tall) 52.dp else 46.dp).clip(RoundedCornerShape(999.dp))
-                .background(ThemeState.colors.text).clickable { onPlay() },
+                .background(ThemeState.colors.text).tap { onPlay() },
             horizontalArrangement = Arrangement.Center,
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -1288,7 +1285,7 @@ private fun PlayButtons(onPlay: () -> Unit, onShuffle: () -> Unit, tall: Boolean
             modifier = Modifier.weight(1f).height(if (tall) 52.dp else 46.dp).clip(RoundedCornerShape(999.dp))
                 .background(ThemeState.colors.surface)
                 .border(1.dp, ThemeState.colors.line, RoundedCornerShape(999.dp))
-                .clickable { onShuffle() },
+                .tap { onShuffle() },
             horizontalArrangement = Arrangement.Center,
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -1307,7 +1304,7 @@ private fun SongRow(
     onPlay: () -> Unit
 ) {
     Row(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp).clip(RoundedCornerShape(16.dp)).clickable { onPlay() }.padding(horizontal = 8.dp, vertical = 7.dp).height(52.dp),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp).clip(RoundedCornerShape(16.dp)).tap { onPlay() }.padding(horizontal = 8.dp, vertical = 7.dp).height(52.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         SizedImage(song.albumArtUri, 156, Modifier.size(52.dp).shadow(10.dp, RoundedCornerShape(12.dp)).clip(RoundedCornerShape(12.dp)).background(ThemeState.colors.surface2))
@@ -1327,21 +1324,21 @@ private fun SongRow(
                 overflow = TextOverflow.Ellipsis
             )
         }
-        if (favorite) {
-            LineIcon(
-                LineIcons.heartFill,
-                if (ThemeState.light) Blue else PhotoLight,
-                Modifier.size(15.dp)
-            )
-            Spacer(Modifier.size(10.dp))
-        }
         Text(formatDuration(song.durationMs), color = ThemeState.colors.faint, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, fontFamily = EmeryFont)
+        // Coracao honesto: antes eram tres pontos que alternavam favorito
+        // sem dizer nada, toque que parecia nao fazer o que prometia.
         Box(
-            modifier = Modifier.size(width = 34.dp, height = 44.dp).clip(CircleShape)
-                .clickable { onFavorite() },
+            modifier = Modifier.size(width = 40.dp, height = 44.dp).clip(CircleShape)
+                .tap { onFavorite() },
             contentAlignment = Alignment.Center
         ) {
-            LineIcon(LineIcons.points, ThemeState.colors.faint, Modifier.size(19.dp))
+            LineIcon(
+                if (favorite) LineIcons.heartFill else LineIcons.heart,
+                if (favorite) {
+                    if (ThemeState.light) Blue else PhotoLight
+                } else ThemeState.colors.faint,
+                Modifier.size(19.dp), 1.8f
+            )
         }
     }
 }
@@ -1388,7 +1385,7 @@ private fun SectionHead(title: String, onSeeAll: (() -> Unit)? = null) {
         )
         if (onSeeAll != null) {
             Row(
-                modifier = Modifier.clip(RoundedCornerShape(999.dp)).clickable { onSeeAll() }
+                modifier = Modifier.clip(RoundedCornerShape(999.dp)).tap { onSeeAll() }
                     .padding(horizontal = 2.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -1454,7 +1451,7 @@ private fun HomeScreen(
                 albums.chunked(2).forEach { rowAlbums ->
                     Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                         rowAlbums.forEach { song ->
-                            Column(modifier = Modifier.weight(1f).clickable { onAlbum(song.albumKey) }) {
+                            Column(modifier = Modifier.weight(1f).tap { onAlbum(song.albumKey) }) {
                                 SizedImage(
                                     song.albumArtUri, 540,
                                     Modifier.fillMaxWidth().aspectRatio(1f)
@@ -1483,7 +1480,7 @@ private fun HomeScreen(
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         rowArtists.forEach { artist ->
                             Column(
-                                modifier = Modifier.weight(1f).clickable { onArtist(artist) },
+                                modifier = Modifier.weight(1f).tap { onArtist(artist) },
                                 horizontalAlignment = Alignment.CenterHorizontally
                             ) {
                                 ArtistPhoto(
@@ -1506,7 +1503,7 @@ private fun HomeScreen(
                 modifier = Modifier.padding(horizontal = 20.dp),
                 horizontalArrangement = Arrangement.spacedBy(16.dp)
             ) {
-                Column(modifier = Modifier.weight(1f).clickable { onFavorites() }) {
+                Column(modifier = Modifier.weight(1f).tap { onFavorites() }) {
                     Box(
                         modifier = Modifier.fillMaxWidth().aspectRatio(1.55f)
                             .shadow(16.dp, RoundedCornerShape(18.dp))
@@ -1576,7 +1573,7 @@ private fun AlbumsScreen(songs: List<Song>, onAlbum: (String) -> Unit) {
         ) {
             items(albums, key = { it.first().albumKey }) { albumSongs ->
                 val first = albumSongs.first()
-                Column(modifier = Modifier.clickable { onAlbum(first.albumKey) }) {
+                Column(modifier = Modifier.tap { onAlbum(first.albumKey) }) {
                     SizedImage(first.albumArtUri, 540, Modifier.fillMaxWidth().aspectRatio(1f).shadow(16.dp, RoundedCornerShape(18.dp)).clip(RoundedCornerShape(18.dp)).background(ThemeState.colors.surface2), first.album)
                     Text(first.album, color = ThemeState.colors.text, fontWeight = FontWeight.Bold, fontSize = 15.sp, letterSpacing = (-0.15).sp, fontFamily = EmeryFont, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 11.dp))
                     Text(
@@ -1616,7 +1613,7 @@ private fun ArtistsScreen(songs: List<Song>, onArtist: (String) -> Unit) {
             verticalArrangement = Arrangement.spacedBy(22.dp)
         ) {
             items(artists, key = { it.first }) { (artist, songCount, albumCount) ->
-                Column(modifier = Modifier.clickable { onArtist(artist) }) {
+                Column(modifier = Modifier.tap { onArtist(artist) }) {
                     ArtistPhoto(
                         artist,
                         Modifier.fillMaxWidth().aspectRatio(1f).shadow(16.dp, RoundedCornerShape(18.dp)).clip(RoundedCornerShape(18.dp))
@@ -1646,7 +1643,7 @@ private fun GenresScreen(songs: List<Song>, onGenre: (String) -> Unit) {
         }
         items(genres, key = { it.key }) { (genre, genreSongs) ->
             Row(
-                modifier = Modifier.fillMaxWidth().clickable { onGenre(genre) }
+                modifier = Modifier.fillMaxWidth().tap { onGenre(genre) }
                     .padding(start = 22.dp, end = 24.dp, top = 8.dp, bottom = 8.dp).height(40.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -1668,6 +1665,8 @@ private fun ArtistScreen(
     name: String,
     songs: List<Song>,
     currentId: Long,
+    favorites: Set<Long>,
+    onFavorite: (Song) -> Unit,
     onBack: () -> Unit,
     onPlay: (List<Song>, Song, Boolean) -> Unit,
     onAlbum: (String) -> Unit
@@ -1716,7 +1715,7 @@ private fun ArtistScreen(
                         .size(42.dp).shadow(8.dp, CircleShape).clip(CircleShape)
                         .background(Color(0xFF0A0C10).copy(alpha = 0.36f))
                         .border(1.dp, Color.White.copy(alpha = 0.17f), CircleShape)
-                        .clickable { onBack() },
+                        .tap { onBack() },
                     contentAlignment = Alignment.Center
                 ) { LineIcon(LineIcons.chevronLeft, Color.White, Modifier.size(20.dp), 2f) }
                 Column(modifier = Modifier.align(Alignment.BottomStart).padding(start = 20.dp, end = 20.dp, bottom = 38.dp)) {
@@ -1746,7 +1745,7 @@ private fun ArtistScreen(
                 albums.chunked(2).forEach { rowAlbums ->
                     Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                         rowAlbums.forEach { song ->
-                            Column(modifier = Modifier.weight(1f).clickable { onAlbum(song.albumKey) }) {
+                            Column(modifier = Modifier.weight(1f).tap { onAlbum(song.albumKey) }) {
                                 SizedImage(song.albumArtUri, 540, Modifier.fillMaxWidth().aspectRatio(1f).shadow(16.dp, RoundedCornerShape(18.dp)).clip(RoundedCornerShape(18.dp)).background(ThemeState.colors.surface2), song.album)
                                 Text(song.album, color = ThemeState.colors.text, fontWeight = FontWeight.Bold, fontSize = 15.sp, letterSpacing = (-0.15).sp, fontFamily = EmeryFont, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 11.dp))
                                 if (song.year > 0) Text(song.year.toString(), color = ThemeState.colors.muted, fontSize = 13.sp, fontWeight = FontWeight.Medium, fontFamily = EmeryFont, modifier = Modifier.padding(top = 1.dp))
@@ -1761,7 +1760,7 @@ private fun ArtistScreen(
             Spacer(Modifier.height(12.dp))
         }
         items(artistSongs, key = { it.id }) { song ->
-            SongRow(song, song.id == currentId, false, {}) { onPlay(artistSongs, song, false) }
+            SongRow(song, song.id == currentId, song.id in favorites, { onFavorite(song) }) { onPlay(artistSongs, song, false) }
         }
         item {
             val bio = biography
@@ -1771,7 +1770,7 @@ private fun ArtistScreen(
                     Spacer(Modifier.height(10.dp))
                     Box(
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp).clip(RoundedCornerShape(22.dp))
-                            .background(ThemeState.colors.surface).border(1.dp, ThemeState.colors.line, RoundedCornerShape(22.dp)).clickable { expanded = !expanded }.padding(20.dp)
+                            .background(ThemeState.colors.surface).border(1.dp, ThemeState.colors.line, RoundedCornerShape(22.dp)).tap { expanded = !expanded }.padding(20.dp)
                     ) {
                         Column {
                             Text(
@@ -1825,7 +1824,7 @@ private fun AlbumScreen(
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Row(
-                    modifier = Modifier.fillMaxWidth().clickable { onBack() }.padding(vertical = 4.dp),
+                    modifier = Modifier.align(Alignment.Start).clip(RoundedCornerShape(999.dp)).tap { onBack() }.padding(horizontal = 6.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     LineIcon(LineIcons.chevronLeft, ThemeState.colors.muted, Modifier.size(19.dp), 2f)
@@ -1838,7 +1837,7 @@ private fun AlbumScreen(
                     modifier = Modifier.padding(top = 14.dp).clip(RoundedCornerShape(999.dp))
                         .background(ThemeState.colors.surface)
                         .border(1.dp, ThemeState.colors.line, RoundedCornerShape(999.dp))
-                        .clickable { onArtist(first.artist) }
+                        .tap { onArtist(first.artist) }
                         .padding(start = 5.dp, end = 13.dp, top = 5.dp, bottom = 5.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -1869,7 +1868,7 @@ private fun AlbumScreen(
         }
         itemsIndexed(albumSongs, key = { _, song -> song.id }) { index, song ->
             Row(
-                modifier = Modifier.fillMaxWidth().clickable { onPlay(albumSongs, song, false) }
+                modifier = Modifier.fillMaxWidth().tap { onPlay(albumSongs, song, false) }
                     .padding(start = 24.dp, end = 22.dp, top = 7.dp, bottom = 7.dp).height(46.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -1921,6 +1920,8 @@ private fun GenreScreen(
     name: String,
     songs: List<Song>,
     currentId: Long,
+    favorites: Set<Long>,
+    onFavorite: (Song) -> Unit,
     onBack: () -> Unit,
     onPlay: (List<Song>, Song, Boolean) -> Unit
 ) {
@@ -1943,7 +1944,7 @@ private fun GenreScreen(
             }
         }
         items(genreSongs, key = { it.id }) { song ->
-            SongRow(song, song.id == currentId, false, {}) { onPlay(genreSongs, song, false) }
+            SongRow(song, song.id == currentId, song.id in favorites, { onFavorite(song) }) { onPlay(genreSongs, song, false) }
         }
     }
 }
@@ -2000,7 +2001,7 @@ private fun MiniPlayer(
                     }
                 )
             }
-            .clickable { onOpen() }
+            .tap { onOpen() }
     ) {
         // So este trecho le a posicao; o resto do mini player nao redesenha.
         val progress = if (pb.durationMs > 0) (pb.positionMs.toFloat() / pb.durationMs).coerceIn(0f, 1f) else 0f
@@ -2017,23 +2018,23 @@ private fun MiniPlayer(
                 Text(song.title, color = ThemeState.colors.text, fontSize = 15.sp, fontWeight = FontWeight.Bold, fontFamily = EmeryFont, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(song.artist, color = ThemeState.colors.muted, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            IconButton(onClick = onToggle, modifier = Modifier.size(46.dp)) {
-                OutlinePlayPause(pb.playing, Modifier.size(22.dp))
+            Box(modifier = Modifier.size(46.dp).clip(CircleShape).tap { onToggle() }, contentAlignment = Alignment.Center) {
+                OutlinePlayPause(pb.playing, Modifier.size(22.dp), ThemeState.colors.text)
             }
-            IconButton(onClick = onNext, modifier = Modifier.size(46.dp)) {
-                OutlineSkip(next = true, modifier = Modifier.size(22.dp))
+            Box(modifier = Modifier.size(46.dp).clip(CircleShape).tap { onNext() }, contentAlignment = Alignment.Center) {
+                OutlineSkip(next = true, modifier = Modifier.size(22.dp), ThemeState.colors.text)
             }
         }
     }
 }
 
 @Composable
-private fun OutlinePlayPause(playing: Boolean, modifier: Modifier = Modifier) {
+private fun OutlinePlayPause(playing: Boolean, modifier: Modifier = Modifier, color: Color = Color.White) {
     Canvas(modifier = modifier) {
         val stroke = size.minDimension * 0.09f
         if (playing) {
-            drawLine(Color.White, Offset(size.width * 0.34f, size.height * 0.18f), Offset(size.width * 0.34f, size.height * 0.82f), stroke, StrokeCap.Round)
-            drawLine(Color.White, Offset(size.width * 0.66f, size.height * 0.18f), Offset(size.width * 0.66f, size.height * 0.82f), stroke, StrokeCap.Round)
+            drawLine(color, Offset(size.width * 0.34f, size.height * 0.18f), Offset(size.width * 0.34f, size.height * 0.82f), stroke, StrokeCap.Round)
+            drawLine(color, Offset(size.width * 0.66f, size.height * 0.18f), Offset(size.width * 0.66f, size.height * 0.82f), stroke, StrokeCap.Round)
         } else {
             val path = Path().apply {
                 moveTo(size.width * 0.30f, size.height * 0.16f)
@@ -2041,13 +2042,13 @@ private fun OutlinePlayPause(playing: Boolean, modifier: Modifier = Modifier) {
                 lineTo(size.width * 0.30f, size.height * 0.84f)
                 close()
             }
-            drawPath(path, Color.White, style = Stroke(width = stroke, join = StrokeJoin.Round))
+            drawPath(path, color, style = Stroke(width = stroke, join = StrokeJoin.Round))
         }
     }
 }
 
 @Composable
-private fun OutlineSkip(next: Boolean, modifier: Modifier = Modifier) {
+private fun OutlineSkip(next: Boolean, modifier: Modifier = Modifier, color: Color = Color.White) {
     Canvas(modifier = modifier) {
         val stroke = size.minDimension * 0.085f
         val dir = if (next) 1f else -1f
@@ -2058,8 +2059,8 @@ private fun OutlineSkip(next: Boolean, modifier: Modifier = Modifier) {
             lineTo(x(0.18f), size.height * 0.80f)
             close()
         }
-        drawPath(path, Color.White, style = Stroke(width = stroke, join = StrokeJoin.Round))
-        drawLine(Color.White, Offset(x(0.78f), size.height * 0.20f), Offset(x(0.78f), size.height * 0.80f), stroke, StrokeCap.Round)
+        drawPath(path, color, style = Stroke(width = stroke, join = StrokeJoin.Round))
+        drawLine(color, Offset(x(0.78f), size.height * 0.20f), Offset(x(0.78f), size.height * 0.80f), stroke, StrokeCap.Round)
     }
 }
 
@@ -2085,12 +2086,32 @@ private fun PlayerScreen(
     onDragChange: (Float) -> Unit = {}
 ) {
     val context = LocalContext.current
-    val photos by produceState<List<File>>(emptyList(), song.artist, showPhotos) {
+    val photos by produceState<List<File>>(
+        if (showPhotos) ArtistArt.cachedPhotos(context, song.artist) else emptyList(),
+        song.artist, showPhotos
+    ) {
         value = if (showPhotos) withContext(Dispatchers.IO) { ArtistArt.photos(context, song.artist) }
         else emptyList()
     }
     var photoIndex by remember(song.artist) { mutableIntStateOf(0) }
     var interfaceVisible by remember(song.id) { mutableStateOf(true) }
+    // Controles da letra: somem depois de 3s sem toque, voltam com
+    // qualquer toque, e o primeiro toque com eles ocultos so mostra,
+    // nao pula de linha nem aciona botao escondido. Igual ao aprovado.
+    var controlsVisible by remember(song.id) { mutableStateOf(true) }
+    var touchToken by remember(song.id) { mutableIntStateOf(0) }
+    fun userTouched() { touchToken++ }
+    LaunchedEffect(lyricsOpen, touchToken, song.id) {
+        controlsVisible = true
+        if (lyricsOpen) {
+            delay(3000)
+            controlsVisible = false
+        }
+    }
+    val controlsAlpha by animateFloatAsState(
+        targetValue = if (controlsVisible) 1f else 0f,
+        animationSpec = tween(420), label = "controles-letra"
+    )
     // Minimizar arrastando a partir do topo: o reprodutor segue o dedo,
     // encolhe e arredonda, revelando mini player e barra atras, e volta
     // por mola no arrasto curto. Igual ao aprovado.
@@ -2156,7 +2177,15 @@ private fun PlayerScreen(
                     song.artist
                 )
             } else {
-                SizedImage(song.albumArtUri, 1080, Modifier.fillMaxSize().alpha(0.55f), song.album)
+                // Ultimo recurso enquanto a foto do artista nao chega:
+                // capa desfocada e apagada como fundo, nunca a capa
+                // nitida ocupando a tela como se fosse a foto.
+                SizedImage(
+                    song.albumArtUri, 720,
+                    Modifier.fillMaxSize().graphicsLayer { scaleX = 1.24f; scaleY = 1.24f }
+                        .blur(52.dp).alpha(0.5f),
+                    song.album
+                )
             }
         }
         if (lyricsOpen) {
@@ -2181,11 +2210,10 @@ private fun PlayerScreen(
             Box(
                 modifier = Modifier.fillMaxSize().background(
                     Brush.verticalGradient(
-                        listOf(
-                            PhotoColor.copy(alpha = 0.30f),
-                            Color.Transparent,
-                            Color.Black.copy(alpha = 0.88f)
-                        )
+                        0f to PhotoColor.copy(alpha = 0.26f),
+                        0.32f to Color.Transparent,
+                        0.62f to Color.Transparent,
+                        1f to Color.Black.copy(alpha = 0.88f)
                     )
                 )
             )
@@ -2193,7 +2221,7 @@ private fun PlayerScreen(
 
         if (!interfaceVisible && !lyricsOpen) {
             Box(
-                modifier = Modifier.fillMaxSize().clickable { interfaceVisible = true }
+                modifier = Modifier.fillMaxSize().tap { interfaceVisible = true }
                     .padding(22.dp),
                 contentAlignment = Alignment.BottomStart
             ) {
@@ -2209,7 +2237,8 @@ private fun PlayerScreen(
 
         Column(modifier = Modifier.fillMaxSize().statusBarsPadding()) {
             Row(
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier.fillMaxWidth().alpha(controlsAlpha)
+                    .then(if (!controlsVisible) Modifier.tap { userTouched() } else Modifier)
                     .pointerInput(lyricsOpen) {
                         detectVerticalDragGestures(
                             onVerticalDrag = { change, amount ->
@@ -2229,13 +2258,13 @@ private fun PlayerScreen(
             ) {
                 if (!lyricsOpen) {
                     Box(
-                        modifier = Modifier.size(44.dp).clip(CircleShape).clickable { onClose() },
+                        modifier = Modifier.size(44.dp).clip(CircleShape).tap { userTouched(); onClose() },
                         contentAlignment = Alignment.Center
                     ) { LineIcon(LineIcons.chevronDown, Color.White, Modifier.size(23.dp)) }
                 } else {
                     Row(
                         modifier = Modifier.weight(1f).clip(RoundedCornerShape(16.dp))
-                            .clickable { onArtist() }.padding(start = 2.dp, end = 10.dp, top = 4.dp, bottom = 4.dp),
+                            .tap(enabled = controlsVisible) { userTouched(); onArtist() }.padding(start = 2.dp, end = 10.dp, top = 4.dp, bottom = 4.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         SizedImage(song.albumArtUri, 150, Modifier.size(40.dp).shadow(8.dp, RoundedCornerShape(10.dp)).clip(RoundedCornerShape(10.dp)).background(ThemeState.colors.surface2))
@@ -2250,12 +2279,12 @@ private fun PlayerScreen(
                     Box(
                         modifier = Modifier.size(44.dp).clip(CircleShape)
                             .background(if (lyricsOpen) Color.White.copy(alpha = 0.13f) else Color.Transparent)
-                            .clickable { onLyrics() },
+                            .tap(enabled = controlsVisible) { userTouched(); onLyrics() },
                         contentAlignment = Alignment.Center
                     ) { LineIcon(LineIcons.book, Color.White, Modifier.size(23.dp), 1.7f) }
                 }
                 Box(
-                    modifier = Modifier.size(44.dp).clip(CircleShape).clickable { onFavorite() },
+                    modifier = Modifier.size(44.dp).clip(CircleShape).tap(enabled = controlsVisible) { userTouched(); onFavorite() },
                     contentAlignment = Alignment.Center
                 ) {
                     LineIcon(
@@ -2272,12 +2301,19 @@ private fun PlayerScreen(
                 exit = fadeOut(tween(240)) + slideOutVertically(tween(240)) { it / 18 },
                 modifier = Modifier.weight(1f)
             ) {
-                LyricsView(song, pb, contrast, Modifier.fillMaxSize())
+                LyricsView(
+                    song = song, pb = pb, contrast = contrast,
+                    controlsVisible = controlsVisible,
+                    onSeek = { userTouched(); onSeek(it) },
+                    onUserTouch = { userTouched() },
+                    onCloseLyrics = { userTouched(); onLyrics() },
+                    modifier = Modifier.fillMaxSize()
+                )
             }
             if (!lyricsOpen) {
                 Box(
                     modifier = Modifier.weight(1f).fillMaxWidth()
-                        .clickable { interfaceVisible = false }
+                        .tap { interfaceVisible = false }
                         .padding(horizontal = 22.dp, vertical = 6.dp),
                     contentAlignment = Alignment.BottomStart
                 ) {
@@ -2287,7 +2323,7 @@ private fun PlayerScreen(
                             color = Color.White.copy(alpha = 0.88f),
                             fontSize = 13.sp, fontWeight = FontWeight.Bold,
                             letterSpacing = 4.4.sp,
-                            modifier = Modifier.clickable { onArtist() }.padding(vertical = 6.dp)
+                            modifier = Modifier.tap { onArtist() }.padding(vertical = 6.dp)
                         )
                         Text(
                             song.title,
@@ -2310,7 +2346,8 @@ private fun PlayerScreen(
             }
 
             Column(
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier.fillMaxWidth().alpha(controlsAlpha)
+                    .then(if (!controlsVisible) Modifier.tap { userTouched() } else Modifier)
                     .navigationBarsPadding()
                     .padding(start = 22.dp, end = 22.dp, top = 28.dp, bottom = 18.dp)
             ) {
@@ -2319,26 +2356,35 @@ private fun PlayerScreen(
                 val progress = seeking ?: if (durationMs > 0) {
                     (pb.positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
                 } else 0f
-                // Barra fina aprovada: trilho de 2dp, preenchido branco e bolinha de 9dp.
+                // Barra fina aprovada: trilho de 2dp, preenchido branco e
+                // bolinha de 9dp. Um gesto so para toque e arrasto: antes
+                // eram dois detectores brigando na mesma barra.
                 Box(
                     modifier = Modifier.fillMaxWidth().height(26.dp)
-                        .pointerInput(durationMs) {
-                            detectTapGestures { offset ->
-                                if (durationMs > 0) onSeek((offset.x / size.width * durationMs).toLong())
+                        .pointerInput(durationMs, controlsVisible) {
+                            if (!controlsVisible) {
+                                detectTapGestures { userTouched() }
+                            } else {
+                                awaitPointerEventScope {
+                                    while (true) {
+                                        val down = awaitPointerEvent().changes
+                                            .firstOrNull { it.pressed } ?: continue
+                                        userTouched()
+                                        seeking = (down.position.x / size.width).coerceIn(0f, 1f)
+                                        var change = down
+                                        while (change.pressed) {
+                                            val event = awaitPointerEvent()
+                                            change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                            seeking = (change.position.x / size.width).coerceIn(0f, 1f)
+                                            change.consume()
+                                        }
+                                        if (durationMs > 0) {
+                                            seeking?.let { onSeek((it * durationMs).toLong()) }
+                                        }
+                                        seeking = null
+                                    }
+                                }
                             }
-                        }
-                        .pointerInput(durationMs) {
-                            detectHorizontalDragGestures(
-                                onDragStart = { seeking = (it.x / size.width).coerceIn(0f, 1f) },
-                                onHorizontalDrag = { change, _ ->
-                                    seeking = (change.position.x / size.width).coerceIn(0f, 1f)
-                                },
-                                onDragEnd = {
-                                    seeking?.let { onSeek((it * durationMs).toLong()) }
-                                    seeking = null
-                                },
-                                onDragCancel = { seeking = null }
-                            )
                         },
                     contentAlignment = Alignment.CenterStart
                 ) {
@@ -2365,22 +2411,22 @@ private fun PlayerScreen(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Box(contentAlignment = Alignment.BottomCenter) {
-                        IconButton(onClick = onShuffle, modifier = Modifier.size(54.dp)) {
+                        Box(modifier = Modifier.size(54.dp).clip(CircleShape).tap(enabled = controlsVisible) { userTouched(); onShuffle() }, contentAlignment = Alignment.Center) {
                             LineIcon(LineIcons.shuffle, Color.White.copy(alpha = if (pb.shuffle) 1f else 0.72f), Modifier.size(20.dp), 1.5f)
                         }
                         if (pb.shuffle) Box(modifier = Modifier.size(4.dp).offset(y = (-6).dp).clip(CircleShape).background(Blue))
                     }
-                    IconButton(onClick = onPrevious, modifier = Modifier.size(54.dp)) {
+                    Box(modifier = Modifier.size(54.dp).clip(CircleShape).tap(enabled = controlsVisible) { userTouched(); onPrevious() }, contentAlignment = Alignment.Center) {
                         OutlineSkip(next = false, modifier = Modifier.size(25.dp))
                     }
-                    IconButton(onClick = onToggle, modifier = Modifier.size(68.dp)) {
+                    Box(modifier = Modifier.size(68.dp).clip(CircleShape).tap(enabled = controlsVisible) { userTouched(); onToggle() }, contentAlignment = Alignment.Center) {
                         OutlinePlayPause(pb.playing, Modifier.size(38.dp))
                     }
-                    IconButton(onClick = onNext, modifier = Modifier.size(54.dp)) {
+                    Box(modifier = Modifier.size(54.dp).clip(CircleShape).tap(enabled = controlsVisible) { userTouched(); onNext() }, contentAlignment = Alignment.Center) {
                         OutlineSkip(next = true, modifier = Modifier.size(25.dp))
                     }
                     Box(contentAlignment = Alignment.BottomCenter) {
-                        IconButton(onClick = onRepeat, modifier = Modifier.size(54.dp)) {
+                        Box(modifier = Modifier.size(54.dp).clip(CircleShape).tap(enabled = controlsVisible) { userTouched(); onRepeat() }, contentAlignment = Alignment.Center) {
                             LineIcon(LineIcons.repeat, Color.White.copy(alpha = if (pb.repeat != Player.REPEAT_MODE_OFF) 1f else 0.72f), Modifier.size(20.dp), 1.5f)
                         }
                         if (pb.repeat == Player.REPEAT_MODE_ONE) {
@@ -2396,12 +2442,22 @@ private fun PlayerScreen(
 }
 
 @Composable
-private fun LyricsView(song: Song, pb: PlaybackState, contrast: Boolean, modifier: Modifier = Modifier) {
+private fun LyricsView(
+    song: Song,
+    pb: PlaybackState,
+    contrast: Boolean,
+    controlsVisible: Boolean,
+    onSeek: (Long) -> Unit,
+    onUserTouch: () -> Unit,
+    onCloseLyrics: () -> Unit,
+    modifier: Modifier = Modifier
+) {
     val context = LocalContext.current
     val lines by produceState<List<LyricLine>?>(null, song.id) {
         value = withContext(Dispatchers.IO) { Lyrics.fetch(context, song) }
     }
     val listState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
     // So muda quando a linha muda: a posicao a cada 100ms nao redesenha a lista.
     val currentIndex by remember(lines) {
         derivedStateOf {
@@ -2413,13 +2469,53 @@ private fun LyricsView(song: Song, pb: PlaybackState, contrast: Boolean, modifie
             index
         }
     }
+    val currentIndexNow by rememberUpdatedState(currentIndex)
     val wordsByLine = remember(lines) {
-        lines?.map { it.text.ifBlank { "♪" }.split(" ") } ?: emptyList()
+        lines?.map { it.text.split(" ").filter { w -> w.isNotBlank() } } ?: emptyList()
     }
-
-    LaunchedEffect(currentIndex) {
-        if (currentIndex >= 0) {
+    // Rolagem manual como no aprovado: o dedo manda, com inercia da lista,
+    // e depois de 2,8s sem tocar a letra desliza de volta pra linha
+    // cantada. Antes a rolagem automatica brigava com o dedo a cada linha
+    // e a letra parecia uma janela que nao aceita toque.
+    var manual by remember(song.id) { mutableStateOf(false) }
+    LaunchedEffect(listState.isScrollInProgress) {
+        if (listState.isScrollInProgress) {
+            manual = true
+            onUserTouch()
+        } else if (manual) {
+            delay(2800)
+            if (!listState.isScrollInProgress) {
+                manual = false
+                val target = (currentIndexNow - 1).coerceAtLeast(0)
+                if (lines?.isNotEmpty() == true) listState.animateScrollToItem(target)
+            }
+        }
+    }
+    LaunchedEffect(currentIndex, manual) {
+        if (!manual && currentIndex >= 0 && !listState.isScrollInProgress) {
             listState.animateScrollToItem((currentIndex - 1).coerceAtLeast(0))
+        }
+    }
+    // Arrastar pra baixo alem do topo da letra fecha a letra, sem brigar
+    // com a rolagem normal: so entra quando a lista ja esta no topo e o
+    // dedo continua descendo.
+    var overscroll by remember(song.id) { mutableStateOf(0f) }
+    val closeConnection = remember(song.id) {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                val atTop = listState.firstVisibleItemIndex == 0 &&
+                    listState.firstVisibleItemScrollOffset == 0
+                if (available.y > 0 && atTop) {
+                    overscroll += available.y
+                    if (overscroll > 260f) {
+                        overscroll = 0f
+                        onCloseLyrics()
+                    }
+                    return Offset(0f, available.y)
+                }
+                if (available.y < 0) overscroll = 0f
+                return Offset.Zero
+            }
         }
     }
 
@@ -2433,24 +2529,43 @@ private fun LyricsView(song: Song, pb: PlaybackState, contrast: Boolean, modifie
         }
         else -> LazyColumn(
             state = listState,
-            modifier = modifier.fillMaxWidth(),
+            modifier = modifier.fillMaxWidth().nestedScroll(closeConnection),
             contentPadding = PaddingValues(horizontal = 22.dp, vertical = 90.dp),
-            verticalArrangement = Arrangement.spacedBy(22.dp)
+            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             itemsIndexed(loaded, key = { index, line -> "$index-${line.timeMs}" }) { index, line ->
                 val nextTime = loaded.getOrNull(index + 1)?.timeMs ?: (line.timeMs + 4000)
-                LyricLineText(
-                    words = wordsByLine.getOrElse(index) { listOf(line.text) },
-                    state = when {
-                        index == currentIndex -> 1
-                        index < currentIndex -> 2
-                        else -> 0
-                    },
-                    pb = if (index == currentIndex) pb else null,
-                    startMs = line.timeMs,
-                    endMs = nextTime,
-                    contrast = contrast
-                )
+                // Tocar numa linha pula pra aquele ponto da musica, como
+                // no Apple Music e no aprovado. Com controles ocultos, o
+                // primeiro toque so traz os controles de volta.
+                Box(
+                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
+                        .tap {
+                            if (!controlsVisible) {
+                                onUserTouch()
+                            } else {
+                                manual = false
+                                onSeek(line.timeMs + 10)
+                                scope.launch {
+                                    listState.animateScrollToItem((index - 1).coerceAtLeast(0))
+                                }
+                            }
+                        }
+                        .padding(vertical = 8.dp)
+                ) {
+                    LyricLineText(
+                        words = wordsByLine.getOrElse(index) { listOf(line.text) },
+                        state = when {
+                            index == currentIndex -> 1
+                            index < currentIndex -> 2
+                            else -> 0
+                        },
+                        pb = if (index == currentIndex) pb else null,
+                        startMs = line.timeMs,
+                        endMs = nextTime,
+                        contrast = contrast
+                    )
+                }
             }
         }
     }
@@ -2472,6 +2587,28 @@ private fun LyricLineText(
     } else if (state == 2) 1f else 0f
     val dim = if (contrast) 0.55f else 0.34f
     val past = if (contrast) 0.62f else 0.42f
+    if (words.isEmpty()) {
+        // Trecho instrumental: tres pontinhos que acendem com o tempo.
+        Row(
+            modifier = Modifier.padding(vertical = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            repeat(3) { dot ->
+                val lit = when {
+                    state == 2 -> past
+                    !isCurrent -> dim
+                    lineProgress * 3 > dot + 1 -> 1f
+                    lineProgress * 3 > dot -> 0.38f + 0.62f * (lineProgress * 3 - dot)
+                    else -> 0.38f
+                }
+                Box(
+                    modifier = Modifier.size(11.dp).clip(CircleShape)
+                        .background(Color.White.copy(alpha = lit))
+                )
+            }
+        }
+        return
+    }
     Text(
         buildAnnotatedString {
             words.forEachIndexed { wordIndex, word ->

@@ -17,7 +17,7 @@ private fun httpGet(url: String): String? = try {
     val conn = URL(url).openConnection() as HttpURLConnection
     conn.connectTimeout = 10000
     conn.readTimeout = 15000
-    conn.setRequestProperty("User-Agent", "emery-music/0.3.3 (Android)")
+    conn.setRequestProperty("User-Agent", "emery-music/0.3.4 (Android)")
     conn.inputStream.bufferedReader().use { it.readText() }
 } catch (_: Exception) {
     null
@@ -27,7 +27,7 @@ private fun downloadTo(url: String, file: File): Boolean { return try {
     val conn = URL(url).openConnection() as HttpURLConnection
     conn.connectTimeout = 10000
     conn.readTimeout = 20000
-    conn.setRequestProperty("User-Agent", "emery-music/0.3.3 (Android)")
+    conn.setRequestProperty("User-Agent", "emery-music/0.3.4 (Android)")
     val tmp = File(file.parentFile, file.name + ".tmp")
     conn.inputStream.use { input -> tmp.outputStream().use { input.copyTo(it) } }
     if (tmp.length() <= 8000) { tmp.delete(); return false }
@@ -201,19 +201,35 @@ object ArtistArt {
     // No maximo 3 buscas de foto ao mesmo tempo: abrir Artistas disparava
     // dezenas de downloads de fanart inteira de uma vez e travava o aparelho.
     private val gate = Semaphore(3)
+    // Reprodutor tem fila propria: a foto da tela cheia nao espera os
+    // downloads da grade de artistas terminarem.
+    private val playerGate = Semaphore(1)
     private val memory = ConcurrentHashMap<String, List<File>>()
     private val thumbMemory = ConcurrentHashMap<String, File>()
+
+    /** Fotos ja em cache, sem rede: o reprodutor abre com foto na hora
+     *  em vez de mostrar a capa enquanto carrega. */
+    fun cachedPhotos(context: Context, artist: String): List<File> {
+        val memKey = normalize(artist)
+        memory[memKey]?.let { if (it.isNotEmpty()) return it }
+        val dir = File(context.filesDir, "artista-v2")
+        val key = hash(memKey)
+        val cached = (0..4).map { File(dir, "$key-$it.jpg") }
+            .filter { it.exists() && it.length() > 8000 }
+        if (cached.isNotEmpty()) memory[memKey] = cached
+        return cached
+    }
 
     fun photos(context: Context, artist: String): List<File> {
         val memKey = normalize(artist)
         memory[memKey]?.let { if (it.isNotEmpty()) return it }
-        gate.acquire()
+        playerGate.acquire()
         try {
             val result = photosLocked(context, artist)
             if (result.isNotEmpty()) memory[memKey] = result
             return result
         } finally {
-            gate.release()
+            playerGate.release()
         }
     }
 
@@ -227,7 +243,7 @@ object ArtistArt {
         val file = File(dir, "$key.jpg")
         if (file.exists() && file.length() > 4000) { thumbMemory[memKey] = file; return file }
         val marker = File(dir, "$key.ok")
-        if (marker.exists() && System.currentTimeMillis() - marker.lastModified() < 7L * 24 * 3600 * 1000) return null
+        if (marker.exists() && System.currentTimeMillis() - marker.lastModified() < 24L * 3600 * 1000) return null
         gate.acquire()
         try {
             if (file.exists() && file.length() > 4000) return file
@@ -279,7 +295,7 @@ object ArtistArt {
         val marker = File(dir, "$key.ok")
         val cached = (0..4).map { File(dir, "$key-$it.jpg") }.filter { it.exists() && it.length() > 8000 }
         if (marker.exists() && cached.isNotEmpty()) return cached
-        if (marker.exists() && System.currentTimeMillis() - marker.lastModified() < 7L * 24 * 3600 * 1000) {
+        if (marker.exists() && System.currentTimeMillis() - marker.lastModified() < 24L * 3600 * 1000) {
             return cached
         }
 
@@ -319,8 +335,8 @@ object ArtistArt {
             } catch (_: Exception) {}
         }
 
-        if (urls.size < 5) urls += wikipediaPhotos(artist)
-        if (urls.size < 5) urls += commonsPhotos(artist)
+        if (urls.size < 3) urls += wikipediaPhotos(artist)
+        if (urls.size < 3) urls += commonsPhotos(artist)
         if (urls.isEmpty()) urls += musicBrainzPhotos(artist)
 
         val files = mutableListOf<File>()
