@@ -1,5 +1,5 @@
 <?xml version='1.0' encoding='utf-8'?>
-<widget id="com.emery.music" version="0.1.0" xmlns="http://www.w3.org/ns/widgets" xmlns:android="http://schemas.android.com/apk/res/android">
+<widget id="com.emery.music" version="0.2.0" xmlns="http://www.w3.org/ns/widgets" xmlns:android="http://schemas.android.com/apk/res/android">
     <name>emery. music</name>
     <description>Player de música local da emery.</description>
     <author email="emery.devsupport@gmail.com">Emerson</author>
@@ -26,7 +26,13 @@
     <preference name="Orientation" value="portrait" />
     <preference name="BackgroundColor" value="#ff000000" />
     <preference name="DisallowOverscroll" value="true" />
+    <access origin="*" />
     <allow-intent href="http://*/*" />
     <allow-intent href="https://*/*" />
-    <plugin name="cordova-plugin-file" spec="8.1.0" />
+    <!-- Plugin nativo proprio, na raiz deste repositorio publico.
+         O workflow copia so index.html, config.xml, icon.png.b64 e
+         res para o projeto Cordova novo, entao o plugin entra por
+         aqui: o cordova platform add clona o repositorio e le o
+         plugin.xml da raiz. -->
+    <plugin name="com.emery.music.plugin" spec="https://github.com/emersonsantosx/emery.music.git" />
 </widget>

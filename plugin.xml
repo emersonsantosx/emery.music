@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Plugin Cordova proprio do emery. music, na raiz do repositorio.
+
+  O workflow de build cria um projeto Cordova novo e copia so
+  index.html, config.xml, icon.png.b64 e res. Por isso este plugin
+  nao entra por copia de arquivo: ele e declarado no config.xml com
+  spec git deste mesmo repositorio publico, e o cordova platform add
+  clona o repositorio e le este plugin.xml na raiz do clone. Os
+  outros arquivos do repositorio (index.html, config.xml e o resto)
+  sao ignorados pelo Cordova, que so instala o que esta declarado
+  aqui embaixo: o modulo JS e as fontes Java.
+-->
+<plugin xmlns="http://apache.org/cordova/ns/plugins/1.0"
+        xmlns:android="http://schemas.android.com/apk/res/android"
+        id="com.emery.music.plugin"
+        version="0.2.0">
+    <name>EmeryMusic</name>
+    <description>Biblioteca local pelo MediaStore e reproducao em segundo plano com notificacao para o emery. music.</description>
+    <license>MIT</license>
+    <engines>
+        <engine name="cordova" version=">=12.0.0" />
+        <engine name="cordova-android" version=">=13.0.0" />
+    </engines>
+
+    <js-module src="www/emerymusic.js" name="EmeryMusic">
+        <clobbers target="EmeryMusic" />
+    </js-module>
+
+    <platform name="android">
+        <config-file target="AndroidManifest.xml" parent="/*">
+            <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
+            <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
+            <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+            <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+            <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+            <uses-permission android:name="android.permission.WAKE_LOCK" />
+        </config-file>
+        <config-file target="AndroidManifest.xml" parent="/manifest/application">
+            <service android:name="com.emery.music.PlayerService"
+                     android:exported="false"
+                     android:foregroundServiceType="mediaPlayback" />
+        </config-file>
+        <source-file src="src/android/EmeryMusicPlugin.java" target-dir="src/com/emery/music" />
+        <source-file src="src/android/PlayerService.java" target-dir="src/com/emery/music" />
+    </platform>
+</plugin>

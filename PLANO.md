@@ -14,11 +14,11 @@ Nome: emery. music. Pacote: com.emery.music. Interface: prévia aprovada em inde
 
 ## Ordem de construção
 
-1. Estrutura, ícone, assinatura fixa e primeiro APK instalável com a interface aprovada.
-2. Leitura da biblioteca pelo MediaStore e reprodução local.
-3. Segundo plano com notificação.
-4. Cache de foto do artista, biografia e letra.
-5. Ajustes finos no aparelho do Emerson.
+1. Estrutura, ícone, assinatura fixa e primeiro APK instalável com a interface aprovada. Feito na 0.1.0.
+2. Leitura da biblioteca pelo MediaStore e reprodução local. Feito na 0.2.0, pelo plugin nativo na raiz do repositório, referenciado no config.xml com spec git deste repositório.
+3. Segundo plano com notificação. Feito na 0.2.0, com serviço em primeiro plano, sessão de mídia e wake lock.
+4. Cache de foto do artista, biografia e letra. Feito na 0.2.0: Deezer, Wikipedia e LRCLIB, guardados no aparelho.
+5. Ajustes finos no aparelho do Emerson. Pendente do teste dele com a 0.2.0.
 
 ## Assinatura
 
