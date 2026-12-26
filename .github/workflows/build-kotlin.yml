@@ -1,0 +1,66 @@
+name: Compilar APK Kotlin
+
+on:
+  push:
+    branches: [ kotlin ]
+    paths:
+      - 'kotlin/**'
+      - '.github/workflows/build-kotlin.yml'
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Baixar codigo do repositorio
+        uses: actions/checkout@v5
+
+      - name: Configurar Java
+        uses: actions/setup-java@v5
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Configurar Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+
+      - name: Garantir o Android 15 (API 35) no SDK
+        run: |
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          [ -x "$SDKMANAGER" ] || SDKMANAGER=$(ls "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager | sort -V | tail -1)
+          yes | "$SDKMANAGER" --licenses > /dev/null || true
+          "$SDKMANAGER" "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Preparar o icone
+        run: |
+          mkdir -p kotlin/app/src/main/res/drawable-nodpi
+          if [ ! -f kotlin/app/src/main/res/drawable-nodpi/icon.png ]; then
+            base64 -d kotlin/icon.png.b64 > kotlin/app/src/main/res/drawable-nodpi/icon.png
+          fi
+
+      - name: Compilar o APK Kotlin
+        working-directory: kotlin
+        run: gradle :app:assembleDebug --stacktrace
+
+      - name: Assinar o APK com a chave fixa
+        id: assinatura
+        env:
+          CHAVE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          CHAVE_SENHA: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          APK=$(find kotlin/app/build/outputs/apk/debug -name '*.apk' | head -1)
+          cp "$APK" emery-music-v0.3.0.apk
+          bash kotlin/tools/assinar-apk.sh emery-music-v0.3.0.apk
+
+      - name: Conferir pacote e versao
+        run: |
+          AAPT=$(ls "$ANDROID_HOME"/build-tools/*/aapt | sort -V | tail -1)
+          "$AAPT" dump badging emery-music-v0.3.0.apk | head -5
+
+      - name: Guardar o APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: emery-music-kotlin-v0.3.0
+          path: emery-music-v0.3.0.apk
