@@ -1,1 +1,22 @@
-{"cordova":{"id":"com.emery.music.plugin","platforms":["android"]},"description":"Biblioteca local pelo MediaStore e reproducao em segundo plano com notificacao para o emery. music.","keywords":["ecosystem:cordova","cordova-android"],"license":"MIT","name":"com.emery.music.plugin","version":"0.2.0"}
+{
+  "cordova": {
+    "id": "com.emery.music.plugin",
+    "platforms": [
+      "android"
+    ]
+  },
+  "description": "Biblioteca local pelo MediaStore e reproducao em segundo plano com notificacao para o emery. music.",
+  "keywords": [
+    "ecosystem:cordova",
+    "cordova-android"
+  ],
+  "license": "MIT",
+  "name": "com.emery.music.plugin",
+  "version": "0.2.0",
+  "main": "www/emerymusic.js",
+  "files": [
+    "plugin.xml",
+    "www",
+    "src"
+  ]
+}
