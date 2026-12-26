@@ -279,6 +279,7 @@ private object LineIcons {
     val folder = listOf("M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z")
     val points = listOf("F M12 3.4a1.6 1.6 0 1 0 0 3.2 1.6 1.6 0 1 0 0-3.2ZM12 10.4a1.6 1.6 0 1 0 0 3.2 1.6 1.6 0 1 0 0-3.2ZM12 17.4a1.6 1.6 0 1 0 0 3.2 1.6 1.6 0 1 0 0-3.2Z")
     val check = listOf("m4.5 12.5 5 5 10-11")
+    val close = listOf("M6 6l12 12M18 6L6 18")
 }
 
 @Composable
@@ -647,7 +648,7 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
             }.padding(
                 top = when {
                     detail is Detail.Artist -> 0.dp
-                    searchOpen -> 138.dp
+                    searchOpen -> 142.dp
                     else -> 72.dp
                 },
                 bottom = if (currentSong != null && !playerOpen) 164.dp else 92.dp
@@ -736,17 +737,45 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
             }
         }
         if (detail !is Detail.Artist) {
-            Column(modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth()) {
+            Column(
+                modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth()
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(
+                                ThemeState.colors.bg.copy(alpha = 0.94f),
+                                ThemeState.colors.bg.copy(alpha = 0.78f),
+                                Color.Transparent
+                            )
+                        )
+                    )
+            ) {
                 Header(
-                    onSearch = { searchOpen = !searchOpen; detail = null },
-                    onSettings = { detail = Detail.Settings }
+                    searchOpen = searchOpen,
+                    settingsOpen = detail is Detail.Settings,
+                    onSearch = {
+                        searchOpen = !searchOpen
+                        if (!searchOpen) query = ""
+                        detail = null
+                    },
+                    onSettings = { searchOpen = false; query = ""; detail = Detail.Settings }
                 )
-                if (searchOpen) {
+                AnimatedVisibility(
+                    visible = searchOpen,
+                    enter = fadeIn(spring(dampingRatio = 0.9f, stiffness = 320f)) +
+                        slideInVertically(spring(dampingRatio = 0.86f, stiffness = 320f)) { -it / 3 },
+                    exit = fadeOut(tween(200)) + slideOutVertically(tween(200)) { -it / 3 }
+                ) {
                     Row(
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp)
+                        modifier = Modifier.fillMaxWidth()
+                            .padding(start = 20.dp, end = 20.dp, top = 2.dp, bottom = 14.dp)
                             .height(54.dp).clip(RoundedCornerShape(16.dp))
-                            .background(ThemeState.colors.surface).border(1.dp, ThemeState.colors.line, RoundedCornerShape(16.dp))
-                            .padding(horizontal = 16.dp),
+                            .background(ThemeState.colors.surface)
+                            .border(
+                                1.dp,
+                                if (query.isNotEmpty()) PhotoLight.copy(alpha = 0.65f) else ThemeState.colors.line,
+                                RoundedCornerShape(16.dp)
+                            )
+                            .padding(start = 16.dp, end = 8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         LineIcon(LineIcons.search, ThemeState.colors.muted, Modifier.size(20.dp), 1.9f)
@@ -758,10 +787,18 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                             cursorBrush = SolidColor(PhotoLight),
                             modifier = Modifier.weight(1f).padding(start = 11.dp),
                             decorationBox = { inner ->
-                                if (query.isEmpty()) Text("Músicas, álbuns e artistas", color = ThemeState.colors.faint, fontSize = 16.sp, fontFamily = EmeryFont)
+                                if (query.isEmpty()) Text("Músicas, álbuns e artistas", color = ThemeState.colors.faint, fontSize = 16.sp, fontWeight = FontWeight.Medium, fontFamily = EmeryFont)
                                 inner()
                             }
                         )
+                        if (query.isNotEmpty()) {
+                            Box(
+                                modifier = Modifier.size(38.dp).clip(CircleShape)
+                                    .background(ThemeState.colors.surface2)
+                                    .clickable { query = "" },
+                                contentAlignment = Alignment.Center
+                            ) { LineIcon(LineIcons.close, ThemeState.colors.muted, Modifier.size(16.dp), 2.2f) }
+                        }
                     }
                 }
             }
@@ -780,7 +817,7 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                 }
             }
             BottomBar(tab = tab, detailOpen = detail != null) { item ->
-                tab = item; detail = null
+                tab = item; detail = null; searchOpen = false; query = ""
             }
         }
 
@@ -862,12 +899,12 @@ private fun BottomBar(tab: Tab, detailOpen: Boolean, onSelect: (Tab) -> Unit) {
     }
 }
 @Composable
-private fun Header(onSearch: () -> Unit, onSettings: () -> Unit) {
+private fun Header(searchOpen: Boolean = false, settingsOpen: Boolean = false, onSearch: () -> Unit, onSettings: () -> Unit) {
     // .cabecalho + .marca + .icone-topo do aprovado.
     Row(
         modifier = Modifier.fillMaxWidth()
             .background(Brush.verticalGradient(listOf(ThemeState.colors.bg.copy(alpha = 0.88f), ThemeState.colors.bg.copy(alpha = 0.42f), Color.Transparent)))
-            .statusBarsPadding().height(62.dp).padding(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 6.dp),
+            .statusBarsPadding().height(62.dp).padding(start = 20.dp, end = 16.dp, top = 10.dp, bottom = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(
@@ -881,12 +918,22 @@ private fun Header(onSearch: () -> Unit, onSettings: () -> Unit) {
             modifier = Modifier.weight(1f)
         )
         Box(
-            modifier = Modifier.size(42.dp).clip(CircleShape).clickable { onSearch() },
+            modifier = Modifier.size(42.dp).clip(CircleShape)
+                .background(if (searchOpen) ThemeState.colors.surface2 else Color.Transparent)
+                .clickable { onSearch() },
             contentAlignment = Alignment.Center
-        ) { LineIcon(LineIcons.search, ThemeState.colors.text, Modifier.size(21.dp), 1.9f) }
+        ) {
+            LineIcon(
+                LineIcons.search,
+                if (searchOpen && !ThemeState.light) PhotoLight else ThemeState.colors.text,
+                Modifier.size(21.dp), 1.9f
+            )
+        }
         Spacer(Modifier.size(4.dp))
         Box(
-            modifier = Modifier.size(42.dp).clip(CircleShape).clickable { onSettings() },
+            modifier = Modifier.size(42.dp).clip(CircleShape)
+                .background(if (settingsOpen) ThemeState.colors.surface2 else Color.Transparent)
+                .clickable { onSettings() },
             contentAlignment = Alignment.Center
         ) { LineIcon(LineIcons.settings, ThemeState.colors.text, Modifier.size(21.dp), 1.8f) }
     }
