@@ -462,7 +462,7 @@ public class EmeryMusicPlugin extends CordovaPlugin {
         conexao.setConnectTimeout(8000);
         conexao.setReadTimeout(12000);
         conexao.setRequestProperty("User-Agent",
-                "emery-music/0.2.3 (emery.devsupport@gmail.com)");
+                "emery-music/0.2.5 (emery.devsupport@gmail.com)");
         conexao.setInstanceFollowRedirects(true);
         try {
             int codigo = conexao.getResponseCode();
@@ -520,6 +520,21 @@ public class EmeryMusicPlugin extends CordovaPlugin {
                 Math.max(1, Math.round(corteAltura * escala)), true);
     }
 
+    /* Foto oficial inteira: reduz so o tamanho, nunca recorta.
+       Recorte vertical de foto horizontal era o que deixava so a
+       orelha e o cabelo da Taylor Swift na tela. Quem enquadra e
+       a interface, com a propria foto desfocada atras. */
+    private Bitmap reduzirInteira(Bitmap origem, int maiorLado) {
+        int largura = origem.getWidth();
+        int altura = origem.getHeight();
+        int maior = Math.max(largura, altura);
+        if (maior <= maiorLado) return origem;
+        float escala = (float) maiorLado / maior;
+        return Bitmap.createScaledBitmap(origem,
+                Math.max(1, Math.round(largura * escala)),
+                Math.max(1, Math.round(altura * escala)), true);
+    }
+
     private String guardarEDevolver(File arquivo, Bitmap bitmap, int qualidade) throws Exception {
         try (FileOutputStream saida = new FileOutputStream(arquivo)) {
             bitmap.compress(Bitmap.CompressFormat.JPEG, qualidade, saida);
@@ -570,6 +585,7 @@ public class EmeryMusicPlugin extends CordovaPlugin {
             for (File arquivo : arquivos) {
                 String nome = arquivo.getName();
                 if (nome.contains("-v1") || nome.contains("-v2")
+                        || nome.contains("-v3")
                         || nome.endsWith("-audiodb.json")) {
                     arquivo.delete();
                 }
@@ -610,7 +626,7 @@ public class EmeryMusicPlugin extends CordovaPlugin {
     private static long ultimaChamadaAudioDb = 0;
 
     private JSONObject buscarAudioDb(String nome, File pasta, String chave) {
-        File cache = new File(pasta, chave + "-audiodb-v3.json");
+        File cache = new File(pasta, chave + "-audiodb-v4.json");
         try {
             if (cache.exists() && cache.length() > 0) {
                 byte[] bytes = new byte[(int) cache.length()];
@@ -644,7 +660,7 @@ public class EmeryMusicPlugin extends CordovaPlugin {
             JSONObject urls = new JSONObject();
             String[] campos = {"strArtistThumb", "strArtistWideThumb",
                     "strArtistFanart", "strArtistFanart2", "strArtistFanart3",
-                    "strArtistFanart4", "strArtistBanner"};
+                    "strArtistFanart4", "strArtistClearart", "strArtistBanner"};
             for (String campo : campos) {
                 String url = achado.optString(campo, "");
                 if (url != null && url.startsWith("http")) urls.put(campo, url);
@@ -700,12 +716,11 @@ public class EmeryMusicPlugin extends CordovaPlugin {
         File pasta = pastaFotos(contexto);
         String chave = chaveArtista(nome);
         limparCacheAntigo(pasta);
-        limparCacheAntigo(pasta);
-        File arquivo = new File(pasta, chave + "-quadrada-v3.jpg");
-        File marcador = new File(pasta, chave + "-quadrada-v3.sem");
+        File arquivo = new File(pasta, chave + "-oficial-v4.jpg");
+        File marcador = new File(pasta, chave + "-oficial-v4.sem");
         try {
             if (arquivo.exists() && arquivo.length() > 0) {
-                if (fotoGuardadaBoa(arquivo, 600)) {
+                if (fotoGuardadaBoa(arquivo, 500)) {
                     retorno.success(lerComoDataUri(arquivo));
                     return;
                 }
@@ -740,7 +755,7 @@ public class EmeryMusicPlugin extends CordovaPlugin {
                 retorno.success("");
                 return;
             }
-            retorno.success(guardarEDevolver(arquivo, recortar(melhor, 1000, 1000), 88));
+            retorno.success(guardarEDevolver(arquivo, reduzirInteira(melhor, 1600), 88));
         } catch (Exception erro) {
             retorno.error("foto indisponivel");
         }
@@ -804,10 +819,12 @@ public class EmeryMusicPlugin extends CordovaPlugin {
         return urls;
     }
 
-    /* Fotos do reprodutor: fanart HD do TheAudioDB primeiro
-       (foto promocional, nao foto amadora), depois a quadrada do
-       Deezer em 1000px, e o Commons em alta so como reserva.
-       Recorte em pe ate 900x1600, nunca ampliando alem da fonte. */
+    /* Fotos do reprodutor: oficiais promocionais em alta, fanart
+       do TheAudioDB primeiro, depois o picture_xl do Deezer, e o
+       Commons so como reserva quando nao ha oficial. Nao precisa
+       ser vertical e nada e recortado: a foto vai inteira e a
+       interface preenche com o desfoque dela mesma atras.
+       fanart.tv ficou de fora porque exige chave propria. */
     private void fotosVerticaisArtista(JSONArray args, CallbackContext retorno) {
         String nome = args.optString(0, "").trim();
         JSONArray resultado = new JSONArray();
@@ -816,12 +833,11 @@ public class EmeryMusicPlugin extends CordovaPlugin {
         File pasta = pastaFotos(contexto);
         String chave = chaveArtista(nome);
         limparCacheAntigo(pasta);
-        limparCacheAntigo(pasta);
-        File marcador = new File(pasta, chave + "-verticais-v3.sem");
+        File marcador = new File(pasta, chave + "-oficiais-v4.sem");
         try {
             List<File> guardadas = new ArrayList<>();
             for (int i = 0; i < 5; i++) {
-                File arquivo = new File(pasta, chave + "-vertical-v3-" + i + ".jpg");
+                File arquivo = new File(pasta, chave + "-oficial-v4-" + i + ".jpg");
                 if (arquivo.exists() && arquivo.length() > 0) {
                     if (fotoGuardadaBoa(arquivo, 500)) guardadas.add(arquivo);
                     else arquivo.delete();
@@ -838,7 +854,8 @@ public class EmeryMusicPlugin extends CordovaPlugin {
             if (audioDb != null) {
                 String[] campos = {"strArtistFanart", "strArtistFanart2",
                         "strArtistFanart3", "strArtistFanart4",
-                        "strArtistWideThumb", "strArtistThumb"};
+                        "strArtistThumb", "strArtistWideThumb",
+                        "strArtistClearart"};
                 for (String campo : campos) {
                     if (indice >= 5) break;
                     String url = audioDb.optString(campo, "");
@@ -846,8 +863,8 @@ public class EmeryMusicPlugin extends CordovaPlugin {
                     Bitmap bitmap = baixarBitmap(url);
                     if (bitmap == null) continue;
                     if (bitmap.getWidth() < 700 || bitmap.getHeight() < 500) continue;
-                    File arquivo = new File(pasta, chave + "-vertical-v3-" + indice + ".jpg");
-                    resultado.put(guardarEDevolver(arquivo, recortar(bitmap, 900, 1600), 86));
+                    File arquivo = new File(pasta, chave + "-oficial-v4-" + indice + ".jpg");
+                    resultado.put(guardarEDevolver(arquivo, reduzirInteira(bitmap, 1600), 88));
                     indice++;
                 }
             }
@@ -857,19 +874,19 @@ public class EmeryMusicPlugin extends CordovaPlugin {
                 if (fotoUrl != null) {
                     Bitmap bitmap = baixarBitmap(fotoUrl);
                     if (bitmap != null) {
-                        File arquivo = new File(pasta, chave + "-vertical-v3-" + indice + ".jpg");
-                        resultado.put(guardarEDevolver(arquivo, recortar(bitmap, 900, 1600), 86));
+                        File arquivo = new File(pasta, chave + "-oficial-v4-" + indice + ".jpg");
+                        resultado.put(guardarEDevolver(arquivo, reduzirInteira(bitmap, 1600), 88));
                         indice++;
                     }
                 }
             }
             if (resultado.length() < 2) {
-                List<String> urls = buscarFotosCommons(nome, true, 5 - indice);
+                List<String> urls = buscarFotosCommons(nome, false, 5 - indice);
                 for (String url : urls) {
                     Bitmap bitmap = baixarBitmap(url);
                     if (bitmap == null) continue;
-                    File arquivo = new File(pasta, chave + "-vertical-v3-" + indice + ".jpg");
-                    resultado.put(guardarEDevolver(arquivo, recortar(bitmap, 900, 1600), 86));
+                    File arquivo = new File(pasta, chave + "-oficial-v4-" + indice + ".jpg");
+                    resultado.put(guardarEDevolver(arquivo, reduzirInteira(bitmap, 1600), 88));
                     indice++;
                 }
             }

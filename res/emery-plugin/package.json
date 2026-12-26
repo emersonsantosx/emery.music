@@ -12,7 +12,7 @@
   ],
   "license": "MIT",
   "name": "com.emery.music.plugin",
-  "version": "0.2.4",
+  "version": "0.2.5",
   "main": "www/emerymusic.js",
   "files": [
     "plugin.xml",

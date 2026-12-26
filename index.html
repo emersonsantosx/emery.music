@@ -110,8 +110,8 @@
           color-mix(in srgb, var(--bg) 94%, transparent),
           color-mix(in srgb, var(--bg) 78%, transparent) 78%,
           color-mix(in srgb, var(--bg) 42%, transparent));
-        backdrop-filter: blur(18px) saturate(1.3);
-        -webkit-backdrop-filter: blur(18px) saturate(1.3);
+        backdrop-filter: blur(12px) saturate(1.25);
+        -webkit-backdrop-filter: blur(12px) saturate(1.25);
       }
       body.rolando .cabecalho::after { opacity: 1; }
       body.pagina-artista .cabecalho::after { opacity: 0; }
@@ -488,10 +488,17 @@
         background: var(--bg2);
         isolation: isolate;
       }
+      /* Foto oficial inteira tambem aqui: desfoque da propria foto
+         preenchendo atras, foto de verdade sem recorte na frente. */
+      .artista-hero-desfoque {
+        position: absolute; inset: 0; width: 100%; height: 100%;
+        object-fit: cover; display: block;
+        filter: blur(34px) saturate(1.3) brightness(.62);
+        transform: scale(1.22);
+      }
       .artista-hero-foto {
         position: absolute; inset: 0; width: 100%; height: 100%;
-        object-fit: cover; object-position: center 22%; display: block;
-        transform: scale(1.09);
+        object-fit: contain; object-position: center 38%; display: block;
         will-change: transform;
       }
       .artista-hero::after {
@@ -706,8 +713,8 @@
         padding: 9px 10px 9px 9px; border-radius: 20px;
         background: color-mix(in srgb, var(--cor-foto) 34%, var(--vidro));
         border: 1px solid var(--linha);
-        backdrop-filter: blur(24px) saturate(1.4);
-        -webkit-backdrop-filter: blur(24px) saturate(1.4);
+        backdrop-filter: blur(14px) saturate(1.3);
+        -webkit-backdrop-filter: blur(14px) saturate(1.3);
         box-shadow: 0 20px 48px rgba(0,0,0,.5);
         overflow: hidden; cursor: pointer;
         touch-action: none;
@@ -770,8 +777,8 @@
         padding: 8px 10px calc(max(env(safe-area-inset-bottom, 0px), var(--bottom-padding, 0px)) + 8px);
         background: var(--vidro);
         border-top: 1px solid var(--linha);
-        backdrop-filter: blur(26px) saturate(1.4);
-        -webkit-backdrop-filter: blur(26px) saturate(1.4);
+        backdrop-filter: blur(14px) saturate(1.3);
+        -webkit-backdrop-filter: blur(14px) saturate(1.3);
         transition: transform .55s var(--curva-entrada), opacity .45s var(--curva-suave),
           background-color .5s var(--curva-suave), border-color .5s var(--curva-suave);
       }
@@ -946,22 +953,37 @@
       body.reprodutor-aberto .progresso-area { animation: sobeConteudo .65s var(--curva-suave) .22s backwards; }
       body.reprodutor-aberto .controles { animation: sobeConteudo .65s var(--curva-suave) .28s backwards; }
       @keyframes sobeConteudo { from { opacity: 0; transform: translateY(26px); } to { opacity: 1; transform: none; } }
-      .fotos { position: absolute; inset: 0; z-index: 0; }
+      .fotos { position: absolute; inset: 0; z-index: 0; overflow: hidden; background: #050607; }
       .foto {
-        position: absolute; inset: -4%; opacity: 0;
+        position: absolute; inset: 0; opacity: 0;
         transition: opacity 2.2s cubic-bezier(.4, 0, .2, 1);
         will-change: opacity, transform;
       }
-      .foto img { width: 100%; height: 100%; object-fit: cover; display: block; filter: saturate(1.02) contrast(1.02); }
+      /* Foto oficial inteira, sem recorte que corte o rosto: a
+         mesma foto desfocada preenche a tela atras e a foto de
+         verdade entra inteira na frente, na proporcao dela, seja
+         horizontal, quadrada ou vertical. */
+      .foto img { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+      .foto .foto-desfoque {
+        object-fit: cover;
+        filter: blur(38px) saturate(1.35) brightness(.58);
+        transform: scale(1.22);
+      }
+      .foto .foto-frente {
+        object-fit: contain; object-position: center 40%;
+        filter: saturate(1.02) contrast(1.02);
+      }
       .foto.ativa { opacity: 1; }
+      /* Respiro sem cortar: a escala nunca passa de 1, entao a
+         foto inteira continua inteira durante o movimento. */
       .foto.zoom-a { animation: zoomA 11s ease-out forwards; }
       .foto.zoom-b { animation: zoomB 11s ease-out forwards; }
       .foto.zoom-c { animation: zoomC 11s ease-out forwards; }
       .foto.zoom-d { animation: zoomD 11s ease-out forwards; }
-      @keyframes zoomA { from { transform: scale(1.02) translate(0.6%, 0.4%); } to { transform: scale(1.13) translate(-0.8%, -0.6%); } }
-      @keyframes zoomB { from { transform: scale(1.13) translate(-0.7%, 0.5%); } to { transform: scale(1.03) translate(0.5%, -0.4%); } }
-      @keyframes zoomC { from { transform: scale(1.03) translate(-0.6%, -0.5%); } to { transform: scale(1.14) translate(0.7%, 0.6%); } }
-      @keyframes zoomD { from { transform: scale(1.12) translate(0.8%, -0.4%); } to { transform: scale(1.02) translate(-0.5%, 0.5%); } }
+      @keyframes zoomA { from { transform: scale(.982) translate(0.3%, 0.2%); } to { transform: scale(1) translate(-0.3%, -0.2%); } }
+      @keyframes zoomB { from { transform: scale(1) translate(-0.3%, 0.2%); } to { transform: scale(.982) translate(0.3%, -0.2%); } }
+      @keyframes zoomC { from { transform: scale(.986) translate(-0.25%, -0.2%); } to { transform: scale(1) translate(0.25%, 0.2%); } }
+      @keyframes zoomD { from { transform: scale(1) translate(0.3%, -0.2%); } to { transform: scale(.986) translate(-0.25%, 0.2%); } }
       .fundo-cor {
         position: absolute; inset: 0; z-index: 0; opacity: 0;
         background:
@@ -1658,8 +1680,8 @@
       <section class="reprodutor" id="reprodutor" aria-label="Tocando agora">
         <div class="fundo-cor" aria-hidden="true"></div>
         <div class="fotos" aria-hidden="true">
-          <div class="foto ativa zoom-a"><img id="fotoA" src="data:image/svg+xml;utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 400 400'%3E%3Crect width='400' height='400' fill='%23141820'/%3E%3C/svg%3E" alt="" /></div>
-          <div class="foto"><img id="fotoB" src="data:image/svg+xml;utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 400 400'%3E%3Crect width='400' height='400' fill='%23141820'/%3E%3C/svg%3E" alt="" /></div>
+          <div class="foto ativa zoom-a"><img class="foto-desfoque" src="data:image/svg+xml;utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 400 400'%3E%3Crect width='400' height='400' fill='%23141820'/%3E%3C/svg%3E" alt="" /><img class="foto-frente" id="fotoA" src="data:image/svg+xml;utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 400 400'%3E%3Crect width='400' height='400' fill='%23141820'/%3E%3C/svg%3E" alt="" /></div>
+          <div class="foto"><img class="foto-desfoque" src="data:image/svg+xml;utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 400 400'%3E%3Crect width='400' height='400' fill='%23141820'/%3E%3C/svg%3E" alt="" /><img class="foto-frente" id="fotoB" src="data:image/svg+xml;utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 400 400'%3E%3Crect width='400' height='400' fill='%23141820'/%3E%3C/svg%3E" alt="" /></div>
         </div>
         <div class="veu" aria-hidden="true"></div>
         <div class="letras-fundo" aria-hidden="true">
@@ -1869,6 +1891,21 @@
            MediaStore. Ids estaveis: musica e album pelo id do
            MediaStore, artista pelo nome. E o id que favoritos,
            playlists e recentes guardam. */
+        /* Titulo exibido limpo: tag como "Taylor Swift - Delicate"
+           com o artista repetido no titulo vira so "Delicate" em
+           todo o app, sem tocar no arquivo. So corta quando o trecho
+           antes do separador e o proprio artista da faixa, sem
+           acento nem caixa, entao titulo com hifen de verdade fica. */
+        function tituloLimpo(titulo, nomeArtista) {
+          var texto = String(titulo || "").trim();
+          if (!texto || !nomeArtista) return texto;
+          var corte = texto.match(/^(.{2,60}?)\s+[-\u2013\u2014|]\s+(.+)$/);
+          if (corte && normalizar(corte[1]) === normalizar(nomeArtista)
+              && corte[2].trim()) {
+            return corte[2].trim();
+          }
+          return texto;
+        }
         function montarBiblioteca(linhas) {
           var artistasPorId = {};
           var albunsPorId = {};
@@ -1913,7 +1950,7 @@
 
             musicas.push({
               id: "m" + linha.id,
-              titulo: (linha.titulo || "").trim() || "Sem título",
+              titulo: tituloLimpo(linha.titulo, nomeArtista) || "Sem título",
               album: albumId,
               artista: artistaId,
               duracao: Math.max(1, Math.round(linha.duracao || 0)),
@@ -2712,6 +2749,7 @@
             buscarFotoArtista(artistaAtual);
             buscarBioArtista(artistaAtual);
             html += '<div class="artista-hero">'
+              + imgFotoArtista(artistaAtual).replace("<img ", '<img class="artista-hero-desfoque" aria-hidden="true" ')
               + imgFotoArtista(artistaAtual).replace("<img ", '<img class="artista-hero-foto" ')
               + '<div class="artista-topo-botoes">'
               + '<button class="artista-botao-topo" type="button" data-voltar aria-label="Voltar">'
@@ -2908,7 +2946,7 @@
             + '<div class="config-grupo"><h3>Sobre</h3><div class="config-cartao">'
             + '<div class="sobre-marca">'
             + '<div class="marca"><span class="leve">eme</span><span class="forte">ry</span><span class="ponto">.</span><span class="music">music</span></div>'
-            + "<p>Versão 0.2.4</p>"
+            + "<p>Versão 0.2.5</p>"
             + "</div>"
             + "</div></div>";
           ligarConfig();
@@ -3018,8 +3056,8 @@
           if (!forcar && Math.abs(progresso - artistaParallaxUltimo) < .0005) return;
           artistaParallaxUltimo = progresso;
           var deslocamento = Math.min(rolagem.scrollTop, altura) * .32;
-          foto.style.transform = "translate3d(0," + deslocamento.toFixed(2) + "px,0)"
-            + " scale(" + (1.09 - progresso * .055).toFixed(4) + ")";
+          foto.style.transform = "translate3d(0," + (deslocamento * .5).toFixed(2) + "px,0)"
+            + " scale(" + (0.985 - progresso * .02).toFixed(4) + ")";
           textos.style.transform = "translate3d(0," + (progresso * -18).toFixed(2) + "px,0)";
           textos.style.opacity = String(1 - progresso * .72);
           botoes.style.transform = "translate3d(0," + (progresso * -10).toFixed(2) + "px,0)";
@@ -3309,10 +3347,11 @@
              ter mudado. So o relogio das fotos forca, pra passar o zoom. */
           var visivel = camadasFoto[camadaVisivel];
           if (!forcar && visivel.classList.contains("ativa")
-              && visivel.querySelector("img").getAttribute("src") === src) return;
+              && visivel.querySelector(".foto-frente").getAttribute("src") === src) return;
           var pedido = ++fotoPedido;
           var proxima = 1 - camadaVisivel;
-          var img = camadasFoto[proxima].querySelector("img");
+          var img = camadasFoto[proxima].querySelector(".foto-frente");
+          var desfoque = camadasFoto[proxima].querySelector(".foto-desfoque");
           function ativar() {
             if (pedido !== fotoPedido) return;
             if (document.body.classList.contains("letras-abertas")) return;
@@ -3327,16 +3366,24 @@
             passoZoom += 1;
             camadaVisivel = proxima;
           }
-          if (img.getAttribute("src") === src && img.complete) { ativar(); return; }
+          if (img.getAttribute("src") === src && img.complete) {
+            if (desfoque) desfoque.src = src;
+            ativar(); return;
+          }
           /* So cruza depois que a foto nova carregou: cruzar antes deixava
              a camada vazia aparecendo e a foto estalando quando chegava. */
           var pre = new Image();
           pre.onload = function () {
             img.src = src;
+            if (desfoque) desfoque.src = src;
             if (img.decode) img.decode().then(ativar, ativar);
             else ativar();
           };
-          pre.onerror = function () { img.src = src; ativar(); };
+          pre.onerror = function () {
+            img.src = src;
+            if (desfoque) desfoque.src = src;
+            ativar();
+          };
           pre.src = src;
         }
         function agendarFoto() {
@@ -4333,14 +4380,17 @@
         var letraUltimoQuadro = 0;
         /* Passo fixo das molas: o tempo real do quadro entra num
            acumulador e as molas integram sempre com o mesmo passo de
-           1/360s, quantos couberem. Antes o passo era o dt do quadro
+           1/240s, quantos couberem. Antes o passo era o dt do quadro
            dividido em subpassos de tamanho variavel, entao o erro da
            integracao mudava com o jitter do aparelho e a posicao
            tremia em volta da trajetoria. O teto de um quadro de 30fps por quadro
            faz quadro perdido virar atraso suave, nunca salto: a mola
-           alcanca a meta deslizando nos quadros seguintes. 1/360
-           divide exato os 60Hz e os 120Hz da tela. */
-        var PASSO_LETRA = 1 / 360;
+           alcanca a meta deslizando nos quadros seguintes. 1/240
+           divide exato os 60Hz e os 120Hz da tela e integra metade
+           dos passos do 1/360 antigo, sem mudar a trajetoria: as
+           molas sao macias o bastante para o passo maior nao
+           aparecer. */
+        var PASSO_LETRA = 1 / 240;
         var TETO_QUADRO_LETRA = 1 / 30;
         var acumuladorLetra = 0;
         function avancarRelogioLetra(dtReal) {
@@ -4553,7 +4603,12 @@
              aparelho de 2,625x, o navegador ampliava o canvas numa
              razao quebrada a cada quadro e as bordas das letras
              cintilavam conforme a posicao subpixel mudava. */
-          var densidade = Math.min(window.devicePixelRatio || 1, 3);
+          /* Teto de 2,25: acima disso o canvas vira milhoes de
+             pixels redesenhados a cada quadro no WebView e o custo
+             aparece como letra nao fluida, sem ganho visivel de
+             nitidez no tamanho da fonte da letra. */
+          var densidade = Math.min(window.devicePixelRatio || 1,
+            tetoDensidadeLetra);
           var chave = largura + "x" + altura + "x" + densidade;
           if (chave === chaveLayoutLetra && centrosLinhas.length) return;
           chaveLayoutLetra = chave;
@@ -4903,8 +4958,10 @@
             ctxLetra.scale(escalaG, escalaG);
             var desenhoX = -g.largura / 2;
             var desenhoY = palavra.tamanho * 0.32;
-            ctxLetra.fillStyle = base;
-            ctxLetra.fillText(g.caractere, desenhoX, desenhoY);
+            if (g.cobertura < 0.999) {
+              ctxLetra.fillStyle = base;
+              ctxLetra.fillText(g.caractere, desenhoX, desenhoY);
+            }
             if (g.cobertura > 0.001) {
               if (g.cobertura >= 0.999) {
                 ctxLetra.fillStyle = acesa;
@@ -4940,6 +4997,30 @@
             ctxLetra.arc(trecho.esquerda + 12 + j * 42,
               trecho.centro, 12, 0, Math.PI * 2);
             ctxLetra.fill();
+          }
+        }
+        var gradientesFadeLetra = null;
+        /* Qualidade adaptativa da letra: comeca nitida e, se o
+           aparelho nao acompanhar o ritmo dos quadros, reduz a
+           resolucao do canvas um degrau de cada vez. Fluidez vale
+           mais que pixel: letra a 30fps tremendo e pior que letra
+           um fio menos nitida deslizando. Em aparelho que aguenta,
+           nada muda. */
+        var tetoDensidadeLetra = 2.25;
+        var quadrosMedidosLetra = 0;
+        var somaDtLetra = 0;
+        function medirQualidadeLetra(dtReal) {
+          if (!estado.tocando || dtReal <= 0 || dtReal > 0.25) return;
+          quadrosMedidosLetra += 1;
+          somaDtLetra += dtReal;
+          if (quadrosMedidosLetra < 120) return;
+          var media = somaDtLetra / quadrosMedidosLetra;
+          quadrosMedidosLetra = 0;
+          somaDtLetra = 0;
+          if (media > 0.019 && tetoDensidadeLetra > 1.75) {
+            tetoDensidadeLetra = tetoDensidadeLetra > 2 ? 2 : 1.75;
+            chaveLayoutLetra = "";
+            medirLinhasDaLetra();
           }
         }
         function desenharLetra(tempo, passos, pouso) {
@@ -5011,18 +5092,23 @@
              em vez de serem cortadas secas pela borda da janela. */
           ctxLetra.globalAlpha = 1;
           ctxLetra.globalCompositeOperation = "destination-out";
-          var fadeTopo = ctxLetra.createLinearGradient(
-            0, 0, 0, alturaJanelaLetra * 0.09);
-          fadeTopo.addColorStop(0, "rgba(0,0,0,1)");
-          fadeTopo.addColorStop(1, "rgba(0,0,0,0)");
-          ctxLetra.fillStyle = fadeTopo;
+          if (!gradientesFadeLetra
+              || gradientesFadeLetra.altura !== alturaJanelaLetra) {
+            var fadeTopo = ctxLetra.createLinearGradient(
+              0, 0, 0, alturaJanelaLetra * 0.09);
+            fadeTopo.addColorStop(0, "rgba(0,0,0,1)");
+            fadeTopo.addColorStop(1, "rgba(0,0,0,0)");
+            var fadeBaixo = ctxLetra.createLinearGradient(
+              0, alturaJanelaLetra * 0.87, 0, alturaJanelaLetra);
+            fadeBaixo.addColorStop(0, "rgba(0,0,0,0)");
+            fadeBaixo.addColorStop(1, "rgba(0,0,0,1)");
+            gradientesFadeLetra = { altura: alturaJanelaLetra,
+              topo: fadeTopo, baixo: fadeBaixo };
+          }
+          ctxLetra.fillStyle = gradientesFadeLetra.topo;
           ctxLetra.fillRect(0, 0, larguraJanelaLetra,
             alturaJanelaLetra * 0.09);
-          var fadeBaixo = ctxLetra.createLinearGradient(
-            0, alturaJanelaLetra * 0.87, 0, alturaJanelaLetra);
-          fadeBaixo.addColorStop(0, "rgba(0,0,0,0)");
-          fadeBaixo.addColorStop(1, "rgba(0,0,0,1)");
-          ctxLetra.fillStyle = fadeBaixo;
+          ctxLetra.fillStyle = gradientesFadeLetra.baixo;
           ctxLetra.fillRect(0, alturaJanelaLetra * 0.87,
             larguraJanelaLetra, alturaJanelaLetra * 0.13);
           ctxLetra.globalCompositeOperation = "source-over";
@@ -5073,6 +5159,7 @@
             ? Math.max(0, (agora - letraUltimoQuadro) / 1000)
             : 1 / 60;
           letraUltimoQuadro = agora;
+          if (letrasAbertas) medirQualidadeLetra(dtReal);
           pintarProgresso(posicaoContinua(agora));
           if (!TRECHOS_LETRA.length) {
             if (estado.tocando) {
@@ -5165,6 +5252,18 @@
           TRECHOS_LETRA.forEach(function (trecho, j) {
             var d = j - foco;
             var ad = Math.abs(d);
+            if (ad > 8 && manualLetra.fator < 0.05
+                && !manualLetra.arrastando) {
+              /* Linha a mais de oito de distancia esta fora da tela:
+                 posicao acompanha a rolagem e o resto fica no piso,
+                 sem exponencial nem integracao por quadro. Ao se
+                 aproximar, as molas partem daqui sem salto. */
+              trecho.molaY.x = rolagemAlvo; trecho.molaY.v = 0;
+              trecho.molaEscala.x = 0.95; trecho.molaEscala.v = 0;
+              trecho.molaOpacidade.x = 0.045; trecho.molaOpacidade.v = 0;
+              trecho.molaDesfoque.x = 2.2; trecho.molaDesfoque.v = 0;
+              return;
+            }
             /* Molas criticamente amortecidas, sem ultrapassar: a de
                posicao tem massa 0,9, rigidez 150 e amortecimento
                23,2, firme o bastante para acompanhar a travessia de
@@ -5641,7 +5740,7 @@
             if (!art || art.foto) { delete buscandoFoto[art && art.id]; continue; }
             fotosArtistaAtivas += 1;
             (function (artistaAtual) {
-              var chave = "emery-music:foto:v3:" + slugTexto(artistaAtual.nome);
+              var chave = "emery-music:foto:v4:" + slugTexto(artistaAtual.nome);
               var ponte = nativo();
               var pedido = ponte && ponte.fotoArtista
                 ? ponte.fotoArtista(artistaAtual.nome)
@@ -5680,7 +5779,8 @@
             for (var i = 0; i < localStorage.length; i++) {
               var k = localStorage.key(i);
               if (k && (k.indexOf("emery-music:foto:v1:") === 0
-                  || k.indexOf("emery-music:foto:v2:") === 0)) remover.push(k);
+                  || k.indexOf("emery-music:foto:v2:") === 0
+                  || k.indexOf("emery-music:foto:v3:") === 0)) remover.push(k);
             }
             remover.forEach(function (k) { localStorage.removeItem(k); });
           } catch (erro) {}
@@ -5689,7 +5789,7 @@
           limparCacheFotoAntigo();
           if (!art || art.foto || buscandoFoto[art.id]) return;
           if (art.nome === "Artista desconhecido") return;
-          var chave = "emery-music:foto:v3:" + slugTexto(art.nome);
+          var chave = "emery-music:foto:v4:" + slugTexto(art.nome);
           var guardada = null;
           try { guardada = localStorage.getItem(chave); } catch (erro) {}
           if (guardada) {
