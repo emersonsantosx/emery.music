@@ -6,9 +6,11 @@ import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
+import androidx.compose.runtime.Immutable
 import androidx.documentfile.provider.DocumentFile
 import java.text.Normalizer
 
+@Immutable
 data class Song(
     val id: Long,
     val title: String,
@@ -21,6 +23,11 @@ data class Song(
     val durationMs: Long,
     val uri: Uri,
 ) {
+    // Chaves prontas, calculadas uma vez na leitura (thread de IO).
+    // Antes normalize() com regex rodava em cada linha, busca e agrupamento.
+    val albumKey: String = normalize(album) + "|" + normalize(artist)
+    val searchKey: String = normalize("$title $artist $album")
+    val artistKey: String = normalize(artist)
     val albumArtUri: Uri?
         get() = if (albumId > 0) ContentUris.withAppendedId(
             Uri.parse("content://media/external/audio/albumart"), albumId
@@ -42,9 +49,11 @@ fun cleanTitle(rawTitle: String, artist: String): String {
     return title
 }
 
+private val DIACRITICS = Regex("\\p{Mn}+")
+
 fun normalize(text: String): String =
     Normalizer.normalize(text.lowercase().trim(), Normalizer.Form.NFD)
-        .replace(Regex("\\p{Mn}+"), "")
+        .replace(DIACRITICS, "")
 
 object Library {
 

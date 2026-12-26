@@ -83,7 +83,14 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Typography
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.lightColorScheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
@@ -94,6 +101,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -130,7 +138,10 @@ import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
+import androidx.compose.ui.text.googlefonts.Font
+import androidx.compose.ui.text.googlefonts.GoogleFont
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.google.common.util.concurrent.ListenableFuture
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -140,19 +151,87 @@ import java.io.File
 import java.util.Calendar
 
 private val Blue = Color(0xFF0066FF)
-private val Bg = Color(0xFF08090B)
-private val Bg2 = Color(0xFF101216)
-private val Card = Color(0xFF14161B)
-private val SurfaceSoft = Color.White.copy(alpha = 0.055f)
-private val SurfaceSoft2 = Color.White.copy(alpha = 0.10f)
-private val TextMain = Color(0xFFF5F6F8)
-private val Muted = Color(0xFF9EA3AB)
-private val TextFaint = Color.White.copy(alpha = 0.42f)
-private val Line = Color.White.copy(alpha = 0.09f)
-private val Glass = Color(0xFF0E1014).copy(alpha = 0.82f)
+
+/** Paleta aprovada, escura e clara, trocavel nas configuracoes. */
+@androidx.compose.runtime.Immutable
+private data class EmeryColors(
+    val bg: Color, val bg2: Color, val card: Color,
+    val surface: Color, val surface2: Color,
+    val text: Color, val muted: Color, val faint: Color,
+    val line: Color, val glass: Color
+)
+private val DarkColors = EmeryColors(
+    bg = Color(0xFF08090B), bg2 = Color(0xFF101216), card = Color(0xFF14161B),
+    surface = Color.White.copy(alpha = 0.055f), surface2 = Color.White.copy(alpha = 0.10f),
+    text = Color(0xFFF5F6F8), muted = Color(0xFFF5F6F8).copy(alpha = 0.62f),
+    faint = Color.White.copy(alpha = 0.42f), line = Color.White.copy(alpha = 0.09f),
+    glass = Color(0xFF0E1014).copy(alpha = 0.82f)
+)
+private val LightColors = EmeryColors(
+    bg = Color(0xFFF4F5F7), bg2 = Color(0xFFFFFFFF), card = Color(0xFFFFFFFF),
+    surface = Color(0xFF0A0E16).copy(alpha = 0.05f), surface2 = Color(0xFF0A0E16).copy(alpha = 0.09f),
+    text = Color(0xFF101318), muted = Color(0xFF101318).copy(alpha = 0.62f),
+    faint = Color(0xFF101318).copy(alpha = 0.42f), line = Color(0xFF0A0E16).copy(alpha = 0.09f),
+    glass = Color(0xFFF8F9FB).copy(alpha = 0.86f)
+)
+private object ThemeState {
+    var colors by mutableStateOf(DarkColors)
+    var light by mutableStateOf(false)
+}
 private val PhotoColor = Color(0xFF7A3A20)
 private val PhotoLight = Color(0xFFE8A06A)
-private val EmeryFont = FontFamily.SansSerif
+// Manrope, a mesma fonte da versao aprovada, baixada uma vez pelo Google Fonts.
+private val ManropeProvider = GoogleFont.Provider(
+    providerAuthority = "com.google.android.gms.fonts",
+    providerPackage = "com.google.android.gms",
+    certificates = R.array.com_google_android_gms_fonts_certs
+)
+private val Manrope = GoogleFont("Manrope")
+private val EmeryFont = FontFamily(
+    Font(googleFont = Manrope, fontProvider = ManropeProvider, weight = FontWeight.ExtraLight),
+    Font(googleFont = Manrope, fontProvider = ManropeProvider, weight = FontWeight.Light),
+    Font(googleFont = Manrope, fontProvider = ManropeProvider, weight = FontWeight.Normal),
+    Font(googleFont = Manrope, fontProvider = ManropeProvider, weight = FontWeight.Medium),
+    Font(googleFont = Manrope, fontProvider = ManropeProvider, weight = FontWeight.SemiBold),
+    Font(googleFont = Manrope, fontProvider = ManropeProvider, weight = FontWeight.Bold),
+    Font(googleFont = Manrope, fontProvider = ManropeProvider, weight = FontWeight.ExtraBold)
+)
+
+/**
+ * Estado de reproducao isolado: quem le a posicao e so a barra de progresso,
+ * o mini player e a linha cantada. Antes a posicao morava na raiz e cada
+ * atualizacao redesenhava a tela inteira, lista incluida, 2 a 10 vezes por segundo.
+ */
+private class PlaybackState {
+    var currentId by mutableLongStateOf(Long.MIN_VALUE)
+    var playing by mutableStateOf(false)
+    var positionMs by mutableLongStateOf(0L)
+    var durationMs by mutableLongStateOf(0L)
+    var shuffle by mutableStateOf(false)
+    var repeat by mutableIntStateOf(Player.REPEAT_MODE_OFF)
+}
+
+/** Imagem sempre com tamanho alvo: capa de 3000px nao e decodificada
+ *  inteira para uma linha de 52dp. */
+@Composable
+private fun SizedImage(model: Any?, sizePx: Int, modifier: Modifier = Modifier, description: String? = null) {
+    val context = LocalContext.current
+    val request = remember(model, sizePx) {
+        ImageRequest.Builder(context)
+            .data(model)
+            .size(sizePx)
+            .crossfade(false)
+            .memoryCacheKey("$model@$sizePx")
+            .diskCacheKey("$model@$sizePx")
+            .build()
+    }
+    AsyncImage(
+        model = request,
+        contentDescription = description,
+        contentScale = ContentScale.Crop,
+        modifier = modifier
+    )
+}
 
 class MainActivity : ComponentActivity() {
     private var controllerFuture: ListenableFuture<MediaController>? = null
@@ -162,8 +241,35 @@ class MainActivity : ComponentActivity() {
         val token = SessionToken(this, ComponentName(this, PlaybackService::class.java))
         controllerFuture = MediaController.Builder(this, token).buildAsync()
         setContent {
-            MaterialTheme(colorScheme = darkColorScheme(background = Bg, surface = Bg2, primary = Blue, onBackground = TextMain, onSurface = TextMain)) {
-                Surface(modifier = Modifier.fillMaxSize(), color = Bg) {
+            MaterialTheme(
+                typography = Typography().let { base ->
+                    Typography(
+                        displayLarge = base.displayLarge.copy(fontFamily = EmeryFont),
+                        displayMedium = base.displayMedium.copy(fontFamily = EmeryFont),
+                        displaySmall = base.displaySmall.copy(fontFamily = EmeryFont),
+                        headlineLarge = base.headlineLarge.copy(fontFamily = EmeryFont),
+                        headlineMedium = base.headlineMedium.copy(fontFamily = EmeryFont),
+                        headlineSmall = base.headlineSmall.copy(fontFamily = EmeryFont),
+                        titleLarge = base.titleLarge.copy(fontFamily = EmeryFont),
+                        titleMedium = base.titleMedium.copy(fontFamily = EmeryFont),
+                        titleSmall = base.titleSmall.copy(fontFamily = EmeryFont),
+                        bodyLarge = base.bodyLarge.copy(fontFamily = EmeryFont),
+                        bodyMedium = base.bodyMedium.copy(fontFamily = EmeryFont),
+                        bodySmall = base.bodySmall.copy(fontFamily = EmeryFont),
+                        labelLarge = base.labelLarge.copy(fontFamily = EmeryFont),
+                        labelMedium = base.labelMedium.copy(fontFamily = EmeryFont),
+                        labelSmall = base.labelSmall.copy(fontFamily = EmeryFont)
+                    )
+                },
+                colorScheme = if (ThemeState.light) lightColorScheme(
+                    background = ThemeState.colors.bg, surface = ThemeState.colors.bg2,
+                    primary = Blue, onBackground = ThemeState.colors.text, onSurface = ThemeState.colors.text
+                ) else darkColorScheme(
+                    background = ThemeState.colors.bg, surface = ThemeState.colors.bg2,
+                    primary = Blue, onBackground = ThemeState.colors.text, onSurface = ThemeState.colors.text
+                )
+            ) {
+                Surface(modifier = Modifier.fillMaxSize(), color = ThemeState.colors.bg) {
                     EmeryApp(controllerFuture)
                 }
             }
@@ -191,6 +297,18 @@ private sealed interface Detail {
     data object Settings : Detail
 }
 
+private class AppConfig {
+    var theme by mutableStateOf("escuro")
+    var photos by mutableStateOf(true)
+    var lyrics by mutableStateOf(true)
+    var contrast by mutableStateOf(false)
+    var eqPreset by mutableStateOf("Personalizado")
+    var eqBands by mutableStateOf(listOf(4, 2, 0, 1, 3))
+    var timerMinutes by mutableIntStateOf(0)
+    var timerEndOfSong by mutableStateOf(false)
+    var timerEndsAt by mutableLongStateOf(0L)
+}
+
 @Composable
 private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
     val context = LocalContext.current
@@ -204,15 +322,62 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
     var query by remember { mutableStateOf("") }
     var playerOpen by remember { mutableStateOf(false) }
     var lyricsOpen by remember { mutableStateOf(false) }
-    var currentId by remember { mutableLongStateOf(Long.MIN_VALUE) }
-    var playing by remember { mutableStateOf(false) }
-    var positionMs by remember { mutableLongStateOf(0L) }
-    var durationMs by remember { mutableLongStateOf(0L) }
-    var shuffle by remember { mutableStateOf(false) }
-    var repeat by remember { mutableIntStateOf(Player.REPEAT_MODE_OFF) }
+    val pb = remember { PlaybackState() }
     val prefs = remember { context.getSharedPreferences("emery", Context.MODE_PRIVATE) }
     var favorites by remember {
         mutableStateOf(prefs.getStringSet("favoritos", emptySet())?.mapNotNull { it.toLongOrNull() }?.toSet() ?: emptySet())
+    }
+
+    val config = remember {
+        AppConfig().apply {
+            theme = prefs.getString("tema", "escuro") ?: "escuro"
+            photos = prefs.getBoolean("fotosFundo", true)
+            lyrics = prefs.getBoolean("letras", true)
+            contrast = prefs.getBoolean("contrasteLetra", false)
+            eqPreset = prefs.getString("eqPreset", "Personalizado") ?: "Personalizado"
+            eqBands = (prefs.getString("eqBandas", null)?.split(",")?.mapNotNull { it.toIntOrNull() }
+                ?.takeIf { it.size == 5 }) ?: listOf(4, 2, 0, 1, 3)
+        }
+    }
+    fun saveConfig() {
+        prefs.edit()
+            .putString("tema", config.theme)
+            .putBoolean("fotosFundo", config.photos)
+            .putBoolean("letras", config.lyrics)
+            .putBoolean("contrasteLetra", config.contrast)
+            .putString("eqPreset", config.eqPreset)
+            .putString("eqBandas", config.eqBands.joinToString(","))
+            .apply()
+    }
+    val systemDark = isSystemInDarkTheme()
+    LaunchedEffect(config.theme, systemDark) {
+        val light = config.theme == "claro" || (config.theme == "sistema" && !systemDark)
+        ThemeState.light = light
+        ThemeState.colors = if (light) LightColors else DarkColors
+    }
+    // Timer de sono: pausa depois dos minutos ou no fim da musica.
+    LaunchedEffect(config.timerMinutes, config.timerEndsAt) {
+        if (config.timerMinutes > 0 && config.timerEndsAt > 0) {
+            val wait = config.timerEndsAt - System.currentTimeMillis()
+            if (wait > 0) delay(wait)
+            controller?.pause()
+            config.timerMinutes = 0
+            config.timerEndsAt = 0
+        }
+    }
+    var timerArmedSong by remember { mutableLongStateOf(Long.MIN_VALUE) }
+    LaunchedEffect(config.timerEndOfSong, pb.currentId) {
+        if (config.timerEndOfSong) {
+            if (timerArmedSong == Long.MIN_VALUE) {
+                timerArmedSong = pb.currentId
+            } else if (pb.currentId != timerArmedSong) {
+                controller?.pause()
+                config.timerEndOfSong = false
+                timerArmedSong = Long.MIN_VALUE
+            }
+        } else {
+            timerArmedSong = Long.MIN_VALUE
+        }
     }
 
     fun toggleFavorite(song: Song) {
@@ -279,32 +444,34 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
         val future = controllerFuture
         val listener = object : Player.Listener {
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
-                currentId = mediaItem?.mediaId?.toLongOrNull() ?: Long.MIN_VALUE
-                positionMs = 0
+                pb.currentId = mediaItem?.mediaId?.toLongOrNull() ?: Long.MIN_VALUE
+                pb.positionMs = 0
             }
-            override fun onIsPlayingChanged(isPlaying: Boolean) { playing = isPlaying }
-            override fun onShuffleModeEnabledChanged(enabled: Boolean) { shuffle = enabled }
-            override fun onRepeatModeChanged(mode: Int) { repeat = mode }
+            override fun onIsPlayingChanged(isPlaying: Boolean) { pb.playing = isPlaying }
+            override fun onShuffleModeEnabledChanged(enabled: Boolean) { pb.shuffle = enabled }
+            override fun onRepeatModeChanged(mode: Int) { pb.repeat = mode }
         }
         future?.addListener({
             try {
                 val c = future.get()
                 controller = c
                 c.addListener(listener)
-                currentId = c.currentMediaItem?.mediaId?.toLongOrNull() ?: Long.MIN_VALUE
-                playing = c.isPlaying
-                shuffle = c.shuffleModeEnabled
-                repeat = c.repeatMode
+                pb.currentId = c.currentMediaItem?.mediaId?.toLongOrNull() ?: Long.MIN_VALUE
+                pb.playing = c.isPlaying
+                pb.shuffle = c.shuffleModeEnabled
+                pb.repeat = c.repeatMode
             } catch (_: Exception) {}
         }, ContextCompat.getMainExecutor(context))
         onDispose { controller?.removeListener(listener) }
     }
 
-    LaunchedEffect(playing, playerOpen) {
+    LaunchedEffect(playerOpen) {
         while (true) {
             controller?.let {
-                positionMs = it.currentPosition.coerceAtLeast(0)
-                durationMs = it.duration.takeIf { d -> d > 0 } ?: 0
+                if (it.isPlaying || playerOpen) {
+                    pb.positionMs = it.currentPosition.coerceAtLeast(0)
+                    pb.durationMs = it.duration.takeIf { d -> d > 0 } ?: 0
+                }
             }
             delay(if (playerOpen) 100 else 500)
         }
@@ -312,7 +479,10 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
 
     fun playQueue(queue: List<Song>, start: Song, shuffleStart: Boolean = false) {
         val c = controller ?: return
-        val items = queue.map { song ->
+        // Montar a fila de 2.000 musicas fora da thread principal:
+        // tocar numa musica travava a tela ate a fila ficar pronta.
+        scope.launch {
+            val items = withContext(Dispatchers.Default) { queue.map { song ->
             MediaItem.Builder()
                 .setMediaId(song.id.toString())
                 .setUri(song.uri)
@@ -325,19 +495,30 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                         .build()
                 )
                 .build()
+            } }
+            val index = queue.indexOfFirst { it.id == start.id }.coerceAtLeast(0)
+            c.shuffleModeEnabled = shuffleStart
+            c.setMediaItems(items, index, 0)
+            c.prepare()
+            c.play()
+            pb.currentId = start.id
         }
-        val index = queue.indexOfFirst { it.id == start.id }.coerceAtLeast(0)
-        c.shuffleModeEnabled = shuffleStart
-        c.setMediaItems(items, index, 0)
-        c.prepare()
-        c.play()
-        currentId = start.id
     }
 
-    val currentSong = songs.firstOrNull { it.id == currentId }
+    val currentSong = remember(songs, pb.currentId) { songs.firstOrNull { it.id == pb.currentId } }
 
-    Box(modifier = Modifier.fillMaxSize().background(Bg)) {
-        // Brilho tingido no topo, como na prévia aprovada.
+    val searchResults = remember(songs, query, searchOpen) {
+        if (!searchOpen || query.isBlank()) emptyList()
+        else {
+            val q = normalize(query)
+            songs.filter { it.searchKey.contains(q) }
+        }
+    }
+    val totalDuration = remember(songs) { formatTotalDuration(songs.sumOf { it.durationMs }) }
+
+    Box(modifier = Modifier.fillMaxSize().background(ThemeState.colors.bg)) {
+        // Brilho tingido no topo, como na previa aprovada. Uma camada so:
+        // duas radiais em tela cheia custavam desenho a cada rolagem.
         Box(
             modifier = Modifier.fillMaxWidth().height(420.dp).background(
                 Brush.radialGradient(
@@ -346,121 +527,125 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                 )
             )
         )
+        // Conteudo rola por baixo do cabecalho e da barra, como no aprovado.
         Box(
-            modifier = Modifier.fillMaxWidth().height(380.dp).background(
-                Brush.radialGradient(
-                    colors = listOf(PhotoLight.copy(alpha = 0.18f), Color.Transparent),
-                    center = Offset(40f, -100f), radius = 620f
+            modifier = Modifier.fillMaxSize().padding(
+                top = when {
+                    detail is Detail.Artist -> 0.dp
+                    searchOpen -> 138.dp
+                    else -> 72.dp
+                },
+                bottom = if (currentSong != null && !playerOpen) 164.dp else 92.dp
+            )
+        ) {
+            when {
+                loading -> LoadingScreen()
+                songs.isEmpty() -> EmptyLibrary(
+                    onRetry = { scope.launch { loadLibrary() } },
+                    onFolder = { folderLauncher.launch(null) }
                 )
-            )
-        )
-        Column(modifier = Modifier.fillMaxSize()) {
-            Header(
-                onSearch = { searchOpen = !searchOpen; detail = null },
-                onSettings = { detail = Detail.Settings }
-            )
-            if (searchOpen) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp)
-                        .height(54.dp).clip(RoundedCornerShape(16.dp))
-                        .background(SurfaceSoft).border(1.dp, Line, RoundedCornerShape(16.dp))
-                        .padding(horizontal = 16.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(Icons.Outlined.Search, null, tint = Muted, modifier = Modifier.size(20.dp))
-                    BasicTextField(
-                        value = query,
-                        onValueChange = { query = it },
-                        singleLine = true,
-                        textStyle = TextStyle(color = TextMain, fontSize = 16.sp, fontWeight = FontWeight.Medium, fontFamily = EmeryFont),
-                        cursorBrush = SolidColor(PhotoLight),
-                        modifier = Modifier.weight(1f).padding(start = 11.dp),
-                        decorationBox = { inner ->
-                            if (query.isEmpty()) Text("Buscar música, artista ou álbum", color = TextFaint, fontSize = 16.sp)
-                            inner()
-                        }
-                    )
-                }
-            }
-            Box(modifier = Modifier.weight(1f)) {
-                when {
-                    loading -> LoadingScreen()
-                    songs.isEmpty() -> EmptyLibrary(
-                        onRetry = { scope.launch { loadLibrary() } },
-                        onFolder = { folderLauncher.launch(null) }
-                    )
-                    detail is Detail.Settings -> SettingsScreen(
-                        onBack = { detail = null },
-                        onFolder = { folderLauncher.launch(null) },
-                        songCount = songs.size
-                    )
-                    detail is Detail.Artist -> ArtistScreen(
-                        name = (detail as Detail.Artist).name,
+                detail is Detail.Settings -> SettingsScreen(
+                        config = config,
+                        onChanged = { saveConfig() },
+                    onBack = { detail = null },
+                    onFolder = { folderLauncher.launch(null) },
+                    songCount = songs.size
+                )
+                detail is Detail.Artist -> ArtistScreen(
+                    name = (detail as Detail.Artist).name,
+                    songs = songs,
+                    currentId = pb.currentId,
+                    onBack = { detail = null },
+                    onPlay = { queue, song, sh -> playQueue(queue, song, sh) },
+                    onAlbum = { detail = Detail.Album(it) }
+                )
+                detail is Detail.Album -> AlbumScreen(
+                    albumKey = (detail as Detail.Album).key,
+                    songs = songs,
+                    currentId = pb.currentId,
+                    onBack = { detail = null },
+                    onPlay = { queue, song, sh -> playQueue(queue, song, sh) },
+                    onArtist = { detail = Detail.Artist(it) }
+                )
+                detail is Detail.Genre -> GenreScreen(
+                    name = (detail as Detail.Genre).name,
+                    songs = songs,
+                    currentId = pb.currentId,
+                    onBack = { detail = null },
+                    onPlay = { queue, song, sh -> playQueue(queue, song, sh) }
+                )
+                searchOpen && query.isNotBlank() -> SongList(
+                    title = "Busca",
+                    songs = searchResults,
+                    currentId = pb.currentId,
+                    favorites = favorites,
+                    onFavorite = { toggleFavorite(it) },
+                    onPlay = { song -> playQueue(songs, song) }
+                )
+                else -> when (tab) {
+                    Tab.Inicio -> HomeScreen(
                         songs = songs,
-                        currentId = currentId,
-                        onBack = { detail = null },
+                        favorites = favorites,
+                        currentId = pb.currentId,
                         onPlay = { queue, song, sh -> playQueue(queue, song, sh) },
-                        onAlbum = { detail = Detail.Album(it) }
+                        onAlbum = { detail = Detail.Album(it) },
+                        onArtist = { detail = Detail.Artist(it) },
+                        onFavorite = { toggleFavorite(it) }
                     )
-                    detail is Detail.Album -> AlbumScreen(
-                        albumKey = (detail as Detail.Album).key,
+                    Tab.Musicas -> SongList(
+                        title = "Músicas",
+                        subtitle = "${songs.size} músicas · $totalDuration",
                         songs = songs,
-                        currentId = currentId,
-                        onBack = { detail = null },
-                        onPlay = { queue, song, sh -> playQueue(queue, song, sh) },
-                        onArtist = { detail = Detail.Artist(it) }
-                    )
-                    detail is Detail.Genre -> GenreScreen(
-                        name = (detail as Detail.Genre).name,
-                        songs = songs,
-                        currentId = currentId,
-                        onBack = { detail = null },
-                        onPlay = { queue, song, sh -> playQueue(queue, song, sh) }
-                    )
-                    searchOpen && query.isNotBlank() -> SongList(
-                        title = "Busca",
-                        songs = songs.filter {
-                            normalize(it.title + " " + it.artist + " " + it.album)
-                                .contains(normalize(query))
-                        },
-                        currentId = currentId,
+                        currentId = pb.currentId,
                         favorites = favorites,
                         onFavorite = { toggleFavorite(it) },
-                        onPlay = { song -> playQueue(songs, song) }
+                        onPlay = { song -> playQueue(songs, song) },
+                        onPlayAll = { playQueue(songs, songs.first()) },
+                        onShuffle = { playQueue(songs, songs.random(), true) }
                     )
-                    else -> when (tab) {
-                        Tab.Inicio -> HomeScreen(
-                            songs = songs,
-                            favorites = favorites,
-                            currentId = currentId,
-                            onPlay = { queue, song, sh -> playQueue(queue, song, sh) },
-                            onAlbum = { detail = Detail.Album(it) },
-                            onArtist = { detail = Detail.Artist(it) },
-                            onFavorite = { toggleFavorite(it) }
+                    Tab.Albuns -> AlbumsScreen(songs) { detail = Detail.Album(it) }
+                    Tab.Artistas -> ArtistsScreen(songs) { detail = Detail.Artist(it) }
+                    Tab.Generos -> GenresScreen(songs) { detail = Detail.Genre(it) }
+                }
+            }
+        }
+        if (detail !is Detail.Artist) {
+            Column(modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth()) {
+                Header(
+                    onSearch = { searchOpen = !searchOpen; detail = null },
+                    onSettings = { detail = Detail.Settings }
+                )
+                if (searchOpen) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp)
+                            .height(54.dp).clip(RoundedCornerShape(16.dp))
+                            .background(ThemeState.colors.surface).border(1.dp, ThemeState.colors.line, RoundedCornerShape(16.dp))
+                            .padding(horizontal = 16.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Outlined.Search, null, tint = ThemeState.colors.muted, modifier = Modifier.size(20.dp))
+                        BasicTextField(
+                            value = query,
+                            onValueChange = { query = it },
+                            singleLine = true,
+                            textStyle = TextStyle(color = ThemeState.colors.text, fontSize = 16.sp, fontWeight = FontWeight.Medium, fontFamily = EmeryFont),
+                            cursorBrush = SolidColor(PhotoLight),
+                            modifier = Modifier.weight(1f).padding(start = 11.dp),
+                            decorationBox = { inner ->
+                                if (query.isEmpty()) Text("Buscar música, artista ou álbum", color = ThemeState.colors.faint, fontSize = 16.sp, fontFamily = EmeryFont)
+                                inner()
+                            }
                         )
-                        Tab.Musicas -> SongList(
-                            title = "Músicas",
-                            subtitle = "${songs.size} músicas · ${formatTotalDuration(songs.sumOf { it.durationMs })}",
-                            songs = songs,
-                            currentId = currentId,
-                            favorites = favorites,
-                            onFavorite = { toggleFavorite(it) },
-                            onPlay = { song -> playQueue(songs, song) },
-                            onPlayAll = { playQueue(songs, songs.first()) },
-                            onShuffle = { playQueue(songs, songs.random(), true) }
-                        )
-                        Tab.Albuns -> AlbumsScreen(songs) { detail = Detail.Album(it) }
-                        Tab.Artistas -> ArtistsScreen(songs) { detail = Detail.Artist(it) }
-                        Tab.Generos -> GenresScreen(songs) { detail = Detail.Genre(it) }
                     }
                 }
             }
+        }
+        Column(modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()) {
             if (currentSong != null && !playerOpen) {
                 MiniPlayer(
                     song = currentSong,
-                    playing = playing,
-                    progress = if (durationMs > 0) (positionMs.toFloat() / durationMs).coerceIn(0f, 1f) else 0f,
-                    onToggle = { if (playing) controller?.pause() else controller?.play() },
+                    pb = pb,
+                    onToggle = { if (pb.playing) controller?.pause() else controller?.play() },
                     onNext = { controller?.seekToNextMediaItem() },
                     onOpen = { playerOpen = true }
                 )
@@ -473,21 +658,20 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
         if (playerOpen && currentSong != null) {
             PlayerScreen(
                 song = currentSong,
-                playing = playing,
-                positionMs = positionMs,
-                durationMs = if (durationMs > 0) durationMs else currentSong.durationMs,
-                shuffle = shuffle,
-                repeat = repeat,
+                pb = pb,
+                showPhotos = config.photos,
+                lyricsEnabled = config.lyrics,
+                contrast = config.contrast,
                 favorite = currentSong.id in favorites,
                 lyricsOpen = lyricsOpen,
                 onClose = { playerOpen = false; lyricsOpen = false },
-                onToggle = { if (playing) controller?.pause() else controller?.play() },
+                onToggle = { if (pb.playing) controller?.pause() else controller?.play() },
                 onNext = { controller?.seekToNextMediaItem() },
                 onPrevious = { controller?.seekToPreviousMediaItem() },
                 onSeek = { controller?.seekTo(it) },
-                onShuffle = { controller?.shuffleModeEnabled = !shuffle },
+                onShuffle = { controller?.shuffleModeEnabled = !pb.shuffle },
                 onRepeat = {
-                    controller?.repeatMode = when (repeat) {
+                    controller?.repeatMode = when (pb.repeat) {
                         Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ALL
                         Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ONE
                         else -> Player.REPEAT_MODE_OFF
@@ -502,9 +686,10 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
 }
 
 @Composable
+
 private fun BottomBar(tab: Tab, detailOpen: Boolean, onSelect: (Tab) -> Unit) {
-    Column(modifier = Modifier.fillMaxWidth().background(Glass)) {
-        Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(Line))
+    Column(modifier = Modifier.fillMaxWidth().background(ThemeState.colors.glass)) {
+        Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(ThemeState.colors.line))
         Row(
             modifier = Modifier.fillMaxWidth().navigationBarsPadding()
                 .padding(horizontal = 10.dp, vertical = 8.dp)
@@ -519,12 +704,12 @@ private fun BottomBar(tab: Tab, detailOpen: Boolean, onSelect: (Tab) -> Unit) {
                 ) {
                     Icon(
                         item.icon, item.label,
-                        tint = if (active) PhotoLight else TextFaint,
+                        tint = if (active) PhotoLight else ThemeState.colors.faint,
                         modifier = Modifier.size(if (active) 25.dp else 23.dp)
                     )
                     Text(
                         item.label,
-                        color = if (active) TextMain else TextFaint,
+                        color = if (active) ThemeState.colors.text else ThemeState.colors.faint,
                         fontSize = 11.sp, fontWeight = FontWeight.Bold, fontFamily = EmeryFont
                     )
                 }
@@ -536,21 +721,23 @@ private fun BottomBar(tab: Tab, detailOpen: Boolean, onSelect: (Tab) -> Unit) {
 @Composable
 private fun Header(onSearch: () -> Unit, onSettings: () -> Unit) {
     Row(
-        modifier = Modifier.fillMaxWidth().statusBarsPadding().height(62.dp).padding(horizontal = 20.dp),
+        modifier = Modifier.fillMaxWidth()
+            .background(Brush.verticalGradient(listOf(ThemeState.colors.bg.copy(alpha = 0.88f), ThemeState.colors.bg.copy(alpha = 0.42f), Color.Transparent)))
+            .statusBarsPadding().height(62.dp).padding(horizontal = 20.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(
             buildAnnotatedString {
-                withStyle(SpanStyle(color = TextMain, fontWeight = FontWeight.Light)) { append("eme") }
+                withStyle(SpanStyle(color = ThemeState.colors.text, fontWeight = FontWeight.Light)) { append("eme") }
                 withStyle(SpanStyle(color = Blue, fontWeight = FontWeight.Medium)) { append("ry") }
-                withStyle(SpanStyle(color = TextMain, fontWeight = FontWeight.Medium)) { append(".") }
-                withStyle(SpanStyle(color = Muted, fontWeight = FontWeight.Light, fontSize = 21.sp)) { append(" music") }
+                withStyle(SpanStyle(color = ThemeState.colors.text, fontWeight = FontWeight.Medium)) { append(".") }
+                withStyle(SpanStyle(color = ThemeState.colors.muted, fontWeight = FontWeight.Light, fontSize = 21.sp)) { append(" music") }
             },
             fontSize = 26.sp, letterSpacing = (-0.9).sp, fontFamily = EmeryFont,
             modifier = Modifier.weight(1f)
         )
-        IconButton(onClick = onSearch, modifier = Modifier.size(42.dp)) { Icon(Icons.Outlined.Search, "Buscar", tint = TextMain, modifier = Modifier.size(21.dp)) }
-        IconButton(onClick = onSettings, modifier = Modifier.size(42.dp)) { Icon(Icons.Outlined.Settings, "Configurações", tint = TextMain, modifier = Modifier.size(21.dp)) }
+        IconButton(onClick = onSearch, modifier = Modifier.size(42.dp)) { Icon(Icons.Outlined.Search, "Buscar", tint = ThemeState.colors.text, modifier = Modifier.size(21.dp)) }
+        IconButton(onClick = onSettings, modifier = Modifier.size(42.dp)) { Icon(Icons.Outlined.Settings, "Configurações", tint = ThemeState.colors.text, modifier = Modifier.size(21.dp)) }
     }
 }
 
@@ -563,8 +750,8 @@ private fun LoadingScreen() {
     ) {
         CircularProgressIndicator(color = Blue)
         Spacer(Modifier.height(18.dp))
-        Text("Lendo suas músicas", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
-        Text("Um instante, estamos olhando a biblioteca do aparelho.", color = Muted)
+        Text("Lendo suas músicas", color = ThemeState.colors.text, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+        Text("Um instante, estamos olhando a biblioteca do aparelho.", color = ThemeState.colors.muted)
     }
 }
 
@@ -575,33 +762,286 @@ private fun EmptyLibrary(onRetry: () -> Unit, onFolder: () -> Unit) {
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {
-        Text("Nenhuma música encontrada", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
+        Text("Nenhuma música encontrada", color = ThemeState.colors.text, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
         Spacer(Modifier.height(10.dp))
         Text(
             "Permita o acesso às músicas ou selecione a pasta onde elas estão.",
-            color = Muted
+            color = ThemeState.colors.muted
         )
         Spacer(Modifier.height(22.dp))
-        Button(onClick = onFolder, colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = Color.Black)) {
+        Button(onClick = onFolder, colors = ButtonDefaults.buttonColors(containerColor = ThemeState.colors.text, contentColor = ThemeState.colors.bg)) {
             Text("Selecionar pasta das músicas")
         }
-        TextButton(onClick = onRetry) { Text("Tentar de novo", color = Color.White) }
+        TextButton(onClick = onRetry) { Text("Tentar de novo", color = ThemeState.colors.text) }
     }
 }
 
 @Composable
-private fun SettingsScreen(onBack: () -> Unit, onFolder: () -> Unit, songCount: Int) {
-    LazyColumn(modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(20.dp)) {
+private fun SettingsScreen(
+    config: AppConfig,
+    onChanged: () -> Unit,
+    onBack: () -> Unit,
+    onFolder: () -> Unit,
+    songCount: Int
+) {
+    var eqOpen by remember { mutableStateOf(false) }
+    var timerOpen by remember { mutableStateOf(false) }
+    val c = ThemeState.colors
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 6.dp, bottom = 36.dp)
+    ) {
         item {
-            BackTitle("Configurações", onBack)
-            Spacer(Modifier.height(18.dp))
-            Text("Biblioteca", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
-            Text("$songCount músicas encontradas neste aparelho.", color = Muted)
-            Spacer(Modifier.height(14.dp))
-            OutlinedButton(onClick = onFolder) { Text("Pasta das músicas", color = Color.White) }
-            Spacer(Modifier.height(28.dp))
-            Text("Sobre", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
-            Text("emery. music 0.3.1, versão Kotlin.", color = Muted)
+            Row(
+                modifier = Modifier.clickable { onBack() }.padding(vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("‹", color = c.text, fontSize = 26.sp, fontFamily = EmeryFont)
+                Text(" Voltar", color = c.text, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, fontFamily = EmeryFont)
+            }
+            Text(
+                "Configurações", color = c.text, fontSize = 38.sp, lineHeight = 46.sp,
+                letterSpacing = (-1.1).sp, fontWeight = FontWeight.ExtraLight, fontFamily = EmeryFont,
+                modifier = Modifier.padding(top = 8.dp)
+            )
+
+            SettingsGroup("Aparência") {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 13.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    SettingsIcon(Color(0xFF3A3F4A), "☀")
+                    Text("Tema", color = c.text, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, fontFamily = EmeryFont, modifier = Modifier.weight(1f))
+                    Row(
+                        modifier = Modifier.clip(RoundedCornerShape(999.dp)).background(c.surface2).padding(3.dp)
+                    ) {
+                        listOf("claro" to "Claro", "escuro" to "Escuro", "sistema" to "Sistema").forEach { (value, label) ->
+                            val active = config.theme == value
+                            Box(
+                                modifier = Modifier.clip(RoundedCornerShape(999.dp))
+                                    .background(if (active) c.text else Color.Transparent)
+                                    .clickable { config.theme = value; onChanged() }
+                                    .padding(horizontal = 13.dp, vertical = 7.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    label,
+                                    color = if (active) c.bg else c.muted,
+                                    fontSize = 13.5.sp, fontWeight = FontWeight.Bold, fontFamily = EmeryFont
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            SettingsGroup("Reprodução") {
+                SettingsSwitch(Color(0xFF7A3A20), "▣", "Fotos do artista", config.photos) {
+                    config.photos = it; onChanged()
+                }
+                SettingsDivider()
+                SettingsSwitch(Blue, "▤", "Letras", config.lyrics) {
+                    config.lyrics = it; onChanged()
+                }
+                SettingsDivider()
+                SettingsSwitch(Color(0xFF3A3F4A), "◐", "Contraste da letra", config.contrast) {
+                    config.contrast = it; onChanged()
+                }
+                SettingsDivider()
+                SettingsRow(Color(0xFF8A3B54), "♩", "Equalizador", config.eqPreset) { eqOpen = !eqOpen }
+                if (eqOpen) EqualizerPanel(config, onChanged)
+                SettingsDivider()
+                val timerLabel = when {
+                    config.timerEndOfSong -> "Fim da música"
+                    config.timerMinutes > 0 -> {
+                        val left = ((config.timerEndsAt - System.currentTimeMillis()) / 60000L).coerceAtLeast(1)
+                        "Pausa em $left min"
+                    }
+                    else -> "Desligado"
+                }
+                SettingsRow(Color(0xFF5B4A8A), "◷", "Timer de sono", timerLabel) { timerOpen = !timerOpen }
+                if (timerOpen) {
+                    val options = listOf(
+                        0 to "Desligado", -1 to "No fim desta música",
+                        15 to "15 minutos", 30 to "30 minutos", 45 to "45 minutos", 60 to "1 hora"
+                    )
+                    options.forEach { (value, label) ->
+                        val chosen = if (config.timerEndOfSong) value == -1 else config.timerMinutes == value
+                        Row(
+                            modifier = Modifier.fillMaxWidth().clickable {
+                                when (value) {
+                                    0 -> { config.timerMinutes = 0; config.timerEndOfSong = false; config.timerEndsAt = 0 }
+                                    -1 -> { config.timerEndOfSong = true; config.timerMinutes = 0; config.timerEndsAt = 0 }
+                                    else -> {
+                                        config.timerEndOfSong = false
+                                        config.timerMinutes = value
+                                        config.timerEndsAt = System.currentTimeMillis() + value * 60000L
+                                    }
+                                }
+                                timerOpen = false
+                            }.padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(label, color = c.text, fontSize = 15.5.sp, fontWeight = FontWeight.Medium, fontFamily = EmeryFont, modifier = Modifier.weight(1f))
+                            if (chosen) Text("✓", color = Blue, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+
+            SettingsGroup("Biblioteca") {
+                SettingsRow(Blue, "▭", "Pasta das músicas", "$songCount músicas") { onFolder() }
+            }
+
+            SettingsGroup("Sobre") {
+                Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 16.dp)) {
+                    Text(
+                        buildAnnotatedString {
+                            withStyle(SpanStyle(color = c.text, fontWeight = FontWeight.Light)) { append("eme") }
+                            withStyle(SpanStyle(color = Blue, fontWeight = FontWeight.Medium)) { append("ry") }
+                            withStyle(SpanStyle(color = c.text, fontWeight = FontWeight.Medium)) { append(".") }
+                            withStyle(SpanStyle(color = c.muted, fontWeight = FontWeight.Light, fontSize = 21.sp)) { append(" music") }
+                        },
+                        fontSize = 26.sp, letterSpacing = (-0.9).sp, fontFamily = EmeryFont
+                    )
+                    Text("Versão 0.3.2", color = c.muted, fontSize = 14.sp, fontFamily = EmeryFont, modifier = Modifier.padding(top = 6.dp))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsGroup(title: String, content: @Composable () -> Unit) {
+    val c = ThemeState.colors
+    Text(
+        title, color = c.text, fontSize = 13.sp, fontWeight = FontWeight.Bold,
+        letterSpacing = 1.2.sp, fontFamily = EmeryFont,
+        modifier = Modifier.padding(top = 30.dp, bottom = 10.dp)
+    )
+    Column(
+        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp))
+            .background(c.surface).border(1.dp, c.line, RoundedCornerShape(20.dp))
+    ) { content() }
+}
+
+@Composable
+private fun SettingsIcon(color: Color, glyph: String) {
+    Box(
+        modifier = Modifier.size(34.dp).clip(RoundedCornerShape(10.dp)).background(color),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(glyph, color = Color.White, fontSize = 16.sp, fontFamily = EmeryFont)
+    }
+    Spacer(Modifier.size(13.dp))
+}
+
+@Composable
+private fun SettingsDivider() {
+    Box(modifier = Modifier.fillMaxWidth().padding(start = 63.dp).height(1.dp).background(ThemeState.colors.line))
+}
+
+@Composable
+private fun SettingsSwitch(color: Color, glyph: String, name: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    val c = ThemeState.colors
+    Row(
+        modifier = Modifier.fillMaxWidth().clickable { onChange(!checked) }
+            .padding(horizontal = 16.dp, vertical = 11.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        SettingsIcon(color, glyph)
+        Text(name, color = c.text, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, fontFamily = EmeryFont, modifier = Modifier.weight(1f))
+        Switch(
+            checked = checked,
+            onCheckedChange = onChange,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = Color.White,
+                checkedTrackColor = Color(0xFF34C759),
+                uncheckedThumbColor = Color.White,
+                uncheckedTrackColor = c.surface2,
+                uncheckedBorderColor = Color.Transparent
+            )
+        )
+    }
+}
+
+@Composable
+private fun SettingsRow(color: Color, glyph: String, name: String, value: String, onClick: () -> Unit) {
+    val c = ThemeState.colors
+    Row(
+        modifier = Modifier.fillMaxWidth().clickable { onClick() }
+            .padding(horizontal = 16.dp, vertical = 13.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        SettingsIcon(color, glyph)
+        Text(name, color = c.text, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, fontFamily = EmeryFont, modifier = Modifier.weight(1f))
+        Text(value, color = c.muted, fontSize = 14.sp, fontWeight = FontWeight.Medium, fontFamily = EmeryFont)
+        Text("  ›", color = c.faint, fontSize = 18.sp, fontFamily = EmeryFont)
+    }
+}
+
+@Composable
+private fun EqualizerPanel(config: AppConfig, onChanged: () -> Unit) {
+    val c = ThemeState.colors
+    val presets = listOf(
+        "Plano" to listOf(0, 0, 0, 0, 0),
+        "Graves" to listOf(7, 5, 1, 0, 1),
+        "Voz" to listOf(-2, 1, 5, 4, 1),
+        "Brilho" to listOf(1, 0, 1, 4, 7),
+        "Personalizado" to null
+    )
+    val labels = listOf("60 Hz", "230 Hz", "910 Hz", "3.6 kHz", "14 kHz")
+    Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            presets.forEach { (name, bands) ->
+                val active = config.eqPreset == name
+                Box(
+                    modifier = Modifier.clip(RoundedCornerShape(999.dp))
+                        .background(if (active) c.text else c.surface2)
+                        .clickable {
+                            config.eqPreset = name
+                            if (bands != null) {
+                                config.eqBands = bands
+                                Eq.apply(bands)
+                            }
+                            onChanged()
+                        }
+                        .padding(horizontal = 13.dp, vertical = 8.dp)
+                ) {
+                    Text(name, color = if (active) c.bg else c.text, fontSize = 13.5.sp, fontWeight = FontWeight.Bold, fontFamily = EmeryFont)
+                }
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+        labels.forEachIndexed { index, label ->
+            val value = config.eqBands.getOrElse(index) { 0 }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(label, color = c.muted, fontSize = 12.sp, fontWeight = FontWeight.Bold, fontFamily = EmeryFont, modifier = Modifier.size(width = 62.dp, height = 20.dp))
+                Slider(
+                    value = value.toFloat(),
+                    onValueChange = { v ->
+                        val bands = config.eqBands.toMutableList()
+                        bands[index] = v.toInt()
+                        config.eqBands = bands
+                        config.eqPreset = "Personalizado"
+                        Eq.apply(bands)
+                    },
+                    onValueChangeFinished = { onChanged() },
+                    valueRange = -12f..12f,
+                    steps = 23,
+                    colors = SliderDefaults.colors(
+                        thumbColor = PhotoLight,
+                        activeTrackColor = PhotoLight,
+                        inactiveTrackColor = c.surface2
+                    ),
+                    modifier = Modifier.weight(1f)
+                )
+                Text(
+                    (if (value > 0) "+$value" else "$value") + " dB",
+                    color = c.muted, fontSize = 12.5.sp, fontWeight = FontWeight.Bold, fontFamily = EmeryFont,
+                    modifier = Modifier.size(width = 52.dp, height = 20.dp)
+                )
+            }
         }
     }
 }
@@ -609,8 +1049,8 @@ private fun SettingsScreen(onBack: () -> Unit, onFolder: () -> Unit, songCount: 
 @Composable
 private fun BackTitle(title: String, onBack: () -> Unit) {
     Row(verticalAlignment = Alignment.CenterVertically) {
-        IconButton(onClick = onBack) { Icon(Icons.Filled.ArrowBack, "Voltar", tint = Color.White) }
-        Text(title, color = Color.White, fontSize = 30.sp, fontWeight = FontWeight.Light)
+        IconButton(onClick = onBack) { Icon(Icons.Filled.ArrowBack, "Voltar", tint = ThemeState.colors.text) }
+        Text(title, color = ThemeState.colors.text, fontSize = 30.sp, fontWeight = FontWeight.Light)
     }
 }
 
@@ -624,7 +1064,7 @@ private fun PlayButtons(onPlay: () -> Unit, onShuffle: () -> Unit) {
             onClick = onPlay,
             modifier = Modifier.weight(1f).height(46.dp),
             shape = RoundedCornerShape(999.dp),
-            colors = ButtonDefaults.buttonColors(containerColor = TextMain, contentColor = Bg)
+            colors = ButtonDefaults.buttonColors(containerColor = ThemeState.colors.text, contentColor = ThemeState.colors.bg)
         ) {
             Icon(Icons.Filled.PlayArrow, null)
             Text(" Tocar", fontWeight = FontWeight.Bold, fontSize = 14.5.sp)
@@ -633,10 +1073,10 @@ private fun PlayButtons(onPlay: () -> Unit, onShuffle: () -> Unit) {
             onClick = onShuffle,
             modifier = Modifier.weight(1f).height(46.dp),
             shape = RoundedCornerShape(999.dp),
-            colors = ButtonDefaults.outlinedButtonColors(containerColor = SurfaceSoft, contentColor = TextMain)
+            colors = ButtonDefaults.outlinedButtonColors(containerColor = ThemeState.colors.surface, contentColor = ThemeState.colors.text)
         ) {
-            Icon(Icons.Filled.Shuffle, null, tint = Color.White)
-            Text(" Aleatório", color = TextMain, fontWeight = FontWeight.Bold, fontSize = 14.5.sp)
+            Icon(Icons.Filled.Shuffle, null, tint = ThemeState.colors.text)
+            Text(" Aleatório", color = ThemeState.colors.text, fontWeight = FontWeight.Bold, fontSize = 14.5.sp)
         }
     }
 }
@@ -653,34 +1093,29 @@ private fun SongRow(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp).clip(RoundedCornerShape(16.dp)).clickable { onPlay() }.padding(horizontal = 8.dp, vertical = 7.dp).height(52.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        AsyncImage(
-            model = song.albumArtUri,
-            contentDescription = null,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier.size(52.dp).clip(RoundedCornerShape(12.dp)).background(SurfaceSoft2)
-        )
+        SizedImage(song.albumArtUri, 156, Modifier.size(52.dp).clip(RoundedCornerShape(12.dp)).background(ThemeState.colors.surface2))
         Column(modifier = Modifier.weight(1f).padding(horizontal = 13.dp)) {
             Text(
                 song.title,
-                color = if (current) PhotoLight else TextMain,
+                color = if (current) PhotoLight else ThemeState.colors.text,
                 fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.15).sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
             Text(
                 "${song.artist} · ${song.album}",
-                color = Muted,
+                color = ThemeState.colors.muted,
                 fontSize = 13.sp, fontWeight = FontWeight.Medium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
         }
-        Text(formatDuration(song.durationMs), color = TextFaint, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+        Text(formatDuration(song.durationMs), color = ThemeState.colors.faint, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
         IconButton(onClick = onFavorite) {
             Icon(
                 if (favorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
                 "Favorito",
-                tint = if (favorite) PhotoLight else TextFaint,
+                tint = if (favorite) PhotoLight else ThemeState.colors.faint,
                 modifier = Modifier.size(20.dp)
             )
         }
@@ -702,8 +1137,8 @@ private fun SongList(
     LazyColumn(modifier = Modifier.fillMaxSize()) {
         item {
             Column(modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)) {
-                Text(title, color = TextMain, fontSize = 38.sp, lineHeight = 46.sp, letterSpacing = (-1.1).sp, fontWeight = FontWeight.ExtraLight, fontFamily = EmeryFont)
-                if (subtitle != null) Text(subtitle, color = Muted)
+                Text(title, color = ThemeState.colors.text, fontSize = 38.sp, lineHeight = 46.sp, letterSpacing = (-1.1).sp, fontWeight = FontWeight.ExtraLight, fontFamily = EmeryFont)
+                if (subtitle != null) Text(subtitle, color = ThemeState.colors.muted)
             }
             if (onPlayAll != null && onShuffle != null && songs.isNotEmpty()) {
                 PlayButtons(onPlayAll, onShuffle)
@@ -714,8 +1149,6 @@ private fun SongList(
         }
     }
 }
-
-private fun albumKey(song: Song): String = normalize(song.album) + "|" + normalize(song.artist)
 
 @Composable
 private fun HomeScreen(
@@ -734,13 +1167,13 @@ private fun HomeScreen(
         in 18..23 -> "Boa noite"
         else -> "Boa madrugada"
     }
-    val albums = remember(songs) { songs.groupBy { albumKey(it) }.values.map { it.first() } }
-    val artists = remember(songs) { songs.map { it.artist }.distinct().sortedBy { normalize(it) } }
+    val albums = remember(songs) { songs.distinctBy { it.albumKey } }
+    val artists = remember(songs) { songs.distinctBy { it.artist }.sortedBy { it.artistKey }.map { it.artist } }
     LazyColumn(modifier = Modifier.fillMaxSize()) {
         item {
             Text(
                 greeting,
-                color = TextMain,
+                color = ThemeState.colors.text,
                 fontSize = 32.sp,
                 lineHeight = 39.sp,
                 letterSpacing = (-1).sp,
@@ -750,28 +1183,23 @@ private fun HomeScreen(
             )
             Text(
                 "Álbuns",
-                color = Color.White,
+                color = ThemeState.colors.text,
                 fontSize = 21.sp,
                 fontWeight = FontWeight.Bold, letterSpacing = (-0.4).sp,
                 modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)
             )
             LazyRow(contentPadding = PaddingValues(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                items(albums.take(30), key = { albumKey(it) }) { song ->
-                    Column(modifier = Modifier.size(width = 150.dp, height = 196.dp).clickable { onAlbum(albumKey(song)) }) {
-                        AsyncImage(
-                            model = song.albumArtUri,
-                            contentDescription = song.album,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.size(150.dp).clip(RoundedCornerShape(18.dp)).background(SurfaceSoft2)
-                        )
-                        Text(song.album, color = TextMain, fontWeight = FontWeight.Bold, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(song.artist, color = Muted, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                items(albums.take(30), key = { it.albumKey }) { song ->
+                    Column(modifier = Modifier.size(width = 150.dp, height = 196.dp).clickable { onAlbum(song.albumKey) }) {
+                        SizedImage(song.albumArtUri, 450, Modifier.size(150.dp).clip(RoundedCornerShape(18.dp)).background(ThemeState.colors.surface2), song.album)
+                        Text(song.album, color = ThemeState.colors.text, fontWeight = FontWeight.Bold, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(song.artist, color = ThemeState.colors.muted, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
             }
             Text(
                 "Artistas",
-                color = Color.White,
+                color = ThemeState.colors.text,
                 fontSize = 21.sp,
                 fontWeight = FontWeight.Bold, letterSpacing = (-0.4).sp,
                 modifier = Modifier.padding(horizontal = 20.dp, vertical = 14.dp)
@@ -783,13 +1211,13 @@ private fun HomeScreen(
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                         ArtistPhoto(artist, Modifier.size(130.dp).clip(CircleShape))
-                        Text(artist, color = TextMain, fontWeight = FontWeight.Bold, fontSize = 15.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(artist, color = ThemeState.colors.text, fontWeight = FontWeight.Bold, fontSize = 15.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
             }
             Text(
                 "Músicas",
-                color = Color.White,
+                color = ThemeState.colors.text,
                 fontSize = 21.sp,
                 fontWeight = FontWeight.Bold, letterSpacing = (-0.4).sp,
                 modifier = Modifier.padding(horizontal = 20.dp, vertical = 14.dp)
@@ -804,19 +1232,15 @@ private fun HomeScreen(
 @Composable
 private fun ArtistPhoto(artist: String, modifier: Modifier = Modifier) {
     val context = LocalContext.current
-    val photos by produceState<List<File>>(emptyList(), artist) {
-        value = withContext(Dispatchers.IO) { ArtistArt.photos(context, artist) }
+    val photo by produceState<File?>(null, artist) {
+        value = withContext(Dispatchers.IO) { ArtistArt.thumb(context, artist) }
     }
-    Box(modifier = modifier.background(Card), contentAlignment = Alignment.Center) {
-        if (photos.isNotEmpty()) {
-            AsyncImage(
-                model = photos.first(),
-                contentDescription = artist,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize()
-            )
+    Box(modifier = modifier.background(ThemeState.colors.card), contentAlignment = Alignment.Center) {
+        val thumb = photo
+        if (thumb != null) {
+            SizedImage(thumb, 480, Modifier.fillMaxSize(), artist)
         } else {
-            Icon(Icons.Outlined.Person, artist, tint = Muted, modifier = Modifier.size(48.dp))
+            Icon(Icons.Outlined.Person, artist, tint = ThemeState.colors.muted, modifier = Modifier.size(48.dp))
         }
     }
 }
@@ -824,13 +1248,13 @@ private fun ArtistPhoto(artist: String, modifier: Modifier = Modifier) {
 @Composable
 private fun AlbumsScreen(songs: List<Song>, onAlbum: (String) -> Unit) {
     val albums = remember(songs) {
-        songs.groupBy { albumKey(it) }.values
-            .sortedBy { normalize(it.first().album) }
+        songs.groupBy { it.albumKey }.values
+            .sortedBy { it.first().albumKey }
     }
     Column(modifier = Modifier.fillMaxSize()) {
         Text(
             "Álbuns",
-            color = Color.White,
+            color = ThemeState.colors.text,
             fontSize = 38.sp,
             fontWeight = FontWeight.Light,
             modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)
@@ -841,20 +1265,14 @@ private fun AlbumsScreen(songs: List<Song>, onAlbum: (String) -> Unit) {
             horizontalArrangement = Arrangement.spacedBy(16.dp),
             verticalArrangement = Arrangement.spacedBy(18.dp)
         ) {
-            items(albums, key = { albumKey(it.first()) }) { albumSongs ->
+            items(albums, key = { it.first().albumKey }) { albumSongs ->
                 val first = albumSongs.first()
-                Column(modifier = Modifier.clickable { onAlbum(albumKey(first)) }) {
-                    AsyncImage(
-                        model = first.albumArtUri,
-                        contentDescription = first.album,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxWidth().aspectRatio(1f)
-                            .clip(RoundedCornerShape(18.dp)).background(SurfaceSoft2)
-                    )
-                    Text(first.album, color = TextMain, fontWeight = FontWeight.Bold, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Column(modifier = Modifier.clickable { onAlbum(first.albumKey) }) {
+                    SizedImage(first.albumArtUri, 540, Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(18.dp)).background(ThemeState.colors.surface2), first.album)
+                    Text(first.album, color = ThemeState.colors.text, fontWeight = FontWeight.Bold, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(
                         "${first.artist} · ${albumSongs.size} músicas",
-                        color = Muted, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
+                        color = ThemeState.colors.muted, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
                     )
                 }
             }
@@ -865,12 +1283,14 @@ private fun AlbumsScreen(songs: List<Song>, onAlbum: (String) -> Unit) {
 @Composable
 private fun ArtistsScreen(songs: List<Song>, onArtist: (String) -> Unit) {
     val artists = remember(songs) {
-        songs.groupBy { it.artist }.entries.sortedBy { normalize(it.key) }
+        songs.groupBy { it.artist }.entries
+            .map { (artist, list) -> Triple(artist, list.size, list.distinctBy { it.albumKey }.size) }
+            .sortedBy { normalize(it.first) }
     }
     Column(modifier = Modifier.fillMaxSize()) {
         Text(
             "Artistas",
-            color = Color.White,
+            color = ThemeState.colors.text,
             fontSize = 38.sp,
             fontWeight = FontWeight.Light,
             modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)
@@ -881,16 +1301,16 @@ private fun ArtistsScreen(songs: List<Song>, onArtist: (String) -> Unit) {
             horizontalArrangement = Arrangement.spacedBy(16.dp),
             verticalArrangement = Arrangement.spacedBy(18.dp)
         ) {
-            items(artists, key = { it.key }) { (artist, artistSongs) ->
+            items(artists, key = { it.first }) { (artist, songCount, albumCount) ->
                 Column(modifier = Modifier.clickable { onArtist(artist) }) {
                     ArtistPhoto(
                         artist,
                         Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(18.dp))
                     )
-                    Text(artist, color = TextMain, fontWeight = FontWeight.Bold, fontSize = 15.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(artist, color = ThemeState.colors.text, fontWeight = FontWeight.Bold, fontSize = 15.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(
-                        "${artistSongs.size} músicas · ${artistSongs.map { normalize(it.album) }.distinct().size} álbuns",
-                        color = Muted, fontSize = 13.sp
+                        "$songCount músicas · $albumCount álbuns",
+                        color = ThemeState.colors.muted, fontSize = 13.sp
                     )
                 }
             }
@@ -906,8 +1326,8 @@ private fun GenresScreen(songs: List<Song>, onGenre: (String) -> Unit) {
     LazyColumn(modifier = Modifier.fillMaxSize()) {
         item {
             Column(modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)) {
-                Text("Gêneros", color = TextMain, fontSize = 38.sp, lineHeight = 46.sp, letterSpacing = (-1.1).sp, fontWeight = FontWeight.ExtraLight, fontFamily = EmeryFont)
-                Text("${genres.size} gêneros · ${songs.size} músicas", color = Muted)
+                Text("Gêneros", color = ThemeState.colors.text, fontSize = 38.sp, lineHeight = 46.sp, letterSpacing = (-1.1).sp, fontWeight = FontWeight.ExtraLight, fontFamily = EmeryFont)
+                Text("${genres.size} gêneros · ${songs.size} músicas", color = ThemeState.colors.muted)
             }
         }
         items(genres, key = { it.key }) { (genre, genreSongs) ->
@@ -916,14 +1336,14 @@ private fun GenresScreen(songs: List<Song>, onGenre: (String) -> Unit) {
                     .padding(horizontal = 20.dp, vertical = 8.dp).height(40.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(genre, color = TextMain, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                Text(genre, color = ThemeState.colors.text, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                 Text(
                     "${genreSongs.size} músicas",
-                    color = Muted, fontSize = 13.5.sp, fontWeight = FontWeight.Medium
+                    color = ThemeState.colors.muted, fontSize = 13.5.sp, fontWeight = FontWeight.Medium
                 )
-                Text("›", color = TextFaint, fontSize = 18.sp, modifier = Modifier.padding(start = 8.dp))
+                Text("›", color = ThemeState.colors.faint, fontSize = 18.sp, modifier = Modifier.padding(start = 8.dp))
             }
-            Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp).height(1.dp).background(Line))
+            Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp).height(1.dp).background(ThemeState.colors.line))
         }
     }
 }
@@ -942,7 +1362,7 @@ private fun ArtistScreen(
         songs.filter { it.artist == name }
             .sortedWith(compareBy({ normalize(it.album) }, { it.track }))
     }
-    val albums = remember(artistSongs) { artistSongs.groupBy { albumKey(it) }.values.map { it.first() } }
+    val albums = remember(artistSongs) { artistSongs.distinctBy { it.albumKey } }
     val photos by produceState<List<File>>(emptyList(), name) {
         value = withContext(Dispatchers.IO) { ArtistArt.photos(context, name) }
     }
@@ -955,19 +1375,14 @@ private fun ArtistScreen(
         item {
             Box(modifier = Modifier.fillMaxWidth().height(520.dp)) {
                 if (photos.isNotEmpty()) {
-                    AsyncImage(
-                        model = photos.first(),
-                        contentDescription = name,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
-                    )
+                    SizedImage(photos.first(), 1296, Modifier.fillMaxSize(), name)
                 } else {
-                    Box(modifier = Modifier.fillMaxSize().background(Card))
+                    Box(modifier = Modifier.fillMaxSize().background(ThemeState.colors.card))
                 }
                 Box(
                     modifier = Modifier.fillMaxSize().background(
                         Brush.verticalGradient(
-                            listOf(Color.Transparent, Color.Transparent, Bg)
+                            listOf(Color.Transparent, Color.Transparent, ThemeState.colors.bg)
                         )
                     )
                 )
@@ -991,25 +1406,20 @@ private fun ArtistScreen(
                 )
             }
             Text(
-                "Álbuns", color = TextMain, fontSize = 21.sp, fontWeight = FontWeight.Bold,
+                "Álbuns", color = ThemeState.colors.text, fontSize = 21.sp, fontWeight = FontWeight.Bold,
                 modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp)
             )
             LazyRow(contentPadding = PaddingValues(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                items(albums, key = { albumKey(it) }) { song ->
-                    Column(modifier = Modifier.size(width = 150.dp, height = 196.dp).clickable { onAlbum(albumKey(song)) }) {
-                        AsyncImage(
-                            model = song.albumArtUri,
-                            contentDescription = song.album,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.size(150.dp).clip(RoundedCornerShape(18.dp)).background(SurfaceSoft2)
-                        )
-                        Text(song.album, color = TextMain, fontWeight = FontWeight.Bold, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        if (song.year > 0) Text(song.year.toString(), color = Muted, fontSize = 13.sp)
+                items(albums, key = { it.albumKey }) { song ->
+                    Column(modifier = Modifier.size(width = 150.dp, height = 196.dp).clickable { onAlbum(song.albumKey) }) {
+                        SizedImage(song.albumArtUri, 450, Modifier.size(150.dp).clip(RoundedCornerShape(18.dp)).background(ThemeState.colors.surface2), song.album)
+                        Text(song.album, color = ThemeState.colors.text, fontWeight = FontWeight.Bold, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (song.year > 0) Text(song.year.toString(), color = ThemeState.colors.muted, fontSize = 13.sp)
                     }
                 }
             }
             Text(
-                "Músicas", color = TextMain, fontSize = 21.sp, fontWeight = FontWeight.Bold,
+                "Músicas", color = ThemeState.colors.text, fontSize = 21.sp, fontWeight = FontWeight.Bold,
                 modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp)
             )
         }
@@ -1020,16 +1430,16 @@ private fun ArtistScreen(
             val bio = biography
             if (!bio.isNullOrBlank()) {
                 Column(modifier = Modifier.padding(20.dp)) {
-                    Text("Sobre", color = TextMain, fontSize = 21.sp, fontWeight = FontWeight.Bold)
+                    Text("Sobre", color = ThemeState.colors.text, fontSize = 21.sp, fontWeight = FontWeight.Bold)
                     Spacer(Modifier.height(10.dp))
                     Box(
                         modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp))
-                            .background(SurfaceSoft).border(1.dp, Line, RoundedCornerShape(22.dp)).clickable { expanded = !expanded }.padding(20.dp)
+                            .background(ThemeState.colors.surface).border(1.dp, ThemeState.colors.line, RoundedCornerShape(22.dp)).clickable { expanded = !expanded }.padding(20.dp)
                     ) {
                         Column {
                             Text(
                                 bio,
-                                color = Muted, fontSize = 15.5.sp, lineHeight = 26.sp, fontWeight = FontWeight.Medium,
+                                color = ThemeState.colors.muted, fontSize = 15.5.sp, lineHeight = 26.sp, fontWeight = FontWeight.Medium,
                                 maxLines = if (expanded) Int.MAX_VALUE else 4,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -1057,7 +1467,7 @@ private fun AlbumScreen(
     onArtist: (String) -> Unit
 ) {
     val albumSongs = remember(songs, albumKey) {
-        songs.filter { albumKey(it) == albumKey }.sortedBy { it.track }
+        songs.filter { it.albumKey == albumKey }.sortedBy { it.track }
     }
     val first = albumSongs.firstOrNull() ?: return
     LazyColumn(modifier = Modifier.fillMaxSize()) {
@@ -1067,16 +1477,11 @@ private fun AlbumScreen(
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Row(modifier = Modifier.fillMaxWidth()) {
-                    IconButton(onClick = onBack) { Icon(Icons.Filled.ArrowBack, "Voltar", tint = Color.White) }
+                    IconButton(onClick = onBack) { Icon(Icons.Filled.ArrowBack, "Voltar", tint = ThemeState.colors.text) }
                 }
-                AsyncImage(
-                    model = first.albumArtUri,
-                    contentDescription = first.album,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.size(264.dp).clip(RoundedCornerShape(22.dp)).background(SurfaceSoft2)
-                )
+                SizedImage(first.albumArtUri, 792, Modifier.size(264.dp).clip(RoundedCornerShape(22.dp)).background(ThemeState.colors.surface2), first.album)
                 Spacer(Modifier.height(18.dp))
-                Text(first.album, color = TextMain, fontSize = 32.sp, lineHeight = 39.sp, letterSpacing = (-0.9).sp, fontWeight = FontWeight.Light)
+                Text(first.album, color = ThemeState.colors.text, fontSize = 32.sp, lineHeight = 39.sp, letterSpacing = (-0.9).sp, fontWeight = FontWeight.Light)
                 Text(
                     first.artist, color = Blue, fontSize = 17.sp,
                     modifier = Modifier.clickable { onArtist(first.artist) }.padding(6.dp)
@@ -1088,7 +1493,7 @@ private fun AlbumScreen(
                         "${albumSongs.size} músicas",
                         formatTotalDuration(albumSongs.sumOf { it.durationMs })
                     ).filter { it.isNotBlank() }.joinToString(" · "),
-                    color = Muted
+                    color = ThemeState.colors.muted
                 )
             }
             PlayButtons(
@@ -1102,16 +1507,16 @@ private fun AlbumScreen(
                     .padding(horizontal = 20.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("${index + 1}", color = Muted, modifier = Modifier.size(width = 34.dp, height = 20.dp))
+                Text("${index + 1}", color = ThemeState.colors.muted, modifier = Modifier.size(width = 34.dp, height = 20.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         song.title,
-                        color = if (song.id == currentId) Blue else Color.White,
+                        color = if (song.id == currentId) Blue else ThemeState.colors.text,
                         maxLines = 1, overflow = TextOverflow.Ellipsis
                     )
-                    Text(song.artist, color = Muted, fontSize = 13.sp)
+                    Text(song.artist, color = ThemeState.colors.muted, fontSize = 13.sp)
                 }
-                Text(formatDuration(song.durationMs), color = Muted)
+                Text(formatDuration(song.durationMs), color = ThemeState.colors.muted)
             }
         }
     }
@@ -1132,7 +1537,7 @@ private fun GenreScreen(
                 BackTitle(name, onBack)
                 Text(
                     "${genreSongs.size} músicas · ${formatTotalDuration(genreSongs.sumOf { it.durationMs })}",
-                    color = Muted,
+                    color = ThemeState.colors.muted,
                     modifier = Modifier.padding(start = 56.dp)
                 )
             }
@@ -1152,8 +1557,7 @@ private fun GenreScreen(
 @Composable
 private fun MiniPlayer(
     song: Song,
-    playing: Boolean,
-    progress: Float,
+    pb: PlaybackState,
     onToggle: () -> Unit,
     onNext: () -> Unit,
     onOpen: () -> Unit
@@ -1162,28 +1566,27 @@ private fun MiniPlayer(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)
             .clip(RoundedCornerShape(20.dp))
             .background(PhotoColor.copy(alpha = 0.34f))
-            .background(Glass.copy(alpha = 0.72f))
-            .border(1.dp, Line, RoundedCornerShape(20.dp))
+            .background(ThemeState.colors.glass.copy(alpha = 0.72f))
+            .border(1.dp, ThemeState.colors.line, RoundedCornerShape(20.dp))
             .clickable { onOpen() }
     ) {
+        // So este trecho le a posicao; o resto do mini player nao redesenha.
+        val progress = if (pb.durationMs > 0) (pb.positionMs.toFloat() / pb.durationMs).coerceIn(0f, 1f) else 0f
         Box(
-            modifier = Modifier.fillMaxWidth(progress.coerceIn(0f, 1f)).height(2.5.dp)
+            modifier = Modifier.fillMaxWidth(progress).height(2.5.dp)
                 .align(Alignment.TopStart).background(PhotoLight, RoundedCornerShape(999.dp))
         )
         Row(
             modifier = Modifier.fillMaxWidth().padding(start = 9.dp, end = 10.dp, top = 9.dp, bottom = 9.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            AsyncImage(
-                model = song.albumArtUri, contentDescription = null, contentScale = ContentScale.Crop,
-                modifier = Modifier.size(50.dp).clip(RoundedCornerShape(13.dp)).background(SurfaceSoft2)
-            )
+            SizedImage(song.albumArtUri, 150, Modifier.size(50.dp).clip(RoundedCornerShape(13.dp)).background(ThemeState.colors.surface2))
             Column(modifier = Modifier.weight(1f).padding(horizontal = 12.dp)) {
-                Text(song.title, color = TextMain, fontSize = 15.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(song.artist, color = Muted, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(song.title, color = ThemeState.colors.text, fontSize = 15.sp, fontWeight = FontWeight.Bold, fontFamily = EmeryFont, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(song.artist, color = ThemeState.colors.muted, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             IconButton(onClick = onToggle, modifier = Modifier.size(46.dp)) {
-                OutlinePlayPause(playing, Modifier.size(22.dp))
+                OutlinePlayPause(pb.playing, Modifier.size(22.dp))
             }
             IconButton(onClick = onNext, modifier = Modifier.size(46.dp)) {
                 OutlineSkip(next = true, modifier = Modifier.size(22.dp))
@@ -1231,11 +1634,10 @@ private fun OutlineSkip(next: Boolean, modifier: Modifier = Modifier) {
 @Composable
 private fun PlayerScreen(
     song: Song,
-    playing: Boolean,
-    positionMs: Long,
-    durationMs: Long,
-    shuffle: Boolean,
-    repeat: Int,
+    pb: PlaybackState,
+    showPhotos: Boolean,
+    lyricsEnabled: Boolean,
+    contrast: Boolean,
     favorite: Boolean,
     lyricsOpen: Boolean,
     onClose: () -> Unit,
@@ -1250,8 +1652,9 @@ private fun PlayerScreen(
     onArtist: () -> Unit
 ) {
     val context = LocalContext.current
-    val photos by produceState<List<File>>(emptyList(), song.artist) {
-        value = withContext(Dispatchers.IO) { ArtistArt.photos(context, song.artist) }
+    val photos by produceState<List<File>>(emptyList(), song.artist, showPhotos) {
+        value = if (showPhotos) withContext(Dispatchers.IO) { ArtistArt.photos(context, song.artist) }
+        else emptyList()
     }
     var photoIndex by remember(song.artist) { mutableIntStateOf(0) }
     var interfaceVisible by remember(song.id) { mutableStateOf(true) }
@@ -1266,7 +1669,7 @@ private fun PlayerScreen(
     }
 
     Box(
-        modifier = Modifier.fillMaxSize().background(Bg)
+        modifier = Modifier.fillMaxSize().background(ThemeState.colors.bg)
             .pointerInput(lyricsOpen) {
                 detectVerticalDragGestures(
                     onDragStart = { dragTotal = 0f },
@@ -1286,19 +1689,9 @@ private fun PlayerScreen(
             label = "foto-artista"
         ) { photo ->
             if (photo != null) {
-                AsyncImage(
-                    model = photo,
-                    contentDescription = song.artist,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
-                )
+                SizedImage(photo, 1440, Modifier.fillMaxSize(), song.artist)
             } else {
-                AsyncImage(
-                    model = song.albumArtUri,
-                    contentDescription = song.album,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize().alpha(0.55f)
-                )
+                SizedImage(song.albumArtUri, 1080, Modifier.fillMaxSize().alpha(0.55f), song.album)
             }
         }
         Box(
@@ -1338,11 +1731,13 @@ private fun PlayerScreen(
                     Icon(Icons.Filled.KeyboardArrowDown, "Fechar", tint = Color.White, modifier = Modifier.size(32.dp))
                 }
                 Spacer(Modifier.weight(1f))
-                IconButton(onClick = onLyrics) {
-                    Icon(
-                        Icons.Filled.MenuBook, "Letra",
-                        tint = if (lyricsOpen) Blue else Color.White
-                    )
+                if (lyricsEnabled) {
+                    IconButton(onClick = onLyrics) {
+                        Icon(
+                            Icons.Filled.MenuBook, "Letra",
+                            tint = if (lyricsOpen) Blue else Color.White
+                        )
+                    }
                 }
                 IconButton(onClick = onFavorite) {
                     Icon(
@@ -1354,7 +1749,7 @@ private fun PlayerScreen(
             }
 
             if (lyricsOpen) {
-                LyricsView(song, positionMs, Modifier.weight(1f))
+                LyricsView(song, pb, contrast, Modifier.weight(1f))
             } else {
                 Box(
                     modifier = Modifier.weight(1f).fillMaxWidth()
@@ -1396,8 +1791,9 @@ private fun PlayerScreen(
                     .padding(start = 22.dp, end = 22.dp, top = 28.dp, bottom = 18.dp)
             ) {
                 var seeking by remember(song.id) { mutableStateOf<Float?>(null) }
+                val durationMs = if (pb.durationMs > 0) pb.durationMs else song.durationMs
                 val progress = seeking ?: if (durationMs > 0) {
-                    (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+                    (pb.positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
                 } else 0f
                 // Barra fina aprovada: trilho de 2dp, preenchido branco e bolinha de 9dp.
                 Box(
@@ -1446,28 +1842,28 @@ private fun PlayerScreen(
                 ) {
                     Box(contentAlignment = Alignment.BottomCenter) {
                         IconButton(onClick = onShuffle, modifier = Modifier.size(54.dp)) {
-                            Icon(Icons.Outlined.Shuffle, "Aleatório", tint = Color.White.copy(alpha = if (shuffle) 1f else 0.72f), modifier = Modifier.size(20.dp))
+                            Icon(Icons.Outlined.Shuffle, "Aleatório", tint = Color.White.copy(alpha = if (pb.shuffle) 1f else 0.72f), modifier = Modifier.size(20.dp))
                         }
-                        if (shuffle) Box(modifier = Modifier.size(4.dp).offset(y = (-6).dp).clip(CircleShape).background(Blue))
+                        if (pb.shuffle) Box(modifier = Modifier.size(4.dp).offset(y = (-6).dp).clip(CircleShape).background(Blue))
                     }
                     IconButton(onClick = onPrevious, modifier = Modifier.size(54.dp)) {
                         OutlineSkip(next = false, modifier = Modifier.size(25.dp))
                     }
                     IconButton(onClick = onToggle, modifier = Modifier.size(68.dp)) {
-                        OutlinePlayPause(playing, Modifier.size(38.dp))
+                        OutlinePlayPause(pb.playing, Modifier.size(38.dp))
                     }
                     IconButton(onClick = onNext, modifier = Modifier.size(54.dp)) {
                         OutlineSkip(next = true, modifier = Modifier.size(25.dp))
                     }
                     Box(contentAlignment = Alignment.BottomCenter) {
                         IconButton(onClick = onRepeat, modifier = Modifier.size(54.dp)) {
-                            Icon(Icons.Outlined.Repeat, "Repetir", tint = Color.White.copy(alpha = if (repeat != Player.REPEAT_MODE_OFF) 1f else 0.72f), modifier = Modifier.size(20.dp))
+                            Icon(Icons.Outlined.Repeat, "Repetir", tint = Color.White.copy(alpha = if (pb.repeat != Player.REPEAT_MODE_OFF) 1f else 0.72f), modifier = Modifier.size(20.dp))
                         }
-                        if (repeat == Player.REPEAT_MODE_ONE) {
+                        if (pb.repeat == Player.REPEAT_MODE_ONE) {
                             Text("1", color = Blue, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold,
                                 modifier = Modifier.align(Alignment.TopEnd).offset(x = (-8).dp, y = 7.dp))
                         }
-                        if (repeat != Player.REPEAT_MODE_OFF) Box(modifier = Modifier.size(4.dp).offset(y = (-6).dp).clip(CircleShape).background(Blue))
+                        if (pb.repeat != Player.REPEAT_MODE_OFF) Box(modifier = Modifier.size(4.dp).offset(y = (-6).dp).clip(CircleShape).background(Blue))
                     }
                 }
             }
@@ -1476,19 +1872,25 @@ private fun PlayerScreen(
 }
 
 @Composable
-private fun LyricsView(song: Song, positionMs: Long, modifier: Modifier = Modifier) {
+private fun LyricsView(song: Song, pb: PlaybackState, contrast: Boolean, modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val lines by produceState<List<LyricLine>?>(null, song.id) {
         value = withContext(Dispatchers.IO) { Lyrics.fetch(context, song) }
     }
     val listState = rememberLazyListState()
-    val currentIndex = remember(lines, positionMs) {
-        val list = lines ?: return@remember -1
-        var index = -1
-        for ((i, line) in list.withIndex()) {
-            if (line.timeMs <= positionMs + 200) index = i else break
+    // So muda quando a linha muda: a posicao a cada 100ms nao redesenha a lista.
+    val currentIndex by remember(lines) {
+        derivedStateOf {
+            val list = lines ?: return@derivedStateOf -1
+            var index = -1
+            for ((i, line) in list.withIndex()) {
+                if (line.timeMs <= pb.positionMs + 200) index = i else break
+            }
+            index
         }
-        index
+    }
+    val wordsByLine = remember(lines) {
+        lines?.map { it.text.ifBlank { "♪" }.split(" ") } ?: emptyList()
     }
 
     LaunchedEffect(currentIndex) {
@@ -1503,45 +1905,77 @@ private fun LyricsView(song: Song, positionMs: Long, modifier: Modifier = Modifi
             CircularProgressIndicator(color = Color.White)
         }
         loaded.isEmpty() -> Box(modifier.fillMaxWidth().padding(28.dp), contentAlignment = Alignment.Center) {
-            Text("Letra não encontrada para esta música.", color = Color.White.copy(alpha = 0.85f), fontSize = 18.sp)
+            Text("Letra não encontrada para esta música.", color = Color.White.copy(alpha = 0.85f), fontSize = 18.sp, fontFamily = EmeryFont)
         }
         else -> LazyColumn(
             state = listState,
-            modifier = modifier.fillMaxWidth().background(Brush.verticalGradient(listOf(PhotoColor.copy(alpha=0.55f), Bg.copy(alpha=0.72f), Bg))),
+            modifier = modifier.fillMaxWidth().background(
+                Brush.verticalGradient(
+                    listOf(
+                        PhotoColor.copy(alpha = if (contrast) 0.35f else 0.55f),
+                        Color.Black.copy(alpha = if (contrast) 0.88f else 0.72f),
+                        Color.Black
+                    )
+                )
+            ),
             contentPadding = PaddingValues(horizontal = 22.dp, vertical = 90.dp),
             verticalArrangement = Arrangement.spacedBy(22.dp)
         ) {
             itemsIndexed(loaded, key = { index, line -> "$index-${line.timeMs}" }) { index, line ->
-                val isCurrent = index == currentIndex
                 val nextTime = loaded.getOrNull(index + 1)?.timeMs ?: (line.timeMs + 4000)
-                val lineProgress = if (isCurrent && nextTime > line.timeMs) {
-                    ((positionMs - line.timeMs).toFloat() / (nextTime - line.timeMs).toFloat())
-                        .coerceIn(0f, 1f)
-                } else if (index < currentIndex) 1f else 0f
-                val words = line.text.ifBlank { "♪" }.split(" ")
-                Text(
-                    buildAnnotatedString {
-                        words.forEachIndexed { wordIndex, word ->
-                            val wordStart = wordIndex.toFloat() / words.size.coerceAtLeast(1)
-                            val wordEnd = (wordIndex + 1).toFloat() / words.size.coerceAtLeast(1)
-                            val lit = when {
-                                !isCurrent && index < currentIndex -> 0.42f
-                                !isCurrent -> 0.34f
-                                lineProgress >= wordEnd -> 1f
-                                lineProgress <= wordStart -> 0.38f
-                                else -> 0.38f + 0.62f * ((lineProgress - wordStart) / (wordEnd - wordStart))
-                            }
-                            withStyle(SpanStyle(color = Color.White.copy(alpha = lit))) {
-                                append(word)
-                            }
-                            if (wordIndex < words.lastIndex) append(" ")
-                        }
+                LyricLineText(
+                    words = wordsByLine.getOrElse(index) { listOf(line.text) },
+                    state = when {
+                        index == currentIndex -> 1
+                        index < currentIndex -> 2
+                        else -> 0
                     },
-                    fontSize = if (isCurrent) 34.sp else 30.sp,
-                    lineHeight = 40.sp,
-                    fontWeight = FontWeight.Bold
+                    pb = if (index == currentIndex) pb else null,
+                    startMs = line.timeMs,
+                    endMs = nextTime,
+                    contrast = contrast
                 )
             }
         }
     }
+}
+
+@Composable
+private fun LyricLineText(
+    words: List<String>,
+    state: Int,
+    pb: PlaybackState?,
+    startMs: Long,
+    endMs: Long,
+    contrast: Boolean
+) {
+    val isCurrent = state == 1
+    // Unica linha que le a posicao: clareamento palavra a palavra.
+    val lineProgress = if (isCurrent && pb != null && endMs > startMs) {
+        ((pb.positionMs - startMs).toFloat() / (endMs - startMs).toFloat()).coerceIn(0f, 1f)
+    } else if (state == 2) 1f else 0f
+    val dim = if (contrast) 0.55f else 0.34f
+    val past = if (contrast) 0.62f else 0.42f
+    Text(
+        buildAnnotatedString {
+            words.forEachIndexed { wordIndex, word ->
+                val wordStart = wordIndex.toFloat() / words.size.coerceAtLeast(1)
+                val wordEnd = (wordIndex + 1).toFloat() / words.size.coerceAtLeast(1)
+                val lit = when {
+                    state == 2 -> past
+                    !isCurrent -> dim
+                    lineProgress >= wordEnd -> 1f
+                    lineProgress <= wordStart -> if (contrast) 0.55f else 0.38f
+                    else -> (if (contrast) 0.55f else 0.38f) +
+                        (if (contrast) 0.45f else 0.62f) * ((lineProgress - wordStart) / (wordEnd - wordStart))
+                }
+                withStyle(SpanStyle(color = Color.White.copy(alpha = lit))) { append(word) }
+                if (wordIndex < words.lastIndex) append(" ")
+            }
+        },
+        fontSize = if (isCurrent) 34.sp else 30.sp,
+        lineHeight = 40.sp,
+        fontWeight = FontWeight.Bold,
+        fontFamily = EmeryFont
+    )
 }
