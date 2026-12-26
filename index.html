@@ -408,6 +408,31 @@
         letter-spacing: -0.01em; pointer-events: none;
       }
       body.letra-sem .letra-vazia { display: flex; }
+      /* Letra sem tempos: texto corrido rolavel, sem fingir sincronia. */
+      body.letra-sem .letra-vazia.plana {
+        display: block; overflow-y: auto; pointer-events: auto;
+        text-align: left; white-space: pre-line; padding: 28px 30px 60px;
+        font-size: 21px; font-weight: 650; line-height: 1.6;
+        color: rgba(245,246,248,.88); touch-action: pan-y;
+        -webkit-overflow-scrolling: touch; scrollbar-width: none;
+      }
+      .letra-vazia.plana::-webkit-scrollbar { display: none; }
+      /* Aba de generos: lista propria, sem lotar a aba de musicas. */
+      .genero-linha {
+        display: flex; align-items: center; gap: 14px; width: 100%;
+        min-height: 68px; padding: 10px 14px; border-radius: 18px;
+        text-align: left; transition: background .16s ease, transform .1s ease;
+      }
+      .genero-linha:active { background: var(--superficie2); transform: scale(.99); }
+      .genero-icone {
+        width: 46px; height: 46px; border-radius: 14px; flex: none;
+        display: grid; place-items: center; color: #fff;
+      }
+      .genero-icone svg { width: 22px; height: 22px; }
+      .genero-textos { flex: 1; min-width: 0; }
+      .genero-textos .nome { display: block; font-size: 16.5px; font-weight: 700; letter-spacing: -.012em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .genero-textos .quem { display: block; margin-top: 2px; font-size: 13px; font-weight: 500; color: var(--texto2); }
+      .genero-linha .seta { width: 18px; height: 18px; color: var(--texto3); flex: none; }
 
       /* Detalhe de álbum, artista e playlist */
       .detalhe-topo { position: relative; margin: 6px -20px 0; padding: 0 20px; }
@@ -1570,6 +1595,9 @@
       <header class="cabecalho">
         <div class="marca" aria-label="emery. music"><span class="leve">eme</span><span class="forte">ry</span><span class="ponto">.</span><span class="music">music</span></div>
         <div class="acoes-topo">
+          <button class="icone-topo" id="btnBuscaTopo" type="button" aria-label="Buscar">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20.5 20.5-4.6-4.6"/></svg>
+          </button>
           <button class="icone-topo" id="btnConfig" type="button" aria-label="Configurações">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3.2"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06A1.7 1.7 0 0 0 15 19.4a1.7 1.7 0 0 0-1 1.55V21a2 2 0 1 1-4 0v-.09A1.7 1.7 0 0 0 9 19.4a1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.7 1.7 0 0 0 4.6 15a1.7 1.7 0 0 0-1.55-1H3a2 2 0 1 1 0-4h.09A1.7 1.7 0 0 0 4.6 9a1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.7 1.7 0 0 0 9 4.6a1.7 1.7 0 0 0 1-1.55V3a2 2 0 1 1 4 0v.09c.24.72.84 1.32 1.55 1.51.62.16 1.29.02 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.7 1.7 0 0 0-.34 1.87V9c.24.72.84 1.32 1.51 1.51H21a2 2 0 1 1 0 4h-.09c-.72.24-1.32.84-1.51 1.49Z"/></svg>
           </button>
@@ -1581,6 +1609,7 @@
         <section class="tela" id="tela-musicas" aria-label="Músicas"></section>
         <section class="tela" id="tela-albuns" aria-label="Álbuns"></section>
         <section class="tela" id="tela-artistas" aria-label="Artistas"></section>
+        <section class="tela" id="tela-generos" aria-label="Gêneros"></section>
         <section class="tela" id="tela-busca" aria-label="Busca"></section>
         <section class="tela" id="tela-detalhe" aria-label="Detalhe"></section>
         <section class="tela" id="tela-config" aria-label="Configurações"></section>
@@ -1619,9 +1648,9 @@
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="3.8"/><path d="M4.8 20.2c1.4-3.4 4-5 7.2-5s5.8 1.6 7.2 5"/></svg>
           Artistas
         </button>
-        <button class="nav-item" type="button" data-tela="busca">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20.5 20.5-4.6-4.6"/></svg>
-          Busca
+        <button class="nav-item" type="button" data-tela="generos">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4h7.2L20 12.8a2 2 0 0 1 0 2.8l-4.4 4.4a2 2 0 0 1-2.8 0L4 11.2Z"/><circle cx="8.2" cy="8.2" r="1.5"/></svg>
+          Gêneros
         </button>
       </nav>
 
@@ -1793,6 +1822,8 @@
         var albunsOrdenados = [];
         var musicasRecentes = [];
         var generosBiblioteca = ["Todas"];
+        var generosDetalhe = [];
+        var musicasPorGenero = {};
         var duracaoBiblioteca = "";
         var cacheOrdenacao = {};
 
@@ -1974,17 +2005,23 @@
           });
           var generosVistos = {};
           generosBiblioteca = ["Todas"];
+          generosDetalhe = [];
+          musicasPorGenero = {};
           MUSICAS.forEach(function (m) {
             musicaPorId[m.id] = m;
             if (musicasPorAlbum[m.album]) musicasPorAlbum[m.album].push(m);
             if (musicasPorArtista[m.artista]) musicasPorArtista[m.artista].push(m);
             var art = artistaPorId[m.artista];
             if (art) art.qtdMusicas += 1;
-            var genero = m.genero || (art ? art.genero : "");
-            if (genero && !generosVistos[genero]) {
-              generosVistos[genero] = true;
+            var genero = m.genero || (art ? art.genero : "") || "Sem gênero";
+            if (!generosVistos[genero]) {
+              generosVistos[genero] = { nome: genero, qtd: 0, duracao: 0 };
               generosBiblioteca.push(genero);
+              musicasPorGenero[genero] = [];
             }
+            generosVistos[genero].qtd += 1;
+            generosVistos[genero].duracao += m.duracao || 0;
+            musicasPorGenero[genero].push(m);
             var alb = albumPorId[m.album];
             m.busca = normalizar(m.titulo + " " + (art ? art.nome : "") + " "
               + (alb ? alb.nome : "") + " " + genero);
@@ -2005,6 +2042,16 @@
             return (b.adicionadaEm || 0) - (a.adicionadaEm || 0);
           }).slice(0, 6);
           duracaoBiblioteca = duracaoTotal(MUSICAS);
+          generosDetalhe = Object.keys(generosVistos).map(function (nome) {
+            return generosVistos[nome];
+          }).sort(function (a, b) {
+            return b.qtd - a.qtd || a.nome.localeCompare(b.nome, "pt-BR");
+          });
+          Object.keys(musicasPorGenero).forEach(function (nome) {
+            musicasPorGenero[nome].sort(function (a, b) {
+              return a.titulo.localeCompare(b.titulo, "pt-BR");
+            });
+          });
         }
         /* Capa e foto: a capa vem das tags do album, a foto do
            artista baixa uma vez e fica em cache. Sem foto, o fundo
@@ -2455,7 +2502,8 @@
             tela.innerHTML = '<h2 class="titulo-tela">Músicas</h2>' + htmlEstadoVazio();
             return;
           }
-          if (generosBiblioteca.indexOf(estado.generoFiltro) < 0) estado.generoFiltro = "Todas";
+          /* Genero mora na aba propria: aqui e a biblioteca inteira. */
+          estado.generoFiltro = "Todas";
           var ordenada = musicasFiltradasOrdenadas();
           var nomeOrdem = ORDENACOES.filter(function (o) { return o.id === estado.ordenacao; })[0].nome;
           tela.innerHTML =
@@ -2465,12 +2513,8 @@
             + '<button class="botao-acao principal" type="button" data-tocar-tudo>' + ICONES.tocar + "Tocar tudo</button>"
             + '<button class="botao-acao" type="button" data-aleatorio-tudo>' + ICONES.aleatorio + "Aleatório</button>"
             + "</div>"
-            + '<div class="chips">' + generosBiblioteca.map(function (g) {
-                return '<button class="chip' + (g === estado.generoFiltro ? " ativo" : "") + '" type="button" data-genero="' + escapar(g) + '">' + escapar(g) + "</button>";
-              }).join("") + "</div>"
             + '<div class="linha-ordenar"><span class="contagem">'
-            + (estado.generoFiltro === "Todas" ? contagemMusicas(ordenada.length)
-                : contagemMusicas(ordenada.length) + " · " + escapar(estado.generoFiltro))
+            + contagemMusicas(ordenada.length)
             + '</span><button class="botao-ordenar" type="button" data-ordenar aria-label="Ordenar músicas">'
             + ICONES.ordenar + nomeOrdem + "</button></div>"
             + '<div class="secao" style="margin-top:14px"><div class="lista-musicas" id="listaMusicas"></div></div>';
@@ -2506,6 +2550,32 @@
             + '<div class="grade-artistas-quadrados" id="gradeArtistas"></div></div>';
           montarEmLotes(document.getElementById("gradeArtistas"), artistasOrdenados, 24, 24,
             function (art) { return cartaoArtistaQuadrado(art); });
+        }
+        function desenharGeneros() {
+          var tela = document.getElementById("tela-generos");
+          if (bibliotecaVazia()) {
+            tela.innerHTML = '<h2 class="titulo-tela">Gêneros</h2>' + htmlEstadoVazio();
+            return;
+          }
+          tela.innerHTML =
+            '<h2 class="titulo-tela">Gêneros</h2>'
+            + '<p class="sub-tela">' + generosDetalhe.length + " gêneros · "
+            + contagemMusicas(MUSICAS.length) + "</p>"
+            + '<div class="secao" style="margin-top:20px">'
+            + '<div class="lista-musicas" id="listaGeneros"></div></div>';
+          montarEmLotes(document.getElementById("listaGeneros"), generosDetalhe, 40, 40,
+            function (g, indice) {
+              var cores = PALETA_ARTISTA[resumoTexto(g.nome) % PALETA_ARTISTA.length];
+              return '<button class="genero-linha" type="button" data-genero-abrir="'
+                + escapar(g.nome) + '" aria-label="Abrir gênero ' + escapar(g.nome) + '">'
+                + '<span class="genero-icone" style="background:linear-gradient(135deg,'
+                + cores[0] + "," + cores[1] + ')">'
+                + '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18.2V6l10-2v11.6"/><circle cx="6.4" cy="18.2" r="2.6"/><circle cx="16.4" cy="15.6" r="2.6"/></svg></span>'
+                + '<span class="genero-textos"><span class="nome">' + escapar(g.nome) + "</span>"
+                + '<span class="quem">' + contagemMusicas(g.qtd) + " · "
+                + duracaoTotal(musicasPorGenero[g.nome] || []) + "</span></span>"
+                + ICONES.seta + "</button>";
+            });
         }
         function desenharBusca(termo) {
           var tela = document.getElementById("tela-busca");
@@ -2666,7 +2736,8 @@
               + '<div class="lista-musicas" id="detalheMusicas"></div></div>'
               + '<div class="secao">' + cabecaSecao("Sobre")
               + (artistaAtual.sobre
-                ? '<div class="sobre-cartao' + (sobreAberto ? " expandido" : "") + '">'
+                ? '<div class="sobre-cartao' + (sobreAberto ? " expandido" : "")
+                  + '" data-sobre="' + artistaAtual.id + '">'
                   + '<div class="sobre-texto">'
                   + '<p class="sobre-resumo">' + escapar(artistaAtual.sobre) + "</p>"
                   + (artistaAtual.sobreMais
@@ -2683,7 +2754,7 @@
                       + '<span class="valor">' + escapar(artistaAtual.genero) + "</span></span>"
                     : "")
                   + "</div>"
-                  + (artistaAtual.sobreMais
+                  + ((artistaAtual.sobreMais || artistaAtual.sobre.length > 220)
                     ? '<button class="ler-mais" type="button" data-ler-mais="' + artistaAtual.id + '"'
                       + ' aria-expanded="' + sobreAberto + '" aria-controls="sobreExtra">'
                       + "<span>" + (sobreAberto ? "Ler menos" : "Ler mais") + "</span>" + ICONES.seta + "</button>"
@@ -2694,6 +2765,26 @@
                   + escapar(artistaAtual.nome) + ' por aqui. Ela chega na primeira vez que o aparelho estiver com internet.</p>'
                   + "</div></div>")
               + "</div>";
+          } else if (tipo === "genero") {
+            var nomeGenero = id;
+            var listaGenero = musicasPorGenero[nomeGenero] || [];
+            var coresGenero = PALETA_ARTISTA[resumoTexto(nomeGenero) % PALETA_ARTISTA.length];
+            html += '<div class="detalhe-hero">'
+              + '<div class="mosaico" style="display:flex;align-items:center;justify-content:center;background:linear-gradient(135deg,'
+              + coresGenero[0] + "," + coresGenero[1] + ')">'
+              + '<svg viewBox="0 0 24 24" width="84" height="84" fill="none" stroke="rgba(255,255,255,.92)" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18.2V6l10-2v11.6"/><circle cx="6.4" cy="18.2" r="2.6"/><circle cx="16.4" cy="15.6" r="2.6"/></svg></div>'
+              + "<h2>" + escapar(nomeGenero) + "</h2>"
+              + '<p class="meta">' + contagemMusicas(listaGenero.length)
+              + (listaGenero.length ? " · " + duracaoTotal(listaGenero) : "") + "</p>"
+              + (listaGenero.length
+                  ? '<div class="acoes-lista larga">'
+                    + '<button class="botao-acao principal" type="button" data-tocar-genero="'
+                    + escapar(nomeGenero) + '">' + ICONES.tocar + "Tocar</button>"
+                    + '<button class="botao-acao" type="button" data-aleatorio-genero="'
+                    + escapar(nomeGenero) + '">' + ICONES.aleatorio + "Aleatório</button></div>"
+                  : "")
+              + "</div>"
+              + '<div class="secao"><div class="lista-musicas" id="detalheMusicas"></div></div>';
           } else {
             var pl = PLAYLISTS.filter(function (p) { return p.id === id; })[0];
             var listaPl = musicasDaPlaylist(pl);
@@ -2729,6 +2820,9 @@
               });
               montarEmLotes(document.getElementById("detalheAlbuns"), albuns, 24, 24,
                 function (a) { return cartaoAlbum(a, { semArtista: true }); });
+            } else if (tipo === "genero") {
+              montarEmLotes(caixaMusicas, musicasPorGenero[id] || [], 60, 80,
+                function (m) { return linhaMusica(m); });
             } else {
               montarEmLotes(caixaMusicas, listaPl, 60, 80, function (m) {
                 return linhaMusica(m, { playlistId: pl.id });
@@ -2818,7 +2912,7 @@
             + '<div class="config-grupo"><h3>Sobre</h3><div class="config-cartao">'
             + '<div class="sobre-marca">'
             + '<div class="marca"><span class="leve">eme</span><span class="forte">ry</span><span class="ponto">.</span><span class="music">music</span></div>'
-            + "<p>Versão 0.2.2</p>"
+            + "<p>Versão 0.2.3</p>"
             + "</div>"
             + "</div></div>";
           ligarConfig();
@@ -2967,7 +3061,8 @@
           Array.prototype.forEach.call(document.querySelectorAll(".nav-item"), function (item) {
             var destino = item.getAttribute("data-tela");
             item.classList.toggle("ativo", destino === nome
-              || ((nome === "detalhe" || nome === "config") && destino === pilhaVoltar[pilhaVoltar.length - 1]));
+              || ((nome === "detalhe" || nome === "config" || nome === "busca")
+                && destino === pilhaVoltar[pilhaVoltar.length - 1]));
           });
           rolagem.scrollTop = 0;
           sincronizarPaginaArtista();
@@ -2979,6 +3074,7 @@
           if (nome === "musicas") desenharMusicas();
           if (nome === "albuns") desenharAlbuns();
           if (nome === "artistas") desenharArtistas();
+          if (nome === "generos") desenharGeneros();
           if (nome === "busca") desenharBusca(estado.buscaTermo);
           mostrarTela(nome, false);
           if (nome === "busca") {
@@ -2993,6 +3089,15 @@
             vibrar();
             irParaAba(item.getAttribute("data-tela"));
           });
+        });
+        document.getElementById("btnBuscaTopo").addEventListener("click", function () {
+          vibrar();
+          desenharBusca(estado.buscaTermo);
+          mostrarTela("busca", true, "avanco");
+          setTimeout(function () {
+            var entrada = document.getElementById("entradaBusca");
+            if (entrada) entrada.focus();
+          }, 80);
         });
         document.getElementById("btnConfig").addEventListener("click", function () {
           vibrar();
@@ -3975,9 +4080,20 @@
           document.body.classList.toggle("letra-sem", novo !== "pronta");
           var caixa = document.getElementById("letraVazia");
           if (caixa) {
+            caixa.classList.remove("plana");
             caixa.textContent = novo === "buscando"
               ? "Procurando a letra desta música."
               : "Ainda não achamos a letra desta música.";
+          }
+        }
+        function definirLetraPlana(texto) {
+          letraEstado = "plana";
+          document.body.classList.add("letra-sem");
+          var caixa = document.getElementById("letraVazia");
+          if (caixa) {
+            caixa.classList.add("plana");
+            caixa.textContent = texto;
+            caixa.scrollTop = 0;
           }
         }
 
@@ -4182,7 +4298,7 @@
            luz chega nele. Quebras de linha e medidas sao calculadas
            uma vez, fora do loop; por quadro so as linhas visiveis sao
            desenhadas, sem leitura de layout e sem filtro. */
-        var ANTECIPACAO_LETRA = 0.8;
+        var ANTECIPACAO_LETRA = 0.35;
         var letraQuadro = null;
         var letraUltimoQuadro = 0;
         /* Passo fixo das molas: o tempo real do quadro entra num
@@ -5477,7 +5593,7 @@
             if (!art || art.foto) { delete buscandoFoto[art && art.id]; continue; }
             fotosArtistaAtivas += 1;
             (function (artistaAtual) {
-              var chave = "emery-music:foto:" + slugTexto(artistaAtual.nome);
+              var chave = "emery-music:foto:v2:" + slugTexto(artistaAtual.nome);
               var ponte = nativo();
               var pedido = ponte && ponte.fotoArtista
                 ? ponte.fotoArtista(artistaAtual.nome)
@@ -5510,7 +5626,7 @@
         function buscarFotoArtista(art, prioridade) {
           if (!art || art.foto || buscandoFoto[art.id]) return;
           if (art.nome === "Artista desconhecido") return;
-          var chave = "emery-music:foto:" + slugTexto(art.nome);
+          var chave = "emery-music:foto:v2:" + slugTexto(art.nome);
           var guardada = null;
           try { guardada = localStorage.getItem(chave); } catch (erro) {}
           if (guardada) {
@@ -5560,7 +5676,7 @@
         function buscarBioArtista(art) {
           if (!art || art.sobre || buscandoBio[art.id]) return;
           if (art.nome === "Artista desconhecido") return;
-          var chave = "emery-music:bio:" + slugTexto(art.nome);
+          var chave = "emery-music:bio:v2:" + slugTexto(art.nome);
           var guardada = lerLocal(chave, null);
           if (guardada && guardada.sobre) {
             art.sobre = guardada.sobre;
@@ -5572,7 +5688,7 @@
           buscandoBio[art.id] = true;
           function tentar(idioma) {
             var url = "https://" + idioma + ".wikipedia.org/w/api.php"
-              + "?action=query&prop=extracts&explaintext=1&exintro=1"
+              + "?action=query&prop=extracts&explaintext=1"
               + "&redirects=1&format=json&origin=*&titles="
               + encodeURIComponent(art.nome);
             return fetch(url).then(function (resposta) {
@@ -5594,7 +5710,7 @@
               if (!paragrafos.length) return null;
               return {
                 sobre: paragrafos[0],
-                sobreMais: paragrafos.slice(1, 3).join("\n\n")
+                sobreMais: paragrafos.slice(1, 7).join("\n\n").slice(0, 6000)
               };
             });
           }
@@ -5640,6 +5756,95 @@
             ligarQuadroDaLetra();
           }
         }
+        /* Limpa o titulo para a busca de letra. As tags dele vem
+           muitas vezes como "Red Velvet - Some Love", com o artista
+           repetido no titulo, e o LRCLIB nao acha nada assim. Gera
+           variacoes: sem prefixo do artista, sem numero de faixa,
+           sem feat e sem sufixo entre parenteses. */
+        function variacoesTitulo(titulo, nomeArtista) {
+          var base = String(titulo || "").trim();
+          var lista = [];
+          function juntar(valor) {
+            valor = String(valor || "").replace(/\s+/g, " ").trim()
+              .replace(/^[-–—·:.\s]+|[-–—·:.\s]+$/g, "");
+            if (valor && lista.indexOf(valor) < 0) lista.push(valor);
+          }
+          var semPrefixo = base;
+          if (nomeArtista) {
+            var prefixo = new RegExp("^" + nomeArtista.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+              + "\\s*[-–—:]\\s*", "i");
+            semPrefixo = base.replace(prefixo, "");
+          }
+          /* "Artista - Titulo" generico, quando o artista da tag difere. */
+          var generico = semPrefixo.replace(/^[^-–—]{2,40}\s[-–—]\s/, "");
+          [semPrefixo, generico, base].forEach(function (valor) {
+            juntar(valor);
+            juntar(valor.replace(/^\d{1,3}\s*[.\-–—)]\s*/, ""));
+            juntar(valor.replace(/\s*[\[(][^\])]*[\])]\s*$/g, ""));
+            juntar(valor.replace(/\s*[-–—]\s*(remaster.*|live|ao vivo|acoustic|acústico|instrumental|karaoke|sped up|slowed.*|radio edit|single version|album version|versão.*)$/i, ""));
+            juntar(valor.replace(/\s+(feat\.?|ft\.?|featuring|com)\s+.*$/i, ""));
+            juntar(valor.replace(/\s*[\[(][^\])]*[\])]\s*$/g, "")
+              .replace(/\s+(feat\.?|ft\.?|featuring)\s+.*$/i, ""));
+          });
+          return lista.slice(0, 6);
+        }
+        function variacoesArtista(nome) {
+          var lista = [];
+          function juntar(valor) {
+            valor = String(valor || "").trim();
+            if (valor && lista.indexOf(valor) < 0) lista.push(valor);
+          }
+          juntar(nome);
+          juntar(String(nome || "").split(/\s+(?:feat\.?|ft\.?|featuring)\s+/i)[0]);
+          juntar(String(nome || "").split(/\s*[,/]\s*/)[0]);
+          return lista.slice(0, 3);
+        }
+        function variacoesAlbum(nome) {
+          var lista = [];
+          function juntar(valor) {
+            valor = String(valor || "").trim();
+            if (valor && lista.indexOf(valor) < 0) lista.push(valor);
+          }
+          juntar(nome);
+          juntar(String(nome || "")
+            .replace(/\s*[-–—]\s*(EP|Single)\s*$/i, "")
+            .replace(/\s*[-–—]\s*(The \d+(st|nd|rd|th) (Mini )?Album|Mini Album|Album)\s*$/i, ""));
+          juntar(String(nome || "").replace(/\s*[\[(][^\])]*[\])]\s*$/g, ""));
+          return lista.slice(0, 3);
+        }
+        function pontuarCandidata(item, titulos, artistas, duracao) {
+          if (!item || !item.syncedLyrics) return -1;
+          var tituloItem = normalizar(item.trackName || "");
+          var artistaItem = normalizar(item.artistName || "");
+          var pontos = 0;
+          var tituloExato = titulos.some(function (t) {
+            return normalizar(t) === tituloItem;
+          });
+          var tituloContem = titulos.some(function (t) {
+            var alvo = normalizar(t);
+            return alvo && (tituloItem.indexOf(alvo) >= 0
+              || alvo.indexOf(tituloItem) >= 0);
+          });
+          if (tituloExato) pontos += 50;
+          else if (tituloContem) pontos += 28;
+          else return -1;
+          var artistaExato = artistas.some(function (a) {
+            return normalizar(a) === artistaItem;
+          });
+          var artistaContem = artistas.some(function (a) {
+            var alvo = normalizar(a);
+            return alvo && (artistaItem.indexOf(alvo) >= 0
+              || alvo.indexOf(artistaItem) >= 0);
+          });
+          if (artistaExato) pontos += 40;
+          else if (artistaContem) pontos += 22;
+          var diferenca = Math.abs((item.duration || 0) - duracao);
+          if (item.duration && diferenca <= 2) pontos += 30;
+          else if (item.duration && diferenca <= 6) pontos += 20;
+          else if (item.duration && diferenca <= 15) pontos += 8;
+          else if (item.duration) pontos -= Math.min(40, diferenca);
+          return pontos;
+        }
         function buscarLetra(m) {
           if (!m) return;
           if (letraDaMusicaId === m.id && TRECHOS_LETRA.length) return;
@@ -5647,13 +5852,18 @@
           TRECHOS_LETRA = [];
           CICLO_LETRA = m.duracao;
           prepararTrechosLetra();
-          var chave = "emery-music:letra:" + m.id;
+          var chave = "emery-music:letra:v2:" + m.id;
           var guardada = lerLocal(chave, null);
           if (guardada && guardada.linhas && guardada.linhas.length) {
             aplicarLetra(guardada.linhas, m);
             return;
           }
-          if (cacheNegativo(chave + ":sem")) {
+          if (guardada && guardada.plana) {
+            definirLetraPlana(guardada.plana);
+            return;
+          }
+          var semQuando = lerLocal(chave + ":sem", 0);
+          if (semQuando && (Date.now() - semQuando) < 3 * DIA_MS) {
             definirEstadoLetra("sem");
             return;
           }
@@ -5665,55 +5875,113 @@
           buscandoLetra[m.id] = true;
           var art = artistaDaMusica(m);
           var alb = album(m.album);
-          var consulta = "artist_name=" + encodeURIComponent(art.nome)
-            + "&track_name=" + encodeURIComponent(m.titulo)
-            + "&album_name=" + encodeURIComponent(alb.nome)
-            + "&duration=" + Math.round(m.duracao);
-          fetch("https://lrclib.net/api/get?" + consulta)
-            .then(function (resposta) {
+          var titulos = variacoesTitulo(m.titulo, art ? art.nome : "");
+          var artistas = variacoesArtista(art ? art.nome : "");
+          var albuns = variacoesAlbum(alb ? alb.nome : "");
+          var planaReserva = "";
+          function pegarJson(endereco) {
+            return fetch(endereco).then(function (resposta) {
               if (resposta.status === 404) return null;
               if (!resposta.ok) throw new Error("lrclib");
               return resposta.json();
-            })
-            .then(function (dados) {
-              if (dados && dados.syncedLyrics) return dados;
-              /* Sem o acerto exato, procura pelo titulo e artista e
-                 fica com a duracao mais perto da faixa. */
-              var busca = "track_name=" + encodeURIComponent(m.titulo)
-                + "&artist_name=" + encodeURIComponent(art.nome);
-              return fetch("https://lrclib.net/api/search?" + busca)
-                .then(function (resposta) {
-                  if (!resposta.ok) throw new Error("lrclib");
-                  return resposta.json();
-                })
+            });
+          }
+          function tentarExato(indice) {
+            if (indice >= titulos.length) return Promise.resolve(null);
+            var consulta = "artist_name=" + encodeURIComponent(artistas[0] || "")
+              + "&track_name=" + encodeURIComponent(titulos[indice])
+              + "&album_name=" + encodeURIComponent(albuns[0] || "")
+              + "&duration=" + Math.round(m.duracao);
+            return pegarJson("https://lrclib.net/api/get?" + consulta)
+              .then(function (dados) {
+                if (dados && dados.syncedLyrics) return dados;
+                if (dados && dados.plainLyrics && !planaReserva) {
+                  planaReserva = dados.plainLyrics;
+                }
+                return tentarExato(indice + 1);
+              });
+          }
+          function tentarBuscas() {
+            var buscas = [];
+            titulos.slice(0, 3).forEach(function (titulo) {
+              buscas.push("track_name=" + encodeURIComponent(titulo)
+                + "&artist_name=" + encodeURIComponent(artistas[0] || ""));
+            });
+            buscas.push("q=" + encodeURIComponent(
+              (artistas[0] || "") + " " + (titulos[0] || "")));
+            buscas.push("track_name=" + encodeURIComponent(titulos[0] || ""));
+            var candidatas = [];
+            var vistos = {};
+            function proxima(indice) {
+              if (indice >= buscas.length) return Promise.resolve(candidatas);
+              return pegarJson("https://lrclib.net/api/search?" + buscas[indice])
                 .then(function (lista) {
-                  var candidatas = (lista || []).filter(function (item) {
-                    return item.syncedLyrics;
+                  (lista || []).forEach(function (item) {
+                    var idItem = item.id || (item.trackName + "|" + item.artistName
+                      + "|" + item.duration);
+                    if (vistos[idItem]) return;
+                    vistos[idItem] = true;
+                    if (!planaReserva && item.plainLyrics
+                        && pontuarCandidata(
+                          { syncedLyrics: "x", trackName: item.trackName,
+                            artistName: item.artistName, duration: item.duration },
+                          titulos, artistas, m.duracao) >= 70) {
+                      planaReserva = item.plainLyrics;
+                    }
+                    var pontos = pontuarCandidata(item, titulos, artistas, m.duracao);
+                    if (pontos >= 60) candidatas.push({ item: item, pontos: pontos });
                   });
-                  candidatas.sort(function (a, b) {
-                    return Math.abs((a.duration || 0) - m.duracao)
-                      - Math.abs((b.duration || 0) - m.duracao);
-                  });
-                  var melhor = candidatas[0];
-                  return melhor
-                    && Math.abs((melhor.duration || 0) - m.duracao) <= 12
-                    ? melhor : null;
-                });
+                  var temBoa = candidatas.some(function (c) { return c.pontos >= 110; });
+                  return temBoa ? candidatas : proxima(indice + 1);
+                })
+                .catch(function () { return proxima(indice + 1); });
+            }
+            return proxima(0).then(function (lista) {
+              lista.sort(function (a, b) { return b.pontos - a.pontos; });
+              return lista.length ? lista[0].item : null;
+            });
+          }
+          tentarExato(0)
+            .then(function (dados) {
+              return dados && dados.syncedLyrics ? dados : tentarBuscas();
             })
             .then(function (dados) {
               buscandoLetra[m.id] = false;
               var linhas = dados && dados.syncedLyrics
                 ? analisarLRC(dados.syncedLyrics) : [];
               if (!linhas.length) {
+                if (planaReserva) {
+                  gravarLocal(chave, { plana: planaReserva });
+                  if (estado.atualId === m.id) definirLetraPlana(planaReserva);
+                  return;
+                }
                 gravarLocal(chave + ":sem", Date.now());
                 if (estado.atualId === m.id) definirEstadoLetra("sem");
                 return;
+              }
+              /* Sincronia: se a versao da base tem duracao um pouco
+                 diferente da faixa dele, estica ou encolhe os tempos
+                 na mesma proporcao, em vez de a letra derivar e
+                 chegar atrasada no fim da musica. */
+              var duracaoBase = dados.duration || 0;
+              if (duracaoBase > 30 && m.duracao > 30) {
+                var fator = m.duracao / duracaoBase;
+                if (fator > 0.92 && fator < 1.08 && Math.abs(fator - 1) > 0.004) {
+                  linhas = linhas.map(function (linha) {
+                    return { inicio: linha.inicio * fator, texto: linha.texto };
+                  });
+                }
               }
               gravarLocal(chave, { linhas: linhas });
               if (estado.atualId === m.id) aplicarLetra(linhas, m);
             })
             .catch(function () {
               buscandoLetra[m.id] = false;
+              if (planaReserva) {
+                gravarLocal(chave, { plana: planaReserva });
+                if (estado.atualId === m.id) definirLetraPlana(planaReserva);
+                return;
+              }
               if (estado.atualId === m.id) definirEstadoLetra("sem");
             });
         }
@@ -6397,7 +6665,10 @@
             alternarFavorita(favorita.getAttribute("data-favorita"));
             return;
           }
-          var lerMais = alvo.closest("[data-ler-mais]");
+          var lerMais = alvo.closest("[data-ler-mais]")
+            || (alvo.closest(".sobre-cartao[data-sobre]")
+              ? alvo.closest(".sobre-cartao[data-sobre]").querySelector("[data-ler-mais]")
+              : null);
           if (lerMais) {
             var cartaoSobre = lerMais.closest(".sobre-cartao");
             var abrirSobre = !cartaoSobre.classList.contains("expandido");
@@ -6442,26 +6713,50 @@
             }
             if (destino.indexOf("detalhe:") === 0) {
               var partes = destino.split(":");
-              detalheAtual = { tipo: partes[1], id: partes[2] };
-              desenharDetalhe(partes[1], partes[2]);
+              detalheAtual = { tipo: partes[1], id: partes.slice(2).join(":") };
+              desenharDetalhe(partes[1], detalheAtual.id);
               mostrarTela("detalhe", false, "volta");
               rolagem.scrollTop = rolagemSalva.detalhe || 0;
               return;
             }
             if (destino === "inicio") desenharInicio();
             if (destino === "musicas") desenharMusicas();
+            if (destino === "albuns") desenharAlbuns();
+            if (destino === "artistas") desenharArtistas();
+            if (destino === "generos") desenharGeneros();
+            if (destino === "busca") desenharBusca(estado.buscaTermo);
+            if (destino === "config") desenharConfig();
             mostrarTela(destino, false, "volta");
             rolagem.scrollTop = rolagemSalva[destino] || 0;
             return;
           }
           var ir = alvo.closest("[data-ir]");
           if (ir) { vibrar(); irParaAba(ir.getAttribute("data-ir")); return; }
-          var genero = alvo.closest("[data-genero]");
-          if (genero) {
-            estado.generoFiltro = genero.getAttribute("data-genero");
-            salvarConfig();
-            desenharMusicas(true);
+          var generoAbrir = alvo.closest("[data-genero-abrir]");
+          if (generoAbrir) {
             vibrar();
+            irParaDetalhe("genero", generoAbrir.getAttribute("data-genero-abrir"));
+            return;
+          }
+          var tocarGenero = alvo.closest("[data-tocar-genero]");
+          if (tocarGenero) {
+            var listaTocarGenero = musicasPorGenero[tocarGenero.getAttribute("data-tocar-genero")] || [];
+            if (listaTocarGenero.length) {
+              definirAleatorio(false, false);
+              tocarMusica(listaTocarGenero[0].id,
+                listaTocarGenero.map(function (m) { return m.id; }));
+            }
+            return;
+          }
+          var aleatorioGenero = alvo.closest("[data-aleatorio-genero]");
+          if (aleatorioGenero) {
+            var listaAleatoriaGenero = musicasPorGenero[aleatorioGenero.getAttribute("data-aleatorio-genero")] || [];
+            if (listaAleatoriaGenero.length) {
+              definirAleatorio(true, false);
+              tocarMusica(
+                listaAleatoriaGenero[Math.floor(Math.random() * listaAleatoriaGenero.length)].id,
+                listaAleatoriaGenero.map(function (m) { return m.id; }));
+            }
             return;
           }
           if (alvo.closest("[data-tocar-tudo]")) {

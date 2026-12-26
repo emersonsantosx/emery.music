@@ -462,7 +462,7 @@ public class EmeryMusicPlugin extends CordovaPlugin {
         conexao.setConnectTimeout(8000);
         conexao.setReadTimeout(12000);
         conexao.setRequestProperty("User-Agent",
-                "emery-music/0.2.2 (emery.devsupport@gmail.com)");
+                "emery-music/0.2.3 (emery.devsupport@gmail.com)");
         conexao.setInstanceFollowRedirects(true);
         try {
             int codigo = conexao.getResponseCode();
@@ -510,7 +510,14 @@ public class EmeryMusicPlugin extends CordovaPlugin {
                         Math.round((altura - corteAltura) * 0.28f)))
                 : Math.max(0, (altura - corteAltura) / 2);
         Bitmap cortado = Bitmap.createBitmap(origem, x, y, corteLargura, corteAltura);
-        return Bitmap.createScaledBitmap(cortado, larguraAlvo, alturaAlvo, true);
+        /* Nunca ampliar alem da fonte: ampliar foto pequena era o
+           que deixava o topo do artista borrado. */
+        if (corteLargura <= larguraAlvo && corteAltura <= alturaAlvo) return cortado;
+        float escala = Math.min((float) larguraAlvo / corteLargura,
+                (float) alturaAlvo / corteAltura);
+        return Bitmap.createScaledBitmap(cortado,
+                Math.max(1, Math.round(corteLargura * escala)),
+                Math.max(1, Math.round(corteAltura * escala)), true);
     }
 
     private String guardarEDevolver(File arquivo, Bitmap bitmap, int qualidade) throws Exception {
@@ -561,65 +568,121 @@ public class EmeryMusicPlugin extends CordovaPlugin {
         } catch (Exception ignorado) {}
     }
 
-    /* Foto quadrada: Deezer pelo nome, com o nome exato preferido.
-       Sem foto no Deezer, cai para a primeira foto do Commons. */
+    /* TheAudioDB: fanart e thumb de artista em alta, com a chave
+       publica de teste documentada por eles. Last.fm nao serve
+       mais para foto (placeholder desde 2020) e fanart.tv exige
+       chave propria; Deezer entra junto com picture_xl 1000x1000.
+       As URLs ficam guardadas em arquivo para a foto quadrada e
+       as do reprodutor nao chamarem a API duas vezes. */
+    private static long ultimaChamadaAudioDb = 0;
+
+    private JSONObject buscarAudioDb(String nome, File pasta, String chave) {
+        File cache = new File(pasta, chave + "-audiodb.json");
+        try {
+            if (cache.exists() && cache.length() > 0) {
+                byte[] bytes = new byte[(int) cache.length()];
+                try (FileInputStream entrada = new FileInputStream(cache)) {
+                    int lidos = entrada.read(bytes);
+                    if (lidos > 0) return new JSONObject(new String(bytes, 0, lidos, StandardCharsets.UTF_8));
+                }
+            }
+        } catch (Exception ignorado) {}
+        try {
+            synchronized (EmeryMusicPlugin.class) {
+                long espera = 2100 - (System.currentTimeMillis() - ultimaChamadaAudioDb);
+                if (espera > 0) Thread.sleep(espera);
+                ultimaChamadaAudioDb = System.currentTimeMillis();
+            }
+            String endereco = "https://www.theaudiodb.com/api/v1/json/123/search.php?s="
+                    + URLEncoder.encode(nome, "UTF-8");
+            JSONObject dados = new JSONObject(baixarTexto(endereco));
+            JSONArray artistas = dados.optJSONArray("artists");
+            if (artistas == null || artistas.length() == 0) return null;
+            String alvo = normalizarNome(nome);
+            JSONObject achado = null;
+            for (int i = 0; i < artistas.length(); i++) {
+                JSONObject item = artistas.optJSONObject(i);
+                if (item != null && normalizarNome(item.optString("strArtist")).equals(alvo)) {
+                    achado = item;
+                    break;
+                }
+            }
+            if (achado == null) return null;
+            JSONObject urls = new JSONObject();
+            String[] campos = {"strArtistThumb", "strArtistWideThumb",
+                    "strArtistFanart", "strArtistFanart2", "strArtistFanart3",
+                    "strArtistFanart4", "strArtistBanner"};
+            for (String campo : campos) {
+                String url = achado.optString(campo, "");
+                if (url != null && url.startsWith("http")) urls.put(campo, url);
+            }
+            try (FileOutputStream saida = new FileOutputStream(cache)) {
+                saida.write(urls.toString().getBytes(StandardCharsets.UTF_8));
+            } catch (Exception ignorado) {}
+            return urls;
+        } catch (Exception erro) {
+            return null;
+        }
+    }
+
+    private Bitmap baixarBitmap(String url) {
+        try {
+            byte[] bytes = baixarBytes(url);
+            return BitmapFactory.decodeByteArray(bytes, 0, bytes.length);
+        } catch (Exception erro) {
+            return null;
+        }
+    }
+
+    /* Foto quadrada em alta: compara Deezer picture_xl (1000x1000)
+       com o thumb do TheAudioDB e fica com a maior, recortada ate
+       1000x1000 sem ampliar. Sem as duas, Commons em alta. */
     private void fotoArtista(JSONArray args, CallbackContext retorno) {
         String nome = args.optString(0, "").trim();
         if (nome.isEmpty()) { retorno.success(""); return; }
         Context contexto = cordova.getActivity().getApplicationContext();
         File pasta = pastaFotos(contexto);
         String chave = chaveArtista(nome);
-        File arquivo = new File(pasta, chave + "-quadrada.jpg");
-        File marcador = new File(pasta, chave + "-quadrada.sem");
+        File arquivo = new File(pasta, chave + "-quadrada-v2.jpg");
+        File marcador = new File(pasta, chave + "-quadrada-v2.sem");
         try {
             if (arquivo.exists() && arquivo.length() > 0) {
                 retorno.success(lerComoDataUri(arquivo));
                 return;
             }
             if (marcadorRecente(marcador)) { retorno.success(""); return; }
-            String fotoUrl = buscarFotoDeezer(nome);
-            if (fotoUrl == null) {
-                List<String> doCommons = buscarFotosCommons(nome, false, 1);
-                if (!doCommons.isEmpty()) fotoUrl = doCommons.get(0);
+            Bitmap melhor = null;
+            String deezer = null;
+            try { deezer = buscarFotoDeezer(nome); } catch (Exception ignorado) {}
+            if (deezer != null) melhor = baixarBitmap(deezer);
+            JSONObject audioDb = buscarAudioDb(nome, pasta, chave);
+            if (audioDb != null) {
+                String[] campos = {"strArtistThumb", "strArtistWideThumb", "strArtistFanart"};
+                for (String campo : campos) {
+                    String url = audioDb.optString(campo, "");
+                    if (url.isEmpty()) continue;
+                    Bitmap candidata = baixarBitmap(url);
+                    if (candidata == null) continue;
+                    int menorCandidata = Math.min(candidata.getWidth(), candidata.getHeight());
+                    int menorMelhor = melhor == null ? 0
+                            : Math.min(melhor.getWidth(), melhor.getHeight());
+                    if (menorCandidata > menorMelhor) melhor = candidata;
+                    if (menorCandidata >= 1000) break;
+                }
             }
-            if (fotoUrl == null) {
+            if (melhor == null) {
+                List<String> doCommons = buscarFotosCommons(nome, false, 1);
+                if (!doCommons.isEmpty()) melhor = baixarBitmap(doCommons.get(0));
+            }
+            if (melhor == null) {
                 marcarSemFoto(marcador);
                 retorno.success("");
                 return;
             }
-            byte[] bytes = baixarBytes(fotoUrl);
-            Bitmap bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.length);
-            if (bitmap == null) { retorno.success(""); return; }
-            retorno.success(guardarEDevolver(arquivo, recortar(bitmap, 600, 600), 82));
+            retorno.success(guardarEDevolver(arquivo, recortar(melhor, 1000, 1000), 88));
         } catch (Exception erro) {
-            /* Rede fora nao vira "sem foto": tenta de novo depois. */
             retorno.error("foto indisponivel");
         }
-    }
-
-    private String buscarFotoDeezer(String nome) throws Exception {
-        String endereco = "https://api.deezer.com/search/artist?limit=5&q="
-                + URLEncoder.encode(nome, "UTF-8");
-        JSONObject dados = new JSONObject(baixarTexto(endereco));
-        JSONArray lista = dados.optJSONArray("data");
-        if (lista == null || lista.length() == 0) return null;
-        String alvo = normalizarNome(nome);
-        JSONObject achado = null;
-        for (int i = 0; i < lista.length(); i++) {
-            JSONObject item = lista.optJSONObject(i);
-            if (item != null && normalizarNome(item.optString("name")).equals(alvo)) {
-                achado = item;
-                break;
-            }
-        }
-        if (achado == null) achado = lista.optJSONObject(0);
-        if (achado == null) return null;
-        String[] campos = {"picture_xl", "picture_big", "picture_medium"};
-        for (String campo : campos) {
-            String url = achado.optString(campo, "");
-            if (!url.isEmpty() && !url.contains("/artist//")) return url;
-        }
-        return null;
     }
 
     /* Fotos verticais do Wikimedia Commons: busca pelo nome entre
@@ -630,7 +693,7 @@ public class EmeryMusicPlugin extends CordovaPlugin {
         String consulta = "\"" + nome + "\" filetype:bitmap";
         String endereco = "https://commons.wikimedia.org/w/api.php?action=query"
                 + "&format=json&generator=search&gsrnamespace=6&gsrlimit=30"
-                + "&prop=imageinfo&iiprop=url%7Csize%7Cmime&iiurlwidth=800"
+                + "&prop=imageinfo&iiprop=url%7Csize%7Cmime&iiurlwidth=1600"
                 + "&gsrsearch=" + URLEncoder.encode(consulta, "UTF-8");
         JSONObject dados = new JSONObject(baixarTexto(endereco));
         JSONObject paginas = dados.optJSONObject("query") == null
@@ -671,8 +734,8 @@ public class EmeryMusicPlugin extends CordovaPlugin {
             if (!mime.equals("image/jpeg") && !mime.equals("image/png")) continue;
             int largura = info.optInt("width", 0);
             int altura = info.optInt("height", 0);
-            if (largura < 500 || altura < 600) continue;
-            if (soVerticais && altura < largura * 1.12) continue;
+            if (largura < 900 || altura < 900) continue;
+            if (soVerticais && (altura < largura * 1.12 || altura < 1200)) continue;
             String url = info.optString("thumburl", "");
             if (url.isEmpty()) url = info.optString("url", "");
             if (!url.isEmpty()) urls.add(url);
@@ -680,9 +743,10 @@ public class EmeryMusicPlugin extends CordovaPlugin {
         return urls;
     }
 
-    /* Ate 5 fotos em pe por artista, recortadas 9:16 e guardadas.
-       Se o Commons der menos de duas, completa com a quadrada do
-       Deezer recortada em pe, para o fundo sempre ter o que passar. */
+    /* Fotos do reprodutor: fanart HD do TheAudioDB primeiro
+       (foto promocional, nao foto amadora), depois a quadrada do
+       Deezer em 1000px, e o Commons em alta so como reserva.
+       Recorte em pe ate 900x1600, nunca ampliando alem da fonte. */
     private void fotosVerticaisArtista(JSONArray args, CallbackContext retorno) {
         String nome = args.optString(0, "").trim();
         JSONArray resultado = new JSONArray();
@@ -690,11 +754,11 @@ public class EmeryMusicPlugin extends CordovaPlugin {
         Context contexto = cordova.getActivity().getApplicationContext();
         File pasta = pastaFotos(contexto);
         String chave = chaveArtista(nome);
-        File marcador = new File(pasta, chave + "-verticais.sem");
+        File marcador = new File(pasta, chave + "-verticais-v2.sem");
         try {
             List<File> guardadas = new ArrayList<>();
             for (int i = 0; i < 5; i++) {
-                File arquivo = new File(pasta, chave + "-vertical-" + i + ".jpg");
+                File arquivo = new File(pasta, chave + "-vertical-v2-" + i + ".jpg");
                 if (arquivo.exists() && arquivo.length() > 0) guardadas.add(arquivo);
             }
             if (!guardadas.isEmpty()) {
@@ -703,27 +767,44 @@ public class EmeryMusicPlugin extends CordovaPlugin {
                 return;
             }
             if (marcadorRecente(marcador)) { retorno.success(resultado); return; }
-            List<String> urls = buscarFotosCommons(nome, true, 5);
             int indice = 0;
-            for (String url : urls) {
-                try {
-                    byte[] bytes = baixarBytes(url);
-                    Bitmap bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.length);
+            JSONObject audioDb = buscarAudioDb(nome, pasta, chave);
+            if (audioDb != null) {
+                String[] campos = {"strArtistFanart", "strArtistFanart2",
+                        "strArtistFanart3", "strArtistFanart4",
+                        "strArtistWideThumb", "strArtistThumb"};
+                for (String campo : campos) {
+                    if (indice >= 5) break;
+                    String url = audioDb.optString(campo, "");
+                    if (url.isEmpty()) continue;
+                    Bitmap bitmap = baixarBitmap(url);
                     if (bitmap == null) continue;
-                    File arquivo = new File(pasta, chave + "-vertical-" + indice + ".jpg");
-                    resultado.put(guardarEDevolver(arquivo, recortar(bitmap, 640, 1138), 78));
+                    if (bitmap.getWidth() < 700 || bitmap.getHeight() < 500) continue;
+                    File arquivo = new File(pasta, chave + "-vertical-v2-" + indice + ".jpg");
+                    resultado.put(guardarEDevolver(arquivo, recortar(bitmap, 900, 1600), 86));
                     indice++;
-                } catch (Exception ignorado) {}
+                }
             }
             if (resultado.length() < 2) {
-                String fotoUrl = buscarFotoDeezer(nome);
+                String fotoUrl = null;
+                try { fotoUrl = buscarFotoDeezer(nome); } catch (Exception ignorado) {}
                 if (fotoUrl != null) {
-                    byte[] bytes = baixarBytes(fotoUrl);
-                    Bitmap bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.length);
+                    Bitmap bitmap = baixarBitmap(fotoUrl);
                     if (bitmap != null) {
-                        File arquivo = new File(pasta, chave + "-vertical-" + indice + ".jpg");
-                        resultado.put(guardarEDevolver(arquivo, recortar(bitmap, 640, 1138), 78));
+                        File arquivo = new File(pasta, chave + "-vertical-v2-" + indice + ".jpg");
+                        resultado.put(guardarEDevolver(arquivo, recortar(bitmap, 900, 1600), 86));
+                        indice++;
                     }
+                }
+            }
+            if (resultado.length() < 2) {
+                List<String> urls = buscarFotosCommons(nome, true, 5 - indice);
+                for (String url : urls) {
+                    Bitmap bitmap = baixarBitmap(url);
+                    if (bitmap == null) continue;
+                    File arquivo = new File(pasta, chave + "-vertical-v2-" + indice + ".jpg");
+                    resultado.put(guardarEDevolver(arquivo, recortar(bitmap, 900, 1600), 86));
+                    indice++;
                 }
             }
             if (resultado.length() == 0) marcarSemFoto(marcador);
