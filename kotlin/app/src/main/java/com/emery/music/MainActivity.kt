@@ -1187,6 +1187,7 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                 onFavorite = { toggleFavorite(currentSong) },
                 onLyrics = { lyricsOpen = !lyricsOpen },
                 onArtist = { playerOpen = false; lyricsOpen = false; detail = Detail.Artist(currentSong.artist) },
+                onAlbum = { playerOpen = false; lyricsOpen = false; detail = Detail.Album(currentSong.albumKey) },
                 onDragChange = { playerDrag = it }
             )
         }
@@ -2265,25 +2266,47 @@ private fun ArtistScreen(
         contentPadding = PaddingValues(bottom = LayoutState.bottomPad + 18.dp)
     ) {
         item {
-            Box(modifier = Modifier.fillMaxWidth().height(540.dp)) {
+            Box(modifier = Modifier.fillMaxWidth().height(540.dp).background(ThemeState.colors.bg)) {
                 if (photos.isNotEmpty()) {
-                    SizedImage(photos.first(), 1080, Modifier.fillMaxSize(), name)
+                    // A foto sangra e desvanece na propria alfa nos
+                    // ultimos 110dp, fundindo no fundo do tema. Antes o
+                    // degradê terminava na cor do fundo sobre a foto:
+                    // no tema claro virava uma faixa branca gigantesca
+                    // atras do nome, a sombra horrivel do print da Adele.
+                    // Referencia de pagina de artista: imagem se
+                    // misturando na pagina, nome sobre veu curto.
+                    SizedImage(
+                        photos.first(), 1080,
+                        Modifier.fillMaxSize()
+                            .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                            .drawWithContent {
+                                drawContent()
+                                drawRect(
+                                    brush = Brush.verticalGradient(
+                                        colors = listOf(Color.Black, Color.Black, Color.Transparent),
+                                        startY = size.height - 110.dp.toPx(),
+                                        endY = size.height
+                                    ),
+                                    blendMode = BlendMode.DstIn
+                                )
+                            },
+                        name
+                    )
                 } else {
                     Box(modifier = Modifier.fillMaxSize().background(ThemeState.colors.card))
                 }
-                // Veu do artista-hero aprovado: escurece embaixo para o
-                // nome, um fio no topo para os botoes, e funde no fundo.
+                // Veu curto e suave so atras do nome, escuro nos dois
+                // temas, nascendo e morrendo sem emenda: nada de faixa
+                // branca nem degradê ocupando metade da foto.
                 Box(
                     modifier = Modifier.fillMaxSize().background(
                         Brush.verticalGradient(
-                            listOf(
-                                Color.Black.copy(alpha = 0.36f),
-                                Color.Transparent,
-                                Color.Black.copy(alpha = 0.14f),
-                                Color.Black.copy(alpha = 0.42f),
-                                Color.Black.copy(alpha = 0.74f),
-                                ThemeState.colors.bg
-                            )
+                            0f to Color.Black.copy(alpha = 0.30f),
+                            0.16f to Color.Transparent,
+                            0.58f to Color.Transparent,
+                            0.78f to Color.Black.copy(alpha = 0.34f),
+                            0.90f to Color.Black.copy(alpha = 0.52f),
+                            1f to Color.Transparent
                         )
                     )
                 )
@@ -2296,7 +2319,7 @@ private fun ArtistScreen(
                         .tap { onBack() },
                     contentAlignment = Alignment.Center
                 ) { LineIcon(LineIcons.chevronLeft, Color.White, Modifier.size(20.dp), 2f) }
-                Column(modifier = Modifier.align(Alignment.BottomStart).padding(start = 20.dp, end = 20.dp, bottom = 38.dp)) {
+                Column(modifier = Modifier.align(Alignment.BottomStart).padding(start = 20.dp, end = 20.dp, bottom = 52.dp)) {
                     Text(name, color = Color.White, fontSize = 52.sp, lineHeight = 57.sp, letterSpacing = (-1.82).sp, fontWeight = FontWeight.Bold, fontFamily = EmeryFont)
                     Text(
                         "${artistSongs.firstOrNull()?.genre ?: ""} · ${artistSongs.size} músicas · ${albums.size} álbuns",
@@ -2937,6 +2960,7 @@ private fun PlayerScreen(
     onFavorite: () -> Unit,
     onLyrics: () -> Unit,
     onArtist: () -> Unit,
+    onAlbum: () -> Unit,
     onDragChange: (Float) -> Unit = {}
 ) {
     val context = LocalContext.current
@@ -3242,7 +3266,7 @@ private fun PlayerScreen(
                                 .filter { it.isNotBlank() }.joinToString(" · "),
                             color = Color.White.copy(alpha = 0.78f),
                             fontSize = 15.sp, fontWeight = FontWeight.Medium,
-                            modifier = Modifier.padding(top = 10.dp)
+                            modifier = Modifier.tap { onAlbum() }.padding(top = 10.dp, bottom = 4.dp)
                         )
                     }
                 }
@@ -3356,12 +3380,22 @@ private fun PlayerScreen(
                     .padding(22.dp),
                 contentAlignment = Alignment.BottomStart
             ) {
-                Text(
-                    "${song.artist}  •  ${song.title}",
-                    color = Color.White.copy(alpha = 0.94f),
-                    fontSize = 26.sp, lineHeight = 36.sp, fontWeight = FontWeight.Light, letterSpacing = (-0.4).sp,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis
-                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        song.artist,
+                        color = Color.White.copy(alpha = 0.94f),
+                        fontSize = 26.sp, lineHeight = 36.sp, fontWeight = FontWeight.Light, letterSpacing = (-0.4).sp,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.tap { onArtist() }.padding(vertical = 4.dp)
+                    )
+                    Text(
+                        "  •  ${song.title}",
+                        color = Color.White.copy(alpha = 0.94f),
+                        fontSize = 26.sp, lineHeight = 36.sp, fontWeight = FontWeight.Light, letterSpacing = (-0.4).sp,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                }
             }
         }
     }
