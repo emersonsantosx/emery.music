@@ -17,7 +17,7 @@ private fun httpGet(url: String): String? = try {
     val conn = URL(url).openConnection() as HttpURLConnection
     conn.connectTimeout = 10000
     conn.readTimeout = 15000
-    conn.setRequestProperty("User-Agent", "emery-music/0.3.10 (Android)")
+    conn.setRequestProperty("User-Agent", "emery-music/0.3.11 (Android)")
     conn.inputStream.bufferedReader().use { it.readText() }
 } catch (_: Exception) {
     null
@@ -45,7 +45,7 @@ private fun downloadPhoto(
     val conn = URL(url).openConnection() as HttpURLConnection
     conn.connectTimeout = 10000
     conn.readTimeout = 20000
-    conn.setRequestProperty("User-Agent", "emery-music/0.3.10 (Android)")
+    conn.setRequestProperty("User-Agent", "emery-music/0.3.11 (Android)")
     val tmp = File(file.parentFile, file.name + ".tmp")
     conn.inputStream.use { input -> tmp.outputStream().use { input.copyTo(it) } }
     if (tmp.length() <= 8000) { tmp.delete(); return null }
@@ -149,9 +149,9 @@ object ArtistArt {
     fun cachedPhotos(context: Context, artist: String): List<File> {
         val memKey = normalize(artist)
         memory[memKey]?.let { if (it.isNotEmpty()) return it }
-        val dir = File(context.filesDir, "artista-v3")
+        val dir = File(context.filesDir, "artista-v4")
         val key = hash(memKey)
-        val cached = (0..4).map { File(dir, "$key-$it.jpg") }
+        val cached = (0..5).map { File(dir, "$key-$it.jpg") }
             .filter { it.exists() && it.length() > 8000 }
         if (cached.isNotEmpty()) memory[memKey] = cached
         return cached
@@ -175,7 +175,7 @@ object ArtistArt {
         val memKey = normalize(artist)
         thumbMemory[memKey]?.let { if (it.exists()) return it }
         memory[memKey]?.firstOrNull()?.let { return it }
-        val dir = File(context.filesDir, "artista-thumb-v3").apply { mkdirs() }
+        val dir = File(context.filesDir, "artista-thumb-v4").apply { mkdirs() }
         val key = hash(memKey)
         val file = File(dir, "$key.jpg")
         if (file.exists() && file.length() > 4000) { thumbMemory[memKey] = file; return file }
@@ -201,7 +201,7 @@ object ArtistArt {
             }
             if (url == null) {
                 for (variant in nameVariants(artist)) {
-                    httpGet("https://www.theaudiodb.com/api/v1/json/2/search.php?s=${enc(variant)}")?.let { body ->
+                    httpGet("https://www.theaudiodb.com/api/v1/json/123/search.php?s=${enc(variant)}")?.let { body ->
                         try {
                             val artists = JSONObject(body).optJSONArray("artists")
                             if (artists != null) {
@@ -230,19 +230,21 @@ object ArtistArt {
     }
 
     private fun photosLocked(context: Context, artist: String): List<File> {
-        val dir = File(context.filesDir, "artista-v3").apply { mkdirs() }
+        val dir = File(context.filesDir, "artista-v4").apply { mkdirs() }
         val key = hash(normalize(artist))
         val marker = File(dir, "$key.ok")
-        val cached = (0..4).map { File(dir, "$key-$it.jpg") }.filter { it.exists() && it.length() > 8000 }
+        val cached = (0..5).map { File(dir, "$key-$it.jpg") }.filter { it.exists() && it.length() > 8000 }
         if (marker.exists() && cached.isNotEmpty()) return cached
         if (marker.exists() && System.currentTimeMillis() - marker.lastModified() < 24L * 3600 * 1000) {
             return cached
         }
 
         val urls = mutableListOf<String>()
-        // TheAudioDB, chave pública documentada por eles.
+        // TheAudioDB, chave gratuita atual documentada por eles (123).
+        // A antiga chave 2 responde 404 hoje: era por isso que so
+        // vinha a foto unica do Deezer e a galeria nao girava.
         for (variant in nameVariants(artist)) {
-        httpGet("https://www.theaudiodb.com/api/v1/json/2/search.php?s=${enc(variant)}")?.let { body ->
+        httpGet("https://www.theaudiodb.com/api/v1/json/123/search.php?s=${enc(variant)}")?.let { body ->
             try {
                 val artists = JSONObject(body).optJSONArray("artists")
                 if (artists != null) {
@@ -254,7 +256,8 @@ object ArtistArt {
                         // recorte com transparencia: nenhum dos dois entra.
                         for (field in listOf(
                             "strArtistFanart", "strArtistFanart2", "strArtistFanart3",
-                            "strArtistFanart4", "strArtistThumb"
+                            "strArtistFanart4", "strArtistThumb",
+                            "strArtistWideThumb", "strArtistBanner"
                         )) {
                             a.optString(field).takeIf { it.startsWith("http") }?.let { urls += it }
                         }
@@ -265,8 +268,11 @@ object ArtistArt {
         }
         if (urls.isNotEmpty()) break
         }
-        // Deezer, foto oficial em 1000x1000.
-        httpGet("https://api.deezer.com/search/artist?q=${enc(artist)}&limit=5")?.let { body ->
+        // Deezer, foto oficial em 1000x1000, tambem pelas variacoes
+        // de nome: uma imagem so, mas oficial e quadrada.
+        for (variant in nameVariants(artist)) {
+        val before = urls.size
+        httpGet("https://api.deezer.com/search/artist?q=${enc(variant)}&limit=5")?.let { body ->
             try {
                 val data = JSONObject(body).optJSONArray("data")
                 if (data != null) {
@@ -279,18 +285,20 @@ object ArtistArt {
                 }
             } catch (_: Exception) {}
         }
+        if (urls.size > before) break
+        }
 
         // So oficial, sem completar com Wikipedia ou Commons quando ha
         // poucas: melhor uma foto oficial girando devagar, ou a capa
         // desfocada, do que foto de fa em tela cheia. Candidatas sao
         // baixadas, conferidas e ordenadas por proporcao e resolucao.
         val candidates = mutableListOf<DownloadedPhoto>()
-        for ((index, url) in urls.distinct().take(8).withIndex()) {
+        for ((index, url) in urls.distinct().take(12).withIndex()) {
             val file = File(dir, "$key-cand-$index.jpg")
-            downloadPhoto(url, file, 800, 700, 1.9f)?.let { candidates += it }
+            downloadPhoto(url, file, 800, 650, 1.9f)?.let { candidates += it }
         }
         val files = mutableListOf<File>()
-        for ((index, candidate) in candidates.sortedByDescending { it.score }.take(5).withIndex()) {
+        for ((index, candidate) in candidates.distinctBy { it.file.length() to it.width to it.height }.sortedByDescending { it.score }.take(6).withIndex()) {
             val file = File(dir, "$key-$index.jpg")
             try {
                 candidate.file.copyTo(file, overwrite = true)

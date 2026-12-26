@@ -155,6 +155,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Calendar
+import org.json.JSONArray
+import org.json.JSONObject
 
 private val Blue = Color(0xFF0066FF)
 
@@ -399,6 +401,8 @@ private object LineIcons {
     val folder = listOf("M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z")
     val points = listOf("F M12 3.4a1.6 1.6 0 1 0 0 3.2 1.6 1.6 0 1 0 0-3.2ZM12 10.4a1.6 1.6 0 1 0 0 3.2 1.6 1.6 0 1 0 0-3.2ZM12 17.4a1.6 1.6 0 1 0 0 3.2 1.6 1.6 0 1 0 0-3.2Z")
     val check = listOf("m4.5 12.5 5 5 10-11")
+    val plus = listOf("M12 5v14M5 12h14")
+    val listPlay = listOf("M4 6h13M4 12h9M4 18h9", "m16.5 14.5 4.5 2.8-4.5 2.7Z")
     val close = listOf("M6 6l12 12M18 6L6 18")
 }
 
@@ -519,7 +523,10 @@ private sealed interface Detail {
     data class Genre(val name: String) : Detail
     data object Settings : Detail
     data object Favorites : Detail
+    data class Playlist(val id: Long) : Detail
 }
+
+private data class UserPlaylist(val id: Long, val name: String, val songIds: List<Long>)
 
 private class AppConfig {
     var theme by mutableStateOf("escuro")
@@ -553,6 +560,40 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
     val prefs = remember { context.getSharedPreferences("emery", Context.MODE_PRIVATE) }
     var favorites by remember {
         mutableStateOf(prefs.getStringSet("favoritos", emptySet())?.mapNotNull { it.toLongOrNull() }?.toSet() ?: emptySet())
+    }
+
+    var playlists by remember {
+        mutableStateOf<List<UserPlaylist>>(try {
+            val arr = JSONArray(prefs.getString("playlists-v1", "[]") ?: "[]")
+            (0 until arr.length()).map { i ->
+                val o = arr.getJSONObject(i)
+                val ids = o.optJSONArray("musicas") ?: JSONArray()
+                UserPlaylist(o.getLong("id"), o.getString("nome"),
+                    (0 until ids.length()).map { ids.getLong(it) })
+            }
+        } catch (_: Exception) { emptyList() })
+    }
+    var recents by remember {
+        mutableStateOf(prefs.getString("recentes-v1", "")?.split(",")
+            ?.mapNotNull { it.toLongOrNull() } ?: emptyList())
+    }
+    var pickerSong by remember { mutableStateOf<Song?>(null) }
+    var createForSong by remember { mutableStateOf<Song?>(null) }
+    var creatingPlaylist by remember { mutableStateOf(false) }
+    var renameTarget by remember { mutableStateOf<UserPlaylist?>(null) }
+    var deleteTarget by remember { mutableStateOf<UserPlaylist?>(null) }
+    fun savePlaylists() {
+        val arr = JSONArray()
+        playlists.forEach { pl ->
+            arr.put(JSONObject().put("id", pl.id).put("nome", pl.name)
+                .put("musicas", JSONArray(pl.songIds)))
+        }
+        prefs.edit().putString("playlists-v1", arr.toString()).apply()
+    }
+    fun addToPlaylist(pl: UserPlaylist, song: Song) {
+        if (song.id in pl.songIds) return
+        playlists = playlists.map { if (it.id == pl.id) it.copy(songIds = it.songIds + song.id) else it }
+        savePlaylists()
     }
 
     val config = remember {
@@ -745,6 +786,18 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
     }
 
     val currentSong = remember(songs, pb.currentId) { songs.firstOrNull { it.id == pb.currentId } }
+    // Tocadas recentemente de verdade: cada troca de musica guarda o
+    // id na frente, sem repetir, ate 50, persistido entre aberturas.
+    LaunchedEffect(pb.currentId, songs) {
+        val id = pb.currentId
+        if (id != Long.MIN_VALUE && songs.any { it.id == id } && recents.firstOrNull() != id) {
+            recents = (listOf(id) + recents.filter { it != id }).take(50)
+            prefs.edit().putString("recentes-v1", recents.joinToString(",")).apply()
+        }
+    }
+    val recentSongs = remember(songs, recents) {
+        recents.mapNotNull { id -> songs.firstOrNull { it.id == id } }
+    }
     // Fechar o card limpa o destaque: sem mini player, nenhuma musica
     // fica iluminada como se ainda estivesse reproduzindo.
     val highlightId = if (miniClosed) Long.MIN_VALUE else pb.currentId
@@ -865,8 +918,32 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                     currentId = highlightId,
                     favorites = favorites,
                     onFavorite = { toggleFavorite(it) },
-                    onPlay = { song -> playQueue(songs.filter { it.id in favorites }, song) }
+                    onPlay = { song -> playQueue(songs.filter { it.id in favorites }, song) },
+                    onMore = { pickerSong = it }
                 )
+                detail is Detail.Playlist -> {
+                    val pl = playlists.firstOrNull { it.id == (detail as Detail.Playlist).id }
+                    if (pl == null) {
+                        LaunchedEffect(Unit) { detail = null }
+                    } else {
+                        PlaylistScreen(
+                            playlist = pl,
+                            songs = songs,
+                            currentId = highlightId,
+                            onBack = { detail = null },
+                            onPlay = { queue, song, sh -> playQueue(queue, song, sh) },
+                            onMore = { pickerSong = it },
+                            onRemove = { song ->
+                                playlists = playlists.map {
+                                    if (it.id == pl.id) it.copy(songIds = it.songIds - song.id) else it
+                                }
+                                savePlaylists()
+                            },
+                            onRename = { renameTarget = pl },
+                            onDelete = { deleteTarget = pl }
+                        )
+                    }
+                }
                 detail is Detail.Artist -> ArtistScreen(
                     name = (detail as Detail.Artist).name,
                     songs = songs,
@@ -875,7 +952,8 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                     onFavorite = { toggleFavorite(it) },
                     onBack = { detail = null },
                     onPlay = { queue, song, sh -> playQueue(queue, song, sh) },
-                    onAlbum = { detail = Detail.Album(it) }
+                    onAlbum = { detail = Detail.Album(it) },
+                    onMore = { pickerSong = it }
                 )
                 detail is Detail.Album -> AlbumScreen(
                     albumKey = (detail as Detail.Album).key,
@@ -883,7 +961,8 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                     currentId = highlightId,
                     onBack = { detail = null },
                     onPlay = { queue, song, sh -> playQueue(queue, song, sh) },
-                    onArtist = { detail = Detail.Artist(it) }
+                    onArtist = { detail = Detail.Artist(it) },
+                    onMore = { pickerSong = it }
                 )
                 detail is Detail.Genre -> GenreScreen(
                     name = (detail as Detail.Genre).name,
@@ -892,7 +971,8 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                     favorites = favorites,
                     onFavorite = { toggleFavorite(it) },
                     onBack = { detail = null },
-                    onPlay = { queue, song, sh -> playQueue(queue, song, sh) }
+                    onPlay = { queue, song, sh -> playQueue(queue, song, sh) },
+                    onMore = { pickerSong = it }
                 )
                 searchOpen && query.isNotBlank() -> SongList(
                     title = "Busca",
@@ -900,7 +980,8 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                     currentId = highlightId,
                     favorites = favorites,
                     onFavorite = { toggleFavorite(it) },
-                    onPlay = { song -> playQueue(searchResults, song) }
+                    onPlay = { song -> playQueue(searchResults, song) },
+                    onMore = { pickerSong = it }
                 )
                 else -> when (tab) {
                     Tab.Inicio -> HomeScreen(
@@ -912,7 +993,12 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                         onArtist = { detail = Detail.Artist(it) },
                         onFavorite = { toggleFavorite(it) },
                         onSeeAll = { tab = it },
-                        onFavorites = { detail = Detail.Favorites }
+                        onFavorites = { detail = Detail.Favorites },
+                        recents = recentSongs,
+                        playlists = playlists,
+                        onPlaylist = { detail = Detail.Playlist(it) },
+                        onNewPlaylist = { createForSong = null; creatingPlaylist = true },
+                        onMore = { pickerSong = it }
                     )
                     Tab.Musicas -> SongList(
                         title = "Músicas",
@@ -923,7 +1009,8 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                         onFavorite = { toggleFavorite(it) },
                         onPlay = { song -> playQueue(songs, song) },
                         onPlayAll = { playQueue(songs, songs.first()) },
-                        onShuffle = { playQueue(songs, songs.random(), true) }
+                        onShuffle = { playQueue(songs, songs.random(), true) },
+                        onMore = { pickerSong = it }
                     )
                     Tab.Albuns -> AlbumsScreen(songs) { detail = Detail.Album(it) }
                     Tab.Artistas -> ArtistsScreen(songs) { detail = Detail.Artist(it) }
@@ -1101,6 +1188,63 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                 onLyrics = { lyricsOpen = !lyricsOpen },
                 onArtist = { playerOpen = false; lyricsOpen = false; detail = Detail.Artist(currentSong.artist) },
                 onDragChange = { playerDrag = it }
+            )
+        }
+        // Folha de playlist por cima de tudo, no desenho do aprovado,
+        // nada de dialogo generico do sistema.
+        val sheetSong = pickerSong
+        if (sheetSong != null) {
+            PlaylistPickerSheet(
+                song = sheetSong,
+                playlists = playlists,
+                onDismiss = { pickerSong = null },
+                onNew = { createForSong = sheetSong; pickerSong = null; creatingPlaylist = true },
+                onPick = { pl -> addToPlaylist(pl, sheetSong); pickerSong = null }
+            )
+        }
+        if (creatingPlaylist) {
+            PlaylistNameSheet(
+                title = "Nova playlist",
+                initial = "",
+                existing = playlists.map { it.name },
+                confirmLabel = "Criar",
+                onDismiss = { creatingPlaylist = false; createForSong = null },
+                onConfirm = { name ->
+                    val pl = UserPlaylist(System.currentTimeMillis(), name,
+                        createForSong?.let { listOf(it.id) } ?: emptyList())
+                    playlists = playlists + pl
+                    savePlaylists()
+                    creatingPlaylist = false
+                    createForSong = null
+                }
+            )
+        }
+        val renaming = renameTarget
+        if (renaming != null) {
+            PlaylistNameSheet(
+                title = "Renomear playlist",
+                initial = renaming.name,
+                existing = playlists.filter { it.id != renaming.id }.map { it.name },
+                confirmLabel = "Salvar",
+                onDismiss = { renameTarget = null },
+                onConfirm = { name ->
+                    playlists = playlists.map { if (it.id == renaming.id) it.copy(name = name) else it }
+                    savePlaylists()
+                    renameTarget = null
+                }
+            )
+        }
+        val deleting = deleteTarget
+        if (deleting != null) {
+            PlaylistDeleteSheet(
+                playlist = deleting,
+                onDismiss = { deleteTarget = null },
+                onConfirm = {
+                    playlists = playlists.filter { it.id != deleting.id }
+                    savePlaylists()
+                    deleteTarget = null
+                    detail = null
+                }
             )
         }
     }
@@ -1412,7 +1556,7 @@ private fun SettingsScreen(
                         },
                         fontSize = 34.sp, letterSpacing = (-1.19).sp, fontFamily = EmeryFont
                     )
-                    Text("Versão 0.3.10", color = c.muted, fontSize = 13.5.sp, fontWeight = FontWeight.Medium, fontFamily = EmeryFont, modifier = Modifier.padding(top = 10.dp))
+                    Text("Versão 0.3.11", color = c.muted, fontSize = 13.5.sp, fontWeight = FontWeight.Medium, fontFamily = EmeryFont, modifier = Modifier.padding(top = 10.dp))
                 }
             }
         }
@@ -1590,7 +1734,7 @@ private fun PlayButtons(onPlay: () -> Unit, onShuffle: () -> Unit, tall: Boolean
     // .acoes-lista + .botao-acao do aprovado: pilulas de 46dp, principal
     // na cor do texto, secundaria em superficie com linha, icone 17dp.
     Row(
-        modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 22.dp),
+        modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 18.dp, bottom = 16.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         Row(
@@ -1623,7 +1767,10 @@ private fun SongRow(
     current: Boolean,
     favorite: Boolean,
     onFavorite: () -> Unit,
-    onPlay: () -> Unit
+    onPlay: () -> Unit,
+    onMore: (() -> Unit)? = null,
+    onRemove: (() -> Unit)? = null,
+    showFavorite: Boolean = true
 ) {
     Row(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp).clip(RoundedCornerShape(16.dp)).tap { onPlay() }.padding(horizontal = 8.dp, vertical = 7.dp).height(52.dp),
@@ -1653,7 +1800,7 @@ private fun SongRow(
         Text(formatDuration(song.durationMs), color = ThemeState.colors.faint, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, fontFamily = EmeryFont)
         // Coracao honesto: antes eram tres pontos que alternavam favorito
         // sem dizer nada, toque que parecia nao fazer o que prometia.
-        Box(
+        if (showFavorite) Box(
             modifier = Modifier.size(width = 40.dp, height = 44.dp).clip(CircleShape)
                 .tap { onFavorite() },
             contentAlignment = Alignment.Center
@@ -1663,6 +1810,20 @@ private fun SongRow(
                 if (favorite) TintState.accent else ThemeState.colors.faint,
                 Modifier.size(19.dp), 1.8f
             )
+        }
+        if (onMore != null) Box(
+            modifier = Modifier.size(width = 36.dp, height = 44.dp).clip(CircleShape)
+                .tap { onMore() },
+            contentAlignment = Alignment.Center
+        ) {
+            LineIcon(LineIcons.points, ThemeState.colors.muted, Modifier.size(19.dp))
+        }
+        if (onRemove != null) Box(
+            modifier = Modifier.size(width = 36.dp, height = 44.dp).clip(CircleShape)
+                .tap { onRemove() },
+            contentAlignment = Alignment.Center
+        ) {
+            LineIcon(LineIcons.close, ThemeState.colors.muted, Modifier.size(16.dp), 2f)
         }
     }
 }
@@ -1677,29 +1838,31 @@ private fun SongList(
     onFavorite: (Song) -> Unit,
     onPlay: (Song) -> Unit,
     onPlayAll: (() -> Unit)? = null,
-    onShuffle: (() -> Unit)? = null
+    onShuffle: (() -> Unit)? = null,
+    onMore: ((Song) -> Unit)? = null
 ) {
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(top = LayoutState.topPad, bottom = LayoutState.bottomPad + 18.dp)
     ) {
         item {
-            Column(modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)) {
+            Column(modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 8.dp)) {
                 Text(title, color = ThemeState.colors.text, fontSize = 38.sp, lineHeight = 46.sp, letterSpacing = (-1.1).sp, fontWeight = FontWeight.ExtraLight, fontFamily = EmeryFont)
-                if (subtitle != null) Text(subtitle, color = ThemeState.colors.muted)
+                if (subtitle != null) Text(subtitle, color = ThemeState.colors.muted, modifier = Modifier.padding(top = 4.dp))
             }
             if (onPlayAll != null && onShuffle != null && songs.isNotEmpty()) {
                 PlayButtons(onPlayAll, onShuffle)
             }
         }
         items(songs, key = { it.id }) { song ->
-            SongRow(song, song.id == currentId, song.id in favorites, { onFavorite(song) }) { onPlay(song) }
+            SongRow(song, song.id == currentId, song.id in favorites, { onFavorite(song) }, { onPlay(song) },
+                onMore = onMore?.let { more -> { more(song) } })
         }
     }
 }
 
 @Composable
-private fun SectionHead(title: String, onSeeAll: (() -> Unit)? = null) {
+private fun SectionHead(title: String, actionLabel: String = "Ver todas", onSeeAll: (() -> Unit)? = null) {
     // .secao-cabeca do aprovado: titulo 21sp bold, Ver todas 13sp com seta.
     Row(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp),
@@ -1716,7 +1879,7 @@ private fun SectionHead(title: String, onSeeAll: (() -> Unit)? = null) {
                     .padding(horizontal = 2.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("Ver todas", color = ThemeState.colors.muted, fontSize = 13.sp, fontWeight = FontWeight.Bold, fontFamily = EmeryFont)
+                Text(actionLabel, color = ThemeState.colors.muted, fontSize = 13.sp, fontWeight = FontWeight.Bold, fontFamily = EmeryFont)
                 Spacer(Modifier.size(2.dp))
                 LineIcon(LineIcons.chevronRight, ThemeState.colors.muted, Modifier.size(15.dp), 2f)
             }
@@ -1734,7 +1897,12 @@ private fun HomeScreen(
     onArtist: (String) -> Unit,
     onFavorite: (Song) -> Unit,
     onSeeAll: (Tab) -> Unit = {},
-    onFavorites: () -> Unit = {}
+    onFavorites: () -> Unit = {},
+    recents: List<Song> = emptyList(),
+    playlists: List<UserPlaylist> = emptyList(),
+    onPlaylist: (Long) -> Unit = {},
+    onNewPlaylist: () -> Unit = {},
+    onMore: ((Song) -> Unit)? = null
 ) {
     // Inicio aprovado: saudacao fina, secoes de 30dp, Musicas em lista,
     // Albuns em grade de 2, Artistas em grade de 4 com foto redonda e
@@ -1762,15 +1930,44 @@ private fun HomeScreen(
                 fontWeight = FontWeight.ExtraLight, fontFamily = EmeryFont,
                 modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 10.dp)
             )
+            // Tocadas recentemente do aprovado: grade de 4 capas que
+            // cabe na largura, sem rolagem lateral, so quando ha
+            // recentes de verdade guardados.
+            if (recents.isNotEmpty()) {
+                Spacer(Modifier.height(28.dp))
+                SectionHead("Tocadas recentemente")
+                Spacer(Modifier.height(12.dp))
+                Row(
+                    modifier = Modifier.padding(horizontal = 20.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    recents.take(4).forEach { song ->
+                        Column(modifier = Modifier.weight(1f).tap { onPlay(recents, song, false) }) {
+                            SizedImage(
+                                song.albumArtUri, 360,
+                                Modifier.fillMaxWidth().aspectRatio(1f)
+                                    .shadow(12.dp, RoundedCornerShape(16.dp))
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(ThemeState.colors.surface2),
+                                song.album
+                            )
+                            Text(song.title, color = if (song.id == currentId) TintState.accent else ThemeState.colors.text, fontWeight = FontWeight.Bold, fontSize = 13.5.sp, letterSpacing = (-0.01).sp, fontFamily = EmeryFont, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 9.dp))
+                            Text(song.artist, color = ThemeState.colors.muted, fontSize = 12.5.sp, fontWeight = FontWeight.Medium, fontFamily = EmeryFont, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 1.dp))
+                        }
+                    }
+                    repeat(4 - recents.take(4).size) { Spacer(Modifier.weight(1f)) }
+                }
+            }
             Spacer(Modifier.height(30.dp))
             SectionHead("Músicas") { onSeeAll(Tab.Musicas) }
             Spacer(Modifier.height(12.dp))
         }
         items(songs.take(12), key = { it.id }) { song ->
-            SongRow(song, song.id == currentId, song.id in favorites, { onFavorite(song) }) { onPlay(songs, song, false) }
+            SongRow(song, song.id == currentId, song.id in favorites, { onFavorite(song) }, { onPlay(songs, song, false) },
+                onMore = onMore?.let { more -> { more(song) } })
         }
         item {
-            Spacer(Modifier.height(30.dp))
+            Spacer(Modifier.height(14.dp))
             SectionHead("Álbuns") { onSeeAll(Tab.Albuns) }
             Spacer(Modifier.height(12.dp))
             // .grade-albuns: 2 colunas, vao 22 x 16, capa raio 18 com sombra.
@@ -1826,35 +2023,69 @@ private fun HomeScreen(
                 }
             }
             Spacer(Modifier.height(30.dp))
-            SectionHead("Playlists")
+            SectionHead("Playlists", actionLabel = "Nova playlist") { onNewPlaylist() }
             Spacer(Modifier.height(12.dp))
-            // .grade-playlists + .playlist-capa.favoritas do aprovado.
-            Row(
+            // .grade-playlists do aprovado: Favoritas e as playlists
+            // proprias em grade de 2, capa em mosaico das primeiras
+            // musicas, vao de 16 entre cartoes e 22 entre linhas.
+            val playlistCards: List<Pair<String, () -> Unit>> =
+                listOf("favoritas" to onFavorites) +
+                    playlists.map { "pl-${it.id}" to { onPlaylist(it.id) } }
+            Column(
                 modifier = Modifier.padding(horizontal = 20.dp),
-                horizontalArrangement = Arrangement.spacedBy(16.dp)
+                verticalArrangement = Arrangement.spacedBy(22.dp)
             ) {
-                Column(modifier = Modifier.weight(1f).tap { onFavorites() }) {
-                    Box(
-                        modifier = Modifier.fillMaxWidth().aspectRatio(1.55f)
-                            .shadow(16.dp, RoundedCornerShape(18.dp))
-                            .clip(RoundedCornerShape(18.dp))
-                            .background(
-                                Brush.linearGradient(
-                                    listOf(EmeryDeep, Blue, EmeryLight)
-                                )
-                            ),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        LineIcon(LineIcons.heartFill, Color.White, Modifier.size(44.dp))
+                playlistCards.chunked(2).forEach { rowCards ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                        rowCards.forEach { (key, open) ->
+                            val pl = playlists.firstOrNull { "pl-${it.id}" == key }
+                            Column(modifier = Modifier.weight(1f).tap { open() }) {
+                                if (pl == null) {
+                                    Box(
+                                        modifier = Modifier.fillMaxWidth().aspectRatio(1.55f)
+                                            .shadow(16.dp, RoundedCornerShape(18.dp))
+                                            .clip(RoundedCornerShape(18.dp))
+                                            .background(Brush.linearGradient(listOf(EmeryDeep, Blue, EmeryLight))),
+                                        contentAlignment = Alignment.Center
+                                    ) { LineIcon(LineIcons.heartFill, Color.White, Modifier.size(44.dp)) }
+                                    Text("Favoritas", color = ThemeState.colors.text, fontWeight = FontWeight.Bold, fontSize = 15.sp, letterSpacing = (-0.15).sp, fontFamily = EmeryFont, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 10.dp))
+                                    Text(if (favorites.size == 1) "1 música" else "${favorites.size} músicas", color = ThemeState.colors.muted, fontSize = 13.sp, fontWeight = FontWeight.Medium, fontFamily = EmeryFont, modifier = Modifier.padding(top = 1.dp))
+                                } else {
+                                    val covers = pl.songIds.mapNotNull { id -> songs.firstOrNull { it.id == id } }
+                                        .distinctBy { it.albumKey }.take(4)
+                                    Box(
+                                        modifier = Modifier.fillMaxWidth().aspectRatio(1.55f)
+                                            .shadow(16.dp, RoundedCornerShape(18.dp))
+                                            .clip(RoundedCornerShape(18.dp))
+                                            .background(ThemeState.colors.surface2),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        when {
+                                            covers.isEmpty() ->
+                                                LineIcon(LineIcons.listPlay, ThemeState.colors.faint, Modifier.size(40.dp), 1.7f)
+                                            covers.size == 1 ->
+                                                SizedImage(covers[0].albumArtUri, 540, Modifier.fillMaxSize(), pl.name)
+                                            else -> Column(modifier = Modifier.fillMaxSize()) {
+                                                covers.chunked(2).forEach { rowCovers ->
+                                                    Row(modifier = Modifier.weight(1f)) {
+                                                        rowCovers.forEach { cover ->
+                                                            SizedImage(cover.albumArtUri, 360, Modifier.weight(1f).fillMaxSize(), pl.name)
+                                                        }
+                                                        if (rowCovers.size == 1) Box(modifier = Modifier.weight(1f).fillMaxSize().background(ThemeState.colors.surface2))
+                                                    }
+                                                }
+                                                if (covers.size <= 2) Box(modifier = Modifier.weight(1f).fillMaxWidth().background(ThemeState.colors.surface2))
+                                            }
+                                        }
+                                    }
+                                    Text(pl.name, color = ThemeState.colors.text, fontWeight = FontWeight.Bold, fontSize = 15.sp, letterSpacing = (-0.15).sp, fontFamily = EmeryFont, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 10.dp))
+                                    Text(if (pl.songIds.size == 1) "1 música" else "${pl.songIds.size} músicas", color = ThemeState.colors.muted, fontSize = 13.sp, fontWeight = FontWeight.Medium, fontFamily = EmeryFont, modifier = Modifier.padding(top = 1.dp))
+                                }
+                            }
+                        }
+                        if (rowCards.size == 1) Spacer(Modifier.weight(1f))
                     }
-                    Text("Favoritas", color = ThemeState.colors.text, fontWeight = FontWeight.Bold, fontSize = 15.sp, letterSpacing = (-0.15).sp, fontFamily = EmeryFont, modifier = Modifier.padding(top = 10.dp))
-                    Text(
-                        if (favorites.size == 1) "1 música" else "${favorites.size} músicas",
-                        color = ThemeState.colors.muted, fontSize = 13.sp, fontWeight = FontWeight.Medium, fontFamily = EmeryFont,
-                        modifier = Modifier.padding(top = 1.dp)
-                    )
                 }
-                Spacer(Modifier.weight(1f))
             }
             Spacer(Modifier.height(10.dp))
         }
@@ -2002,7 +2233,8 @@ private fun ArtistScreen(
     onFavorite: (Song) -> Unit,
     onBack: () -> Unit,
     onPlay: (List<Song>, Song, Boolean) -> Unit,
-    onAlbum: (String) -> Unit
+    onAlbum: (String) -> Unit,
+    onMore: ((Song) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val artistSongs = remember(songs, name) {
@@ -2109,7 +2341,8 @@ private fun ArtistScreen(
             Spacer(Modifier.height(12.dp))
         }
         items(artistSongs, key = { it.id }) { song ->
-            SongRow(song, song.id == currentId, song.id in favorites, { onFavorite(song) }) { onPlay(artistSongs, song, false) }
+            SongRow(song, song.id == currentId, song.id in favorites, { onFavorite(song) }, { onPlay(artistSongs, song, false) },
+                onMore = onMore?.let { more -> { more(song) } })
         }
         item {
             val bio = biography
@@ -2160,7 +2393,8 @@ private fun AlbumScreen(
     currentId: Long,
     onBack: () -> Unit,
     onPlay: (List<Song>, Song, Boolean) -> Unit,
-    onArtist: (String) -> Unit
+    onArtist: (String) -> Unit,
+    onMore: ((Song) -> Unit)? = null
 ) {
     val albumSongs = remember(songs, albumKey) {
         songs.filter { it.albumKey == albumKey }.sortedBy { it.track }
@@ -2216,7 +2450,7 @@ private fun AlbumScreen(
                 onShuffle = { onPlay(albumSongs, albumSongs.random(), true) },
                 tall = true
             )
-            Spacer(Modifier.height(30.dp))
+            Spacer(Modifier.height(8.dp))
         }
         itemsIndexed(albumSongs, key = { _, song -> song.id }) { index, song ->
             Row(
@@ -2234,6 +2468,10 @@ private fun AlbumScreen(
                     Text(song.artist, color = ThemeState.colors.muted, fontSize = 13.sp)
                 }
                 Text(formatDuration(song.durationMs), color = ThemeState.colors.faint, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, fontFamily = EmeryFont)
+                if (onMore != null) Box(
+                    modifier = Modifier.size(width = 36.dp, height = 44.dp).clip(CircleShape).tap { onMore(song) },
+                    contentAlignment = Alignment.Center
+                ) { LineIcon(LineIcons.points, ThemeState.colors.muted, Modifier.size(19.dp)) }
             }
         }
         item {
@@ -2275,7 +2513,8 @@ private fun GenreScreen(
     favorites: Set<Long>,
     onFavorite: (Song) -> Unit,
     onBack: () -> Unit,
-    onPlay: (List<Song>, Song, Boolean) -> Unit
+    onPlay: (List<Song>, Song, Boolean) -> Unit,
+    onMore: ((Song) -> Unit)? = null
 ) {
     val genreSongs = remember(songs, name) { songs.filter { it.genre == name } }
     LazyColumn(
@@ -2288,7 +2527,7 @@ private fun GenreScreen(
                 Text(
                     "${genreSongs.size} músicas · ${formatTotalDuration(genreSongs.sumOf { it.durationMs })}",
                     color = ThemeState.colors.muted,
-                    modifier = Modifier.padding(start = 20.dp, top = 8.dp)
+                    modifier = Modifier.padding(start = 8.dp, top = 6.dp)
                 )
             }
             if (genreSongs.isNotEmpty()) {
@@ -2299,7 +2538,268 @@ private fun GenreScreen(
             }
         }
         items(genreSongs, key = { it.id }) { song ->
-            SongRow(song, song.id == currentId, song.id in favorites, { onFavorite(song) }) { onPlay(genreSongs, song, false) }
+            SongRow(song, song.id == currentId, song.id in favorites, { onFavorite(song) }, { onPlay(genreSongs, song, false) },
+                onMore = onMore?.let { more -> { more(song) } })
+        }
+    }
+}
+
+
+@Composable
+private fun PlaylistScreen(
+    playlist: UserPlaylist,
+    songs: List<Song>,
+    currentId: Long,
+    onBack: () -> Unit,
+    onPlay: (List<Song>, Song, Boolean) -> Unit,
+    onMore: (Song) -> Unit,
+    onRemove: (Song) -> Unit,
+    onRename: () -> Unit,
+    onDelete: () -> Unit
+) {
+    val playlistSongs = remember(songs, playlist.songIds) {
+        playlist.songIds.mapNotNull { id -> songs.firstOrNull { it.id == id } }
+    }
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(top = LayoutState.topPad, bottom = LayoutState.bottomPad + 18.dp)
+    ) {
+        item {
+            Column(modifier = Modifier.padding(start = 12.dp, end = 20.dp, top = 8.dp)) {
+                BackTitle(playlist.name, onBack)
+                Text(
+                    listOf(
+                        if (playlistSongs.size == 1) "1 música" else "${playlistSongs.size} músicas",
+                        formatTotalDuration(playlistSongs.sumOf { it.durationMs })
+                    ).joinToString(" · "),
+                    color = ThemeState.colors.muted,
+                    modifier = Modifier.padding(start = 8.dp, top = 6.dp)
+                )
+                Row(
+                    modifier = Modifier.padding(start = 8.dp, top = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.height(38.dp).clip(RoundedCornerShape(999.dp))
+                            .background(ThemeState.colors.surface)
+                            .border(1.dp, ThemeState.colors.line, RoundedCornerShape(999.dp))
+                            .tap { onRename() }.padding(horizontal = 16.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Renomear", color = ThemeState.colors.text, fontSize = 13.5.sp, fontWeight = FontWeight.Bold, fontFamily = EmeryFont)
+                    }
+                    Row(
+                        modifier = Modifier.height(38.dp).clip(RoundedCornerShape(999.dp))
+                            .background(ThemeState.colors.surface)
+                            .border(1.dp, ThemeState.colors.line, RoundedCornerShape(999.dp))
+                            .tap { onDelete() }.padding(horizontal = 16.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Apagar", color = ThemeState.colors.text, fontSize = 13.5.sp, fontWeight = FontWeight.Bold, fontFamily = EmeryFont)
+                    }
+                }
+            }
+            if (playlistSongs.isNotEmpty()) {
+                PlayButtons(
+                    onPlay = { onPlay(playlistSongs, playlistSongs.first(), false) },
+                    onShuffle = { onPlay(playlistSongs, playlistSongs.random(), true) }
+                )
+            } else {
+                Text(
+                    "Nenhuma música ainda. Toque nos três pontos de uma música para adicionar aqui.",
+                    color = ThemeState.colors.muted, fontSize = 14.5.sp, lineHeight = 21.sp,
+                    fontWeight = FontWeight.Medium, fontFamily = EmeryFont,
+                    modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 22.dp)
+                )
+            }
+        }
+        items(playlistSongs, key = { it.id }) { song ->
+            SongRow(
+                song, song.id == currentId, false, {}, { onPlay(playlistSongs, song, false) },
+                onMore = { onMore(song) }, onRemove = { onRemove(song) }, showFavorite = false
+            )
+        }
+    }
+}
+
+/** Folha inferior do aprovado: sobe com mola sobre veu escuro, cartao
+ *  arredondado so em cima, respiro interno equilibrado. */
+@Composable
+private fun BottomSheet(onDismiss: () -> Unit, content: @Composable () -> Unit) {
+    var shown by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { shown = true }
+    val alpha by animateFloatAsState(if (shown) 1f else 0f, tween(280), label = "folha-veu")
+    Box(modifier = Modifier.fillMaxSize()) {
+        Box(
+            modifier = Modifier.fillMaxSize().alpha(alpha)
+                .background(Color.Black.copy(alpha = 0.52f)).tap { onDismiss() }
+        )
+        AnimatedVisibility(
+            visible = shown,
+            enter = slideInVertically(spring(dampingRatio = 0.86f, stiffness = 320f)) { it },
+            exit = slideOutVertically(tween(220)) { it },
+            modifier = Modifier.align(Alignment.BottomCenter)
+        ) {
+            Column(
+                modifier = Modifier.fillMaxWidth()
+                    .clip(RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp))
+                    .background(lerp(ThemeState.colors.bg2, TintState.deep, if (TintState.active) 0.10f else 0f))
+                    .navigationBarsPadding()
+                    .padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 20.dp)
+            ) {
+                Box(
+                    modifier = Modifier.align(Alignment.CenterHorizontally)
+                        .size(width = 40.dp, height = 4.5.dp).clip(RoundedCornerShape(999.dp))
+                        .background(ThemeState.colors.surface2)
+                )
+                Spacer(Modifier.height(16.dp))
+                content()
+            }
+        }
+    }
+}
+
+@Composable
+private fun SheetTitle(text: String) {
+    Text(text, color = ThemeState.colors.text, fontSize = 19.sp, fontWeight = FontWeight.Bold,
+        letterSpacing = (-0.3).sp, fontFamily = EmeryFont)
+}
+
+@Composable
+private fun SheetItem(icon: List<String>, label: String, detail: String? = null, onClick: () -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).tap { onClick() }
+            .padding(horizontal = 6.dp, vertical = 13.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        LineIcon(icon, ThemeState.colors.text, Modifier.size(21.dp), 1.8f)
+        Text(label, color = ThemeState.colors.text, fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold,
+            fontFamily = EmeryFont, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f).padding(start = 14.dp))
+        if (detail != null) Text(detail, color = ThemeState.colors.muted, fontSize = 13.sp,
+            fontWeight = FontWeight.Medium, fontFamily = EmeryFont)
+    }
+}
+
+@Composable
+private fun PlaylistPickerSheet(
+    song: Song,
+    playlists: List<UserPlaylist>,
+    onDismiss: () -> Unit,
+    onNew: () -> Unit,
+    onPick: (UserPlaylist) -> Unit
+) {
+    BottomSheet(onDismiss) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            SizedImage(song.albumArtUri, 150, Modifier.size(44.dp).clip(RoundedCornerShape(10.dp)).background(ThemeState.colors.surface2))
+            Column(modifier = Modifier.padding(start = 12.dp)) {
+                Text(song.title, color = ThemeState.colors.text, fontSize = 15.sp, fontWeight = FontWeight.Bold,
+                    fontFamily = EmeryFont, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(song.artist, color = ThemeState.colors.muted, fontSize = 13.sp, fontWeight = FontWeight.Medium,
+                    fontFamily = EmeryFont, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+        Spacer(Modifier.height(18.dp))
+        SheetTitle("Adicionar à playlist")
+        Spacer(Modifier.height(8.dp))
+        SheetItem(LineIcons.plus, "Nova playlist") { onNew() }
+        playlists.forEach { pl ->
+            SheetItem(
+                LineIcons.listPlay, pl.name,
+                if (song.id in pl.songIds) "Já está aqui"
+                else if (pl.songIds.size == 1) "1 música" else "${pl.songIds.size} músicas"
+            ) { onPick(pl) }
+        }
+    }
+}
+
+@Composable
+private fun PlaylistNameSheet(
+    title: String,
+    initial: String,
+    existing: List<String>,
+    confirmLabel: String,
+    onDismiss: () -> Unit,
+    onConfirm: (String) -> Unit
+) {
+    var name by remember(initial) { mutableStateOf(initial) }
+    var error by remember { mutableStateOf<String?>(null) }
+    BottomSheet(onDismiss) {
+        SheetTitle(title)
+        Spacer(Modifier.height(14.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth().height(54.dp).clip(RoundedCornerShape(16.dp))
+                .background(ThemeState.colors.surface)
+                .border(1.dp, if (error != null) TintState.accent else ThemeState.colors.line, RoundedCornerShape(16.dp))
+                .padding(horizontal = 16.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            BasicTextField(
+                value = name,
+                onValueChange = { name = it; error = null },
+                singleLine = true,
+                textStyle = TextStyle(color = ThemeState.colors.text, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, fontFamily = EmeryFont),
+                cursorBrush = SolidColor(TintState.accent),
+                modifier = Modifier.weight(1f),
+                decorationBox = { inner ->
+                    if (name.isEmpty()) Text("Nome da playlist", color = ThemeState.colors.faint, fontSize = 16.sp, fontWeight = FontWeight.Medium, fontFamily = EmeryFont)
+                    inner()
+                }
+            )
+        }
+        if (error != null) {
+            Text(error!!, color = TintState.accent, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
+                fontFamily = EmeryFont, modifier = Modifier.padding(top = 8.dp, start = 4.dp))
+        }
+        Spacer(Modifier.height(14.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth().height(52.dp).clip(RoundedCornerShape(16.dp))
+                .background(ThemeState.colors.text)
+                .tap {
+                    val clean = name.trim()
+                    when {
+                        clean.isEmpty() -> error = "Dê um nome à playlist"
+                        existing.any { normalize(it) == normalize(clean) } ->
+                            error = "Já existe uma playlist com esse nome"
+                        else -> onConfirm(clean)
+                    }
+                },
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(confirmLabel, color = ThemeState.colors.bg, fontSize = 15.5.sp, fontWeight = FontWeight.Bold, fontFamily = EmeryFont)
+        }
+    }
+}
+
+@Composable
+private fun PlaylistDeleteSheet(
+    playlist: UserPlaylist,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit
+) {
+    BottomSheet(onDismiss) {
+        SheetTitle("Apagar ${playlist.name}?")
+        Spacer(Modifier.height(8.dp))
+        Text(
+            "A playlist sai do aplicativo. As músicas continuam na sua biblioteca.",
+            color = ThemeState.colors.muted, fontSize = 14.5.sp, lineHeight = 21.sp,
+            fontWeight = FontWeight.Medium, fontFamily = EmeryFont
+        )
+        Spacer(Modifier.height(18.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                modifier = Modifier.weight(1f).height(50.dp).clip(RoundedCornerShape(16.dp))
+                    .background(ThemeState.colors.surface)
+                    .border(1.dp, ThemeState.colors.line, RoundedCornerShape(16.dp))
+                    .tap { onDismiss() },
+                horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically
+            ) { Text("Cancelar", color = ThemeState.colors.text, fontSize = 15.sp, fontWeight = FontWeight.Bold, fontFamily = EmeryFont) }
+            Row(
+                modifier = Modifier.weight(1f).height(50.dp).clip(RoundedCornerShape(16.dp))
+                    .background(ThemeState.colors.text).tap { onConfirm() },
+                horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically
+            ) { Text("Apagar", color = ThemeState.colors.bg, fontSize = 15.sp, fontWeight = FontWeight.Bold, fontFamily = EmeryFont) }
         }
     }
 }
@@ -2717,7 +3217,7 @@ private fun PlayerScreen(
                     modifier = Modifier.fillMaxSize()
                         .playerDrag()
                         .tap { interfaceVisible = false }
-                        .padding(start = 22.dp, end = 22.dp, top = 6.dp, bottom = 202.dp),
+                        .padding(start = 22.dp, end = 22.dp, top = 6.dp, bottom = 158.dp),
                     contentAlignment = Alignment.BottomStart
                 ) {
                     Column {
@@ -2726,7 +3226,7 @@ private fun PlayerScreen(
                             color = Color.White.copy(alpha = 0.88f),
                             fontSize = 13.sp, fontWeight = FontWeight.Bold,
                             letterSpacing = 4.4.sp,
-                            modifier = Modifier.tap { onArtist() }.padding(vertical = 6.dp)
+                            modifier = Modifier.tap { onArtist() }.padding(vertical = 3.dp)
                         )
                         Text(
                             song.title,
@@ -2742,7 +3242,7 @@ private fun PlayerScreen(
                                 .filter { it.isNotBlank() }.joinToString(" · "),
                             color = Color.White.copy(alpha = 0.78f),
                             fontSize = 15.sp, fontWeight = FontWeight.Medium,
-                            modifier = Modifier.padding(top = 15.dp)
+                            modifier = Modifier.padding(top = 10.dp)
                         )
                     }
                 }
