@@ -13,6 +13,9 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.Canvas
@@ -109,7 +112,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.drawscope.Stroke as DrawStroke
+import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
@@ -233,6 +242,88 @@ private fun SizedImage(model: Any?, sizePx: Int, modifier: Modifier = Modifier, 
     )
 }
 
+
+/**
+ * Icones de linha portados dos SVG aprovados do WebView, mesmo viewBox 24,
+ * mesmo traco. Nada de icone Material preenchido nem glifo de texto:
+ * era isso que deixava a barra de baixo e as configuracoes genericas.
+ * Prefixos: C = circulo cx cy r, R = retangulo x y w h raio, F = caminho preenchido.
+ */
+private object LineIcons {
+    val home = listOf("M4 10.8 12 3.6l8 7.2", "M6 9.4V20a1 1 0 0 0 1 1h3.4v-6h3.2v6H17a1 1 0 0 0 1-1V9.4")
+    val music = listOf("M9 18.2V6l10-2v11.6", "C 6.4 18.2 2.6", "C 16.4 15.6 2.6")
+    val album = listOf("R 3.5 3.5 17 17 3.5", "C 12 12 3.4", "F M12 11.4a.6.6 0 1 0 0 1.2.6.6 0 1 0 0-1.2Z")
+    val person = listOf("C 12 8 3.8", "M4.8 20.2c1.4-3.4 4-5 7.2-5s5.8 1.6 7.2 5")
+    val tag = listOf("M4 4h7.2L20 12.8a2 2 0 0 1 0 2.8l-4.4 4.4a2 2 0 0 1-2.8 0L4 11.2Z", "C 8.2 8.2 1.5")
+    val search = listOf("C 11 11 7", "m20.5 20.5-4.6-4.6")
+    val settings = listOf("C 12 12 3.2", "M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06A1.7 1.7 0 0 0 15 19.4a1.7 1.7 0 0 0-1 1.55V21a2 2 0 1 1-4 0v-.09A1.7 1.7 0 0 0 9 19.4a1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.7 1.7 0 0 0 4.6 15a1.7 1.7 0 0 0-1.55-1H3a2 2 0 1 1 0-4h.09A1.7 1.7 0 0 0 4.6 9a1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.7 1.7 0 0 0 9 4.6a1.7 1.7 0 0 0 1-1.55V3a2 2 0 1 1 4 0v.09c.24.72.84 1.32 1.55 1.51.62.16 1.29.02 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.7 1.7 0 0 0 19.4 9c.24.72.84 1.32 1.51 1.49H21a2 2 0 1 1 0 4h-.09c-.72.24-1.32.84-1.51 1.49Z")
+    val chevronDown = listOf("m5 9 7 7 7-7")
+    val chevronRight = listOf("m9 5 7 7-7 7")
+    val chevronLeft = listOf("m15 5-7 7 7 7")
+    val book = listOf("M5 5.5C6.8 5.1 8.6 5.6 10 7v11.6c-1.4-1.4-3.2-1.9-5-1.5Z", "M19 5.5c-1.8-.4-3.6.1-5 1.5v11.6c1.4-1.4 3.2-1.9 5-1.5Z", "M10 7c.6-.6 1.4-.6 2 0M10 18.6c.6-.6 1.4-.6 2 0")
+    val heart = listOf("M19.5 12.6 12 20l-7.5-7.4A5 5 0 1 1 12 6.2a5 5 0 1 1 7.5 6.4Z")
+    val heartFill = listOf("F M19.5 12.6 12 20l-7.5-7.4A5 5 0 1 1 12 6.2a5 5 0 1 1 7.5 6.4Z")
+    val shuffle = listOf("M3 6.5h3.6L17 17.5h4", "m18.2 14.8 2.8 2.7-2.8 2.7", "M3 17.5h3.6l2.4-2.6", "M14.4 9.1 17 6.5h4", "m18.2 3.8 2.8 2.7-2.8 2.7")
+    val repeat = listOf("m16.8 3.2 3.4 3.3-3.4 3.3", "M4 12.8v-.8A4.6 4.6 0 0 1 8.6 7.4h11.6", "m7.2 20.8-3.4-3.3 3.4-3.3", "M20 11.2v.8a4.6 4.6 0 0 1-4.6 4.6H3.8")
+    val playFill = listOf("F M8 5.2v13.6c0 .8.9 1.3 1.6.9l10.2-6.8a1.05 1.05 0 0 0 0-1.8L9.6 4.3C8.9 3.9 8 4.4 8 5.2Z")
+    val sun = listOf("C 12 12 4", "M12 2.5v2.4M12 19.1v2.4M2.5 12h2.4M19.1 12h2.4M5 5l1.7 1.7M17.3 17.3 19 19M19 5l-1.7 1.7M6.7 17.3 5 19")
+    val photo = listOf("R 3.5 5 17 14 3", "C 9 10 1.6", "m4.5 17.5 4.8-4.3 3.4 3 3-2.6 4.3 3.9")
+    val contrast = listOf("C 12 12 8.5", "F M12 3.5a8.5 8.5 0 0 1 0 17Z")
+    val equalizer = listOf("M5 6v12M12 4v16M19 9v6", "C 5 10 1.8", "C 12 15 1.8", "C 19 7 1.8")
+    val timer = listOf("C 12 13 7.5", "M12 9.5V13l2.6 1.8M9.5 3h5")
+    val folder = listOf("M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z")
+    val points = listOf("F M12 3.4a1.6 1.6 0 1 0 0 3.2 1.6 1.6 0 1 0 0-3.2ZM12 10.4a1.6 1.6 0 1 0 0 3.2 1.6 1.6 0 1 0 0-3.2ZM12 17.4a1.6 1.6 0 1 0 0 3.2 1.6 1.6 0 1 0 0-3.2Z")
+    val check = listOf("m4.5 12.5 5 5 10-11")
+}
+
+@Composable
+private fun LineIcon(
+    paths: List<String>,
+    color: Color,
+    modifier: Modifier = Modifier,
+    strokeWidth: Float = 1.8f
+) {
+    val parsed = remember(paths) {
+        paths.map { spec ->
+            when {
+                spec.startsWith("C ") || spec.startsWith("R ") -> null
+                spec.startsWith("F ") -> PathParser().parsePathData(spec.drop(2)).toPath()
+                else -> PathParser().parsePathData(spec).toPath()
+            }
+        }
+    }
+    Canvas(modifier = modifier) {
+        val scale = size.minDimension / 24f
+        val stroke = DrawStroke(width = strokeWidth * scale, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        paths.forEachIndexed { index, spec ->
+            when {
+                spec.startsWith("C ") -> {
+                    val v = spec.drop(2).split(" ").map { it.toFloat() }
+                    drawCircle(color, radius = v[2] * scale, center = Offset(v[0] * scale, v[1] * scale), style = stroke)
+                }
+                spec.startsWith("R ") -> {
+                    val v = spec.drop(2).split(" ").map { it.toFloat() }
+                    drawRoundRect(
+                        color,
+                        topLeft = Offset(v[0] * scale, v[1] * scale),
+                        size = androidx.compose.ui.geometry.Size(v[2] * scale, v[3] * scale),
+                        cornerRadius = androidx.compose.ui.geometry.CornerRadius(v[4] * scale, v[4] * scale),
+                        style = stroke
+                    )
+                }
+                spec.startsWith("F ") -> {
+                    val path = parsed[index] ?: return@forEachIndexed
+                    withTransform({ scale(scale, scale) }) { drawPath(path, color) }
+                }
+                else -> {
+                    val path = parsed[index] ?: return@forEachIndexed
+                    withTransform({ scale(scale, scale) }) { drawPath(path, color, style = stroke) }
+                }
+            }
+        }
+    }
+}
+
 class MainActivity : ComponentActivity() {
     private var controllerFuture: ListenableFuture<MediaController>? = null
 
@@ -282,12 +373,9 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private enum class Tab(val label: String, val icon: ImageVector) {
-    Inicio("Início", Icons.Outlined.Home),
-    Musicas("Músicas", Icons.Outlined.MusicNote),
-    Albuns("Álbuns", Icons.Outlined.Album),
-    Artistas("Artistas", Icons.Outlined.Person),
-    Generos("Gêneros", Icons.Outlined.LocalOffer),
+private enum class Tab(val label: String) {
+    Inicio("Início"), Musicas("Músicas"), Albuns("Álbuns"),
+    Artistas("Artistas"), Generos("Gêneros")
 }
 
 private sealed interface Detail {
@@ -295,6 +383,7 @@ private sealed interface Detail {
     data class Album(val key: String) : Detail
     data class Genre(val name: String) : Detail
     data object Settings : Detail
+    data object Favorites : Detail
 }
 
 private class AppConfig {
@@ -321,6 +410,9 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
     var searchOpen by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
     var playerOpen by remember { mutableStateOf(false) }
+    var miniClosed by remember { mutableStateOf(false) }
+    var playerDrag by remember { mutableStateOf(0f) }
+    LaunchedEffect(pb.currentId, pb.playing) { if (pb.playing) miniClosed = false }
     var lyricsOpen by remember { mutableStateOf(false) }
     val pb = remember { PlaybackState() }
     val prefs = remember { context.getSharedPreferences("emery", Context.MODE_PRIVATE) }
@@ -519,14 +611,24 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
     Box(modifier = Modifier.fillMaxSize().background(ThemeState.colors.bg)) {
         // Brilho tingido no topo, como na previa aprovada. Uma camada so:
         // duas radiais em tela cheia custavam desenho a cada rolagem.
-        Box(
-            modifier = Modifier.fillMaxWidth().height(420.dp).background(
-                Brush.radialGradient(
-                    colors = listOf(PhotoColor.copy(alpha = 0.42f), Color.Transparent),
-                    center = Offset(900f, -80f), radius = 760f
+        Box(modifier = Modifier.fillMaxWidth().height(420.dp)) {
+            Box(
+                modifier = Modifier.fillMaxSize().background(
+                    Brush.radialGradient(
+                        colors = listOf(PhotoColor.copy(alpha = 0.44f), Color.Transparent),
+                        center = Offset(980f, -60f), radius = 780f
+                    )
                 )
             )
-        )
+            Box(
+                modifier = Modifier.fillMaxSize().background(
+                    Brush.radialGradient(
+                        colors = listOf(PhotoLight.copy(alpha = 0.22f), Color.Transparent),
+                        center = Offset(40f, -90f), radius = 640f
+                    )
+                )
+            )
+        }
         // Conteudo rola por baixo do cabecalho e da barra, como no aprovado.
         Box(
             modifier = Modifier.fillMaxSize().padding(
@@ -550,6 +652,15 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                     onBack = { detail = null },
                     onFolder = { folderLauncher.launch(null) },
                     songCount = songs.size
+                )
+                detail is Detail.Favorites -> SongList(
+                    title = "Favoritas",
+                    subtitle = "${favorites.size} músicas",
+                    songs = songs.filter { it.id in favorites },
+                    currentId = pb.currentId,
+                    favorites = favorites,
+                    onFavorite = { toggleFavorite(it) },
+                    onPlay = { song -> playQueue(songs.filter { it.id in favorites }, song) }
                 )
                 detail is Detail.Artist -> ArtistScreen(
                     name = (detail as Detail.Artist).name,
@@ -590,7 +701,9 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                         onPlay = { queue, song, sh -> playQueue(queue, song, sh) },
                         onAlbum = { detail = Detail.Album(it) },
                         onArtist = { detail = Detail.Artist(it) },
-                        onFavorite = { toggleFavorite(it) }
+                        onFavorite = { toggleFavorite(it) },
+                        onSeeAll = { tab = it },
+                        onFavorites = { detail = Detail.Favorites }
                     )
                     Tab.Musicas -> SongList(
                         title = "Músicas",
@@ -623,7 +736,7 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                             .padding(horizontal = 16.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(Icons.Outlined.Search, null, tint = ThemeState.colors.muted, modifier = Modifier.size(20.dp))
+                        LineIcon(LineIcons.search, ThemeState.colors.muted, Modifier.size(20.dp), 1.9f)
                         BasicTextField(
                             value = query,
                             onValueChange = { query = it },
@@ -632,7 +745,7 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                             cursorBrush = SolidColor(PhotoLight),
                             modifier = Modifier.weight(1f).padding(start = 11.dp),
                             decorationBox = { inner ->
-                                if (query.isEmpty()) Text("Buscar música, artista ou álbum", color = ThemeState.colors.faint, fontSize = 16.sp, fontFamily = EmeryFont)
+                                if (query.isEmpty()) Text("Músicas, álbuns e artistas", color = ThemeState.colors.faint, fontSize = 16.sp, fontFamily = EmeryFont)
                                 inner()
                             }
                         )
@@ -641,14 +754,17 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
             }
         }
         Column(modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()) {
-            if (currentSong != null && !playerOpen) {
-                MiniPlayer(
-                    song = currentSong,
-                    pb = pb,
-                    onToggle = { if (pb.playing) controller?.pause() else controller?.play() },
-                    onNext = { controller?.seekToNextMediaItem() },
-                    onOpen = { playerOpen = true }
-                )
+            if (currentSong != null && !miniClosed && (!playerOpen || playerDrag > 0f)) {
+                Box(modifier = Modifier.alpha(if (playerOpen) (playerDrag / 240f).coerceIn(0f, 1f) else 1f)) {
+                    MiniPlayer(
+                        song = currentSong,
+                        pb = pb,
+                        onToggle = { if (pb.playing) controller?.pause() else controller?.play() },
+                        onNext = { controller?.seekToNextMediaItem() },
+                        onOpen = { playerOpen = true },
+                        onDismiss = { controller?.pause(); miniClosed = true }
+                    )
+                }
             }
             BottomBar(tab = tab, detailOpen = detail != null) { item ->
                 tab = item; detail = null
@@ -664,7 +780,7 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                 contrast = config.contrast,
                 favorite = currentSong.id in favorites,
                 lyricsOpen = lyricsOpen,
-                onClose = { playerOpen = false; lyricsOpen = false },
+                onClose = { playerOpen = false; lyricsOpen = false; playerDrag = 0f },
                 onToggle = { if (pb.playing) controller?.pause() else controller?.play() },
                 onNext = { controller?.seekToNextMediaItem() },
                 onPrevious = { controller?.seekToPreviousMediaItem() },
@@ -679,68 +795,89 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                 },
                 onFavorite = { toggleFavorite(currentSong) },
                 onLyrics = { lyricsOpen = !lyricsOpen },
-                onArtist = { playerOpen = false; lyricsOpen = false; detail = Detail.Artist(currentSong.artist) }
+                onArtist = { playerOpen = false; lyricsOpen = false; detail = Detail.Artist(currentSong.artist) },
+                onDragChange = { playerDrag = it }
             )
         }
     }
 }
 
 @Composable
-
 private fun BottomBar(tab: Tab, detailOpen: Boolean, onSelect: (Tab) -> Unit) {
+    // .barra-inferior + .nav-item do aprovado: vidro, linha no topo,
+    // icone de linha 23dp, ativo sobe e cresce um fio na cor clara,
+    // rotulo 11sp bold. Sem pilula do Material.
     Column(modifier = Modifier.fillMaxWidth().background(ThemeState.colors.glass)) {
         Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(ThemeState.colors.line))
         Row(
             modifier = Modifier.fillMaxWidth().navigationBarsPadding()
-                .padding(horizontal = 10.dp, vertical = 8.dp)
+                .padding(start = 10.dp, end = 10.dp, top = 8.dp, bottom = 8.dp)
         ) {
             Tab.entries.forEach { item ->
                 val active = tab == item && !detailOpen
                 Column(
                     modifier = Modifier.weight(1f).clip(RoundedCornerShape(16.dp))
-                        .clickable { onSelect(item) }.padding(vertical = 7.dp),
+                        .clickable { onSelect(item) }
+                        .padding(top = 7.dp, bottom = 5.dp, start = 2.dp, end = 2.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
-                    Icon(
-                        item.icon, item.label,
-                        tint = if (active) PhotoLight else ThemeState.colors.faint,
-                        modifier = Modifier.size(if (active) 25.dp else 23.dp)
+                    LineIcon(
+                        when (item) {
+                            Tab.Inicio -> LineIcons.home
+                            Tab.Musicas -> LineIcons.music
+                            Tab.Albuns -> LineIcons.album
+                            Tab.Artistas -> LineIcons.person
+                            Tab.Generos -> LineIcons.tag
+                        },
+                        color = if (active) {
+                            if (ThemeState.light) Blue else PhotoLight
+                        } else ThemeState.colors.faint,
+                        modifier = Modifier.size(23.dp).graphicsLayer {
+                            if (active) { scaleX = 1.1f; scaleY = 1.1f; translationY = -1f }
+                        }
                     )
                     Text(
                         item.label,
                         color = if (active) ThemeState.colors.text else ThemeState.colors.faint,
-                        fontSize = 11.sp, fontWeight = FontWeight.Bold, fontFamily = EmeryFont
+                        fontSize = 11.sp, fontWeight = FontWeight.Bold,
+                        letterSpacing = 0.11.sp, fontFamily = EmeryFont
                     )
                 }
             }
         }
     }
 }
-
 @Composable
 private fun Header(onSearch: () -> Unit, onSettings: () -> Unit) {
+    // .cabecalho + .marca + .icone-topo do aprovado.
     Row(
         modifier = Modifier.fillMaxWidth()
             .background(Brush.verticalGradient(listOf(ThemeState.colors.bg.copy(alpha = 0.88f), ThemeState.colors.bg.copy(alpha = 0.42f), Color.Transparent)))
-            .statusBarsPadding().height(62.dp).padding(horizontal = 20.dp),
+            .statusBarsPadding().height(62.dp).padding(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(
             buildAnnotatedString {
                 withStyle(SpanStyle(color = ThemeState.colors.text, fontWeight = FontWeight.Light)) { append("eme") }
                 withStyle(SpanStyle(color = Blue, fontWeight = FontWeight.Medium)) { append("ry") }
-                withStyle(SpanStyle(color = ThemeState.colors.text, fontWeight = FontWeight.Medium)) { append(".") }
+                withStyle(SpanStyle(color = if (ThemeState.light) Color.Black else Color.White, fontWeight = FontWeight.Medium)) { append(".") }
                 withStyle(SpanStyle(color = ThemeState.colors.muted, fontWeight = FontWeight.Light, fontSize = 21.sp)) { append(" music") }
             },
-            fontSize = 26.sp, letterSpacing = (-0.9).sp, fontFamily = EmeryFont,
+            fontSize = 26.sp, lineHeight = 32.sp, letterSpacing = (-0.91).sp, fontFamily = EmeryFont,
             modifier = Modifier.weight(1f)
         )
-        IconButton(onClick = onSearch, modifier = Modifier.size(42.dp)) { Icon(Icons.Outlined.Search, "Buscar", tint = ThemeState.colors.text, modifier = Modifier.size(21.dp)) }
-        IconButton(onClick = onSettings, modifier = Modifier.size(42.dp)) { Icon(Icons.Outlined.Settings, "Configurações", tint = ThemeState.colors.text, modifier = Modifier.size(21.dp)) }
+        Box(
+            modifier = Modifier.size(42.dp).clip(CircleShape).clickable { onSearch() },
+            contentAlignment = Alignment.Center
+        ) { LineIcon(LineIcons.search, ThemeState.colors.text, Modifier.size(21.dp), 1.9f) }
+        Spacer(Modifier.size(4.dp))
+        Box(
+            modifier = Modifier.size(42.dp).clip(CircleShape).clickable { onSettings() },
+            contentAlignment = Alignment.Center
+        ) { LineIcon(LineIcons.settings, ThemeState.colors.text, Modifier.size(21.dp), 1.8f) }
     }
 }
-
 @Composable
 private fun LoadingScreen() {
     Column(
@@ -796,8 +933,8 @@ private fun SettingsScreen(
                 modifier = Modifier.clickable { onBack() }.padding(vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("‹", color = c.text, fontSize = 26.sp, fontFamily = EmeryFont)
-                Text(" Voltar", color = c.text, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, fontFamily = EmeryFont)
+                LineIcon(LineIcons.chevronLeft, c.muted, Modifier.size(19.dp), 2f)
+                Text("Voltar", color = c.muted, fontSize = 14.5.sp, fontWeight = FontWeight.Bold, fontFamily = EmeryFont)
             }
             Text(
                 "Configurações", color = c.text, fontSize = 38.sp, lineHeight = 46.sp,
@@ -806,28 +943,30 @@ private fun SettingsScreen(
             )
 
             SettingsGroup("Aparência") {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 13.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    SettingsIcon(Color(0xFF3A3F4A), "☀")
-                    Text("Tema", color = c.text, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, fontFamily = EmeryFont, modifier = Modifier.weight(1f))
+                Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        SettingsIcon(Color(0xFF3A3F4A), LineIcons.sun)
+                        Text("Tema", color = c.text, fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.16).sp, fontFamily = EmeryFont)
+                    }
+                    Spacer(Modifier.height(12.dp))
                     Row(
-                        modifier = Modifier.clip(RoundedCornerShape(999.dp)).background(c.surface2).padding(3.dp)
+                        modifier = Modifier.fillMaxWidth().padding(start = 52.dp)
+                            .clip(RoundedCornerShape(999.dp)).background(c.surface2)
+                            .border(1.dp, c.line, RoundedCornerShape(999.dp)).padding(3.dp)
                     ) {
                         listOf("claro" to "Claro", "escuro" to "Escuro", "sistema" to "Sistema").forEach { (value, label) ->
                             val active = config.theme == value
                             Box(
-                                modifier = Modifier.clip(RoundedCornerShape(999.dp))
+                                modifier = Modifier.weight(1f).clip(RoundedCornerShape(999.dp))
                                     .background(if (active) c.text else Color.Transparent)
                                     .clickable { config.theme = value; onChanged() }
-                                    .padding(horizontal = 13.dp, vertical = 7.dp),
+                                    .padding(horizontal = 6.dp, vertical = 7.dp),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
                                     label,
                                     color = if (active) c.bg else c.muted,
-                                    fontSize = 13.5.sp, fontWeight = FontWeight.Bold, fontFamily = EmeryFont
+                                    fontSize = 13.sp, fontWeight = FontWeight.Bold, fontFamily = EmeryFont
                                 )
                             }
                         }
@@ -836,19 +975,19 @@ private fun SettingsScreen(
             }
 
             SettingsGroup("Reprodução") {
-                SettingsSwitch(Color(0xFF7A3A20), "▣", "Fotos do artista", config.photos) {
+                SettingsSwitch(Color(0xFF7A3A20), LineIcons.photo, "Fotos do artista", config.photos) {
                     config.photos = it; onChanged()
                 }
                 SettingsDivider()
-                SettingsSwitch(Blue, "▤", "Letras", config.lyrics) {
+                SettingsSwitch(Blue, LineIcons.book, "Letras", config.lyrics) {
                     config.lyrics = it; onChanged()
                 }
                 SettingsDivider()
-                SettingsSwitch(Color(0xFF3A3F4A), "◐", "Contraste da letra", config.contrast) {
+                SettingsSwitch(Color(0xFF3A3F4A), LineIcons.contrast, "Contraste da letra", config.contrast) {
                     config.contrast = it; onChanged()
                 }
                 SettingsDivider()
-                SettingsRow(Color(0xFF8A3B54), "♩", "Equalizador", config.eqPreset) { eqOpen = !eqOpen }
+                SettingsRow(Color(0xFF8A3B54), LineIcons.equalizer, "Equalizador", config.eqPreset) { eqOpen = !eqOpen }
                 if (eqOpen) EqualizerPanel(config, onChanged)
                 SettingsDivider()
                 val timerLabel = when {
@@ -859,7 +998,7 @@ private fun SettingsScreen(
                     }
                     else -> "Desligado"
                 }
-                SettingsRow(Color(0xFF5B4A8A), "◷", "Timer de sono", timerLabel) { timerOpen = !timerOpen }
+                SettingsRow(Color(0xFF5B4A8A), LineIcons.timer, "Timer de sono", timerLabel) { timerOpen = !timerOpen }
                 if (timerOpen) {
                     val options = listOf(
                         0 to "Desligado", -1 to "No fim desta música",
@@ -883,18 +1022,21 @@ private fun SettingsScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(label, color = c.text, fontSize = 15.5.sp, fontWeight = FontWeight.Medium, fontFamily = EmeryFont, modifier = Modifier.weight(1f))
-                            if (chosen) Text("✓", color = Blue, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                            if (chosen) LineIcon(LineIcons.check, Blue, Modifier.size(18.dp), 2.2f)
                         }
                     }
                 }
             }
 
             SettingsGroup("Biblioteca") {
-                SettingsRow(Blue, "▭", "Pasta das músicas", "$songCount músicas") { onFolder() }
+                SettingsRow(Blue, LineIcons.folder, "Pasta das músicas", "$songCount músicas") { onFolder() }
             }
 
             SettingsGroup("Sobre") {
-                Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 16.dp)) {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 30.dp, bottom = 26.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
                     Text(
                         buildAnnotatedString {
                             withStyle(SpanStyle(color = c.text, fontWeight = FontWeight.Light)) { append("eme") }
@@ -902,9 +1044,9 @@ private fun SettingsScreen(
                             withStyle(SpanStyle(color = c.text, fontWeight = FontWeight.Medium)) { append(".") }
                             withStyle(SpanStyle(color = c.muted, fontWeight = FontWeight.Light, fontSize = 21.sp)) { append(" music") }
                         },
-                        fontSize = 26.sp, letterSpacing = (-0.9).sp, fontFamily = EmeryFont
+                        fontSize = 34.sp, letterSpacing = (-1.19).sp, fontFamily = EmeryFont
                     )
-                    Text("Versão 0.3.2", color = c.muted, fontSize = 14.sp, fontFamily = EmeryFont, modifier = Modifier.padding(top = 6.dp))
+                    Text("Versão 0.3.3", color = c.muted, fontSize = 13.5.sp, fontWeight = FontWeight.Medium, fontFamily = EmeryFont, modifier = Modifier.padding(top = 10.dp))
                 }
             }
         }
@@ -913,73 +1055,72 @@ private fun SettingsScreen(
 
 @Composable
 private fun SettingsGroup(title: String, content: @Composable () -> Unit) {
+    // .config-grupo do aprovado: rotulo 12.5sp extra bold espacado, apagado.
     val c = ThemeState.colors
     Text(
-        title, color = c.text, fontSize = 13.sp, fontWeight = FontWeight.Bold,
-        letterSpacing = 1.2.sp, fontFamily = EmeryFont,
-        modifier = Modifier.padding(top = 30.dp, bottom = 10.dp)
+        title.uppercase(), color = c.faint, fontSize = 12.5.sp, fontWeight = FontWeight.ExtraBold,
+        letterSpacing = 1.75.sp, fontFamily = EmeryFont,
+        modifier = Modifier.padding(start = 4.dp, top = 30.dp, bottom = 10.dp)
     )
     Column(
         modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp))
             .background(c.surface).border(1.dp, c.line, RoundedCornerShape(20.dp))
     ) { content() }
 }
-
 @Composable
-private fun SettingsIcon(color: Color, glyph: String) {
+private fun SettingsIcon(color: Color, paths: List<String>) {
+    // .config-icone do aprovado: 38dp, raio 11, desenho de linha branco 19dp.
     Box(
-        modifier = Modifier.size(34.dp).clip(RoundedCornerShape(10.dp)).background(color),
+        modifier = Modifier.size(38.dp).clip(RoundedCornerShape(11.dp)).background(color),
         contentAlignment = Alignment.Center
     ) {
-        Text(glyph, color = Color.White, fontSize = 16.sp, fontFamily = EmeryFont)
+        LineIcon(paths, Color.White, Modifier.size(19.dp), 1.9f)
     }
-    Spacer(Modifier.size(13.dp))
+    Spacer(Modifier.size(14.dp))
 }
-
 @Composable
 private fun SettingsDivider() {
-    Box(modifier = Modifier.fillMaxWidth().padding(start = 63.dp).height(1.dp).background(ThemeState.colors.line))
+    Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(ThemeState.colors.line))
 }
-
 @Composable
-private fun SettingsSwitch(color: Color, glyph: String, name: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+private fun SettingsSwitch(color: Color, paths: List<String>, name: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    // .config-linha + .interruptor do aprovado: min 64dp, interruptor
+    // 52x31 azul emery quando ligado, bolinha branca de 25dp. Sem o
+    // interruptor verde do Material.
     val c = ThemeState.colors
     Row(
         modifier = Modifier.fillMaxWidth().clickable { onChange(!checked) }
-            .padding(horizontal = 16.dp, vertical = 11.dp),
+            .padding(horizontal = 16.dp, vertical = 12.dp).height(40.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        SettingsIcon(color, glyph)
-        Text(name, color = c.text, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, fontFamily = EmeryFont, modifier = Modifier.weight(1f))
-        Switch(
-            checked = checked,
-            onCheckedChange = onChange,
-            colors = SwitchDefaults.colors(
-                checkedThumbColor = Color.White,
-                checkedTrackColor = Color(0xFF34C759),
-                uncheckedThumbColor = Color.White,
-                uncheckedTrackColor = c.surface2,
-                uncheckedBorderColor = Color.Transparent
-            )
-        )
+        SettingsIcon(color, paths)
+        Text(name, color = c.text, fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.16).sp, fontFamily = EmeryFont, modifier = Modifier.weight(1f))
+        Box(
+            modifier = Modifier.size(width = 52.dp, height = 31.dp).clip(RoundedCornerShape(999.dp))
+                .background(if (checked) Blue else c.surface2)
+                .border(1.dp, if (checked) Blue else c.line, RoundedCornerShape(999.dp))
+                .padding(2.dp),
+            contentAlignment = if (checked) Alignment.CenterEnd else Alignment.CenterStart
+        ) {
+            Box(modifier = Modifier.size(25.dp).shadow(4.dp, CircleShape).clip(CircleShape).background(Color.White))
+        }
     }
 }
-
 @Composable
-private fun SettingsRow(color: Color, glyph: String, name: String, value: String, onClick: () -> Unit) {
+private fun SettingsRow(color: Color, paths: List<String>, name: String, value: String, onClick: () -> Unit) {
     val c = ThemeState.colors
     Row(
         modifier = Modifier.fillMaxWidth().clickable { onClick() }
-            .padding(horizontal = 16.dp, vertical = 13.dp),
+            .padding(horizontal = 16.dp, vertical = 12.dp).height(40.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        SettingsIcon(color, glyph)
-        Text(name, color = c.text, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, fontFamily = EmeryFont, modifier = Modifier.weight(1f))
-        Text(value, color = c.muted, fontSize = 14.sp, fontWeight = FontWeight.Medium, fontFamily = EmeryFont)
-        Text("  ›", color = c.faint, fontSize = 18.sp, fontFamily = EmeryFont)
+        SettingsIcon(color, paths)
+        Text(name, color = c.text, fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.16).sp, fontFamily = EmeryFont, modifier = Modifier.weight(1f))
+        Text(value, color = c.muted, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, fontFamily = EmeryFont)
+        Spacer(Modifier.size(6.dp))
+        LineIcon(LineIcons.chevronRight, c.faint, Modifier.size(17.dp), 2f)
     }
 }
-
 @Composable
 private fun EqualizerPanel(config: AppConfig, onChanged: () -> Unit) {
     val c = ThemeState.colors
@@ -1048,39 +1189,55 @@ private fun EqualizerPanel(config: AppConfig, onChanged: () -> Unit) {
 
 @Composable
 private fun BackTitle(title: String, onBack: () -> Unit) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        IconButton(onClick = onBack) { Icon(Icons.Filled.ArrowBack, "Voltar", tint = ThemeState.colors.text) }
-        Text(title, color = ThemeState.colors.text, fontSize = 30.sp, fontWeight = FontWeight.Light)
+    Column {
+        Row(
+            modifier = Modifier.clip(RoundedCornerShape(999.dp)).clickable { onBack() }
+                .padding(start = 6.dp, end = 12.dp, top = 8.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            LineIcon(LineIcons.chevronLeft, ThemeState.colors.muted, Modifier.size(19.dp), 2f)
+            Spacer(Modifier.size(4.dp))
+            Text("Voltar", color = ThemeState.colors.muted, fontSize = 14.5.sp, fontWeight = FontWeight.Bold, fontFamily = EmeryFont)
+        }
+        Text(
+            title, color = ThemeState.colors.text, fontSize = 38.sp, lineHeight = 46.sp,
+            letterSpacing = (-1.14).sp, fontWeight = FontWeight.ExtraLight, fontFamily = EmeryFont,
+            modifier = Modifier.padding(start = 8.dp, top = 6.dp)
+        )
     }
 }
-
 @Composable
-private fun PlayButtons(onPlay: () -> Unit, onShuffle: () -> Unit) {
+private fun PlayButtons(onPlay: () -> Unit, onShuffle: () -> Unit, tall: Boolean = false) {
+    // .acoes-lista + .botao-acao do aprovado: pilulas de 46dp, principal
+    // na cor do texto, secundaria em superficie com linha, icone 17dp.
     Row(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp)
+        modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 22.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Button(
-            onClick = onPlay,
-            modifier = Modifier.weight(1f).height(46.dp),
-            shape = RoundedCornerShape(999.dp),
-            colors = ButtonDefaults.buttonColors(containerColor = ThemeState.colors.text, contentColor = ThemeState.colors.bg)
+        Row(
+            modifier = Modifier.weight(1f).height(if (tall) 52.dp else 46.dp).clip(RoundedCornerShape(999.dp))
+                .background(ThemeState.colors.text).clickable { onPlay() },
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Icon(Icons.Filled.PlayArrow, null)
-            Text(" Tocar", fontWeight = FontWeight.Bold, fontSize = 14.5.sp)
+            LineIcon(LineIcons.playFill, ThemeState.colors.bg, Modifier.size(17.dp))
+            Spacer(Modifier.size(8.dp))
+            Text("Tocar", color = ThemeState.colors.bg, fontWeight = FontWeight.Bold, fontSize = if (tall) 15.5.sp else 14.5.sp, fontFamily = EmeryFont)
         }
-        OutlinedButton(
-            onClick = onShuffle,
-            modifier = Modifier.weight(1f).height(46.dp),
-            shape = RoundedCornerShape(999.dp),
-            colors = ButtonDefaults.outlinedButtonColors(containerColor = ThemeState.colors.surface, contentColor = ThemeState.colors.text)
+        Row(
+            modifier = Modifier.weight(1f).height(if (tall) 52.dp else 46.dp).clip(RoundedCornerShape(999.dp))
+                .background(ThemeState.colors.surface)
+                .border(1.dp, ThemeState.colors.line, RoundedCornerShape(999.dp))
+                .clickable { onShuffle() },
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Icon(Icons.Filled.Shuffle, null, tint = ThemeState.colors.text)
-            Text(" Aleatório", color = ThemeState.colors.text, fontWeight = FontWeight.Bold, fontSize = 14.5.sp)
+            LineIcon(LineIcons.shuffle, ThemeState.colors.text, Modifier.size(17.dp), 1.9f)
+            Spacer(Modifier.size(8.dp))
+            Text("Aleatório", color = ThemeState.colors.text, fontWeight = FontWeight.Bold, fontSize = 14.5.sp, fontFamily = EmeryFont)
         }
     }
 }
-
 @Composable
 private fun SongRow(
     song: Song,
@@ -1090,10 +1247,10 @@ private fun SongRow(
     onPlay: () -> Unit
 ) {
     Row(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp).clip(RoundedCornerShape(16.dp)).clickable { onPlay() }.padding(horizontal = 8.dp, vertical = 7.dp).height(52.dp),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp).clip(RoundedCornerShape(16.dp)).clickable { onPlay() }.padding(horizontal = 8.dp, vertical = 7.dp).height(52.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        SizedImage(song.albumArtUri, 156, Modifier.size(52.dp).clip(RoundedCornerShape(12.dp)).background(ThemeState.colors.surface2))
+        SizedImage(song.albumArtUri, 156, Modifier.size(52.dp).shadow(10.dp, RoundedCornerShape(12.dp)).clip(RoundedCornerShape(12.dp)).background(ThemeState.colors.surface2))
         Column(modifier = Modifier.weight(1f).padding(horizontal = 13.dp)) {
             Text(
                 song.title,
@@ -1110,14 +1267,21 @@ private fun SongRow(
                 overflow = TextOverflow.Ellipsis
             )
         }
-        Text(formatDuration(song.durationMs), color = ThemeState.colors.faint, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-        IconButton(onClick = onFavorite) {
-            Icon(
-                if (favorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
-                "Favorito",
-                tint = if (favorite) PhotoLight else ThemeState.colors.faint,
-                modifier = Modifier.size(20.dp)
+        if (favorite) {
+            LineIcon(
+                LineIcons.heartFill,
+                if (ThemeState.light) Blue else PhotoLight,
+                Modifier.size(15.dp)
             )
+            Spacer(Modifier.size(10.dp))
+        }
+        Text(formatDuration(song.durationMs), color = ThemeState.colors.faint, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, fontFamily = EmeryFont)
+        Box(
+            modifier = Modifier.size(width = 34.dp, height = 44.dp).clip(CircleShape)
+                .clickable { onFavorite() },
+            contentAlignment = Alignment.Center
+        ) {
+            LineIcon(LineIcons.points, ThemeState.colors.faint, Modifier.size(19.dp))
         }
     }
 }
@@ -1151,6 +1315,32 @@ private fun SongList(
 }
 
 @Composable
+private fun SectionHead(title: String, onSeeAll: (() -> Unit)? = null) {
+    // .secao-cabeca do aprovado: titulo 21sp bold, Ver todas 13sp com seta.
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp),
+        verticalAlignment = Alignment.Bottom
+    ) {
+        Text(
+            title, color = ThemeState.colors.text, fontSize = 21.sp, lineHeight = 27.sp,
+            fontWeight = FontWeight.Bold, letterSpacing = (-0.38).sp, fontFamily = EmeryFont,
+            modifier = Modifier.weight(1f)
+        )
+        if (onSeeAll != null) {
+            Row(
+                modifier = Modifier.clip(RoundedCornerShape(999.dp)).clickable { onSeeAll() }
+                    .padding(horizontal = 2.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Ver todas", color = ThemeState.colors.muted, fontSize = 13.sp, fontWeight = FontWeight.Bold, fontFamily = EmeryFont)
+                Spacer(Modifier.size(2.dp))
+                LineIcon(LineIcons.chevronRight, ThemeState.colors.muted, Modifier.size(15.dp), 2f)
+            }
+        }
+    }
+}
+
+@Composable
 private fun HomeScreen(
     songs: List<Song>,
     favorites: Set<Long>,
@@ -1158,77 +1348,131 @@ private fun HomeScreen(
     onPlay: (List<Song>, Song, Boolean) -> Unit,
     onAlbum: (String) -> Unit,
     onArtist: (String) -> Unit,
-    onFavorite: (Song) -> Unit
+    onFavorite: (Song) -> Unit,
+    onSeeAll: (Tab) -> Unit = {},
+    onFavorites: () -> Unit = {}
 ) {
+    // Inicio aprovado: saudacao fina, secoes de 30dp, Musicas em lista,
+    // Albuns em grade de 2, Artistas em grade de 4 com foto redonda e
+    // Playlists em grade de 2. Nada de fileira horizontal generica.
     val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
-    val greeting = when (hour) {
-        in 5..11 -> "Bom dia"
-        in 12..17 -> "Boa tarde"
-        in 18..23 -> "Boa noite"
-        else -> "Boa madrugada"
+    val greeting = when {
+        hour < 6 -> "Boa madrugada"
+        hour < 12 -> "Bom dia"
+        hour < 18 -> "Boa tarde"
+        else -> "Boa noite"
     }
-    val albums = remember(songs) { songs.distinctBy { it.albumKey } }
-    val artists = remember(songs) { songs.distinctBy { it.artist }.sortedBy { it.artistKey }.map { it.artist } }
+    val albums = remember(songs) { songs.distinctBy { it.albumKey }.take(4) }
+    val artists = remember(songs) {
+        songs.distinctBy { it.artist }.sortedBy { it.artistKey }.map { it.artist }.take(8)
+    }
     LazyColumn(modifier = Modifier.fillMaxSize()) {
         item {
             Text(
                 greeting,
                 color = ThemeState.colors.text,
-                fontSize = 32.sp,
-                lineHeight = 39.sp,
-                letterSpacing = (-1).sp,
-                fontWeight = FontWeight.ExtraLight,
-                fontFamily = EmeryFont,
-                modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)
+                fontSize = 32.sp, lineHeight = 39.sp, letterSpacing = (-0.96).sp,
+                fontWeight = FontWeight.ExtraLight, fontFamily = EmeryFont,
+                modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 6.dp)
             )
-            Text(
-                "Álbuns",
-                color = ThemeState.colors.text,
-                fontSize = 21.sp,
-                fontWeight = FontWeight.Bold, letterSpacing = (-0.4).sp,
-                modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)
-            )
-            LazyRow(contentPadding = PaddingValues(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                items(albums.take(30), key = { it.albumKey }) { song ->
-                    Column(modifier = Modifier.size(width = 150.dp, height = 196.dp).clickable { onAlbum(song.albumKey) }) {
-                        SizedImage(song.albumArtUri, 450, Modifier.size(150.dp).clip(RoundedCornerShape(18.dp)).background(ThemeState.colors.surface2), song.album)
-                        Text(song.album, color = ThemeState.colors.text, fontWeight = FontWeight.Bold, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(song.artist, color = ThemeState.colors.muted, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                }
-            }
-            Text(
-                "Artistas",
-                color = ThemeState.colors.text,
-                fontSize = 21.sp,
-                fontWeight = FontWeight.Bold, letterSpacing = (-0.4).sp,
-                modifier = Modifier.padding(horizontal = 20.dp, vertical = 14.dp)
-            )
-            LazyRow(contentPadding = PaddingValues(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                items(artists.take(30), key = { it }) { artist ->
-                    Column(
-                        modifier = Modifier.size(width = 130.dp, height = 166.dp).clickable { onArtist(artist) },
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        ArtistPhoto(artist, Modifier.size(130.dp).clip(CircleShape))
-                        Text(artist, color = ThemeState.colors.text, fontWeight = FontWeight.Bold, fontSize = 15.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                }
-            }
-            Text(
-                "Músicas",
-                color = ThemeState.colors.text,
-                fontSize = 21.sp,
-                fontWeight = FontWeight.Bold, letterSpacing = (-0.4).sp,
-                modifier = Modifier.padding(horizontal = 20.dp, vertical = 14.dp)
-            )
+            Spacer(Modifier.height(30.dp))
+            SectionHead("Músicas") { onSeeAll(Tab.Musicas) }
+            Spacer(Modifier.height(12.dp))
         }
-        items(songs.take(40), key = { it.id }) { song ->
+        items(songs.take(12), key = { it.id }) { song ->
             SongRow(song, song.id == currentId, song.id in favorites, { onFavorite(song) }) { onPlay(songs, song, false) }
+        }
+        item {
+            Spacer(Modifier.height(30.dp))
+            SectionHead("Álbuns") { onSeeAll(Tab.Albuns) }
+            Spacer(Modifier.height(12.dp))
+            // .grade-albuns: 2 colunas, vao 22 x 16, capa raio 18 com sombra.
+            Column(
+                modifier = Modifier.padding(horizontal = 20.dp),
+                verticalArrangement = Arrangement.spacedBy(22.dp)
+            ) {
+                albums.chunked(2).forEach { rowAlbums ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                        rowAlbums.forEach { song ->
+                            Column(modifier = Modifier.weight(1f).clickable { onAlbum(song.albumKey) }) {
+                                SizedImage(
+                                    song.albumArtUri, 540,
+                                    Modifier.fillMaxWidth().aspectRatio(1f)
+                                        .shadow(16.dp, RoundedCornerShape(18.dp))
+                                        .clip(RoundedCornerShape(18.dp))
+                                        .background(ThemeState.colors.surface2),
+                                    song.album
+                                )
+                                Text(song.album, color = ThemeState.colors.text, fontWeight = FontWeight.Bold, fontSize = 15.sp, letterSpacing = (-0.15).sp, fontFamily = EmeryFont, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 11.dp))
+                                Text(song.artist, color = ThemeState.colors.muted, fontSize = 13.sp, fontWeight = FontWeight.Medium, fontFamily = EmeryFont, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 1.dp))
+                            }
+                        }
+                        if (rowAlbums.size == 1) Spacer(Modifier.weight(1f))
+                    }
+                }
+            }
+            Spacer(Modifier.height(30.dp))
+            SectionHead("Artistas") { onSeeAll(Tab.Artistas) }
+            Spacer(Modifier.height(12.dp))
+            // .grade-artistas: 4 colunas, foto redonda, nome 12.5sp centrado.
+            Column(
+                modifier = Modifier.padding(horizontal = 20.dp),
+                verticalArrangement = Arrangement.spacedBy(22.dp)
+            ) {
+                artists.chunked(4).forEach { rowArtists ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        rowArtists.forEach { artist ->
+                            Column(
+                                modifier = Modifier.weight(1f).clickable { onArtist(artist) },
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                ArtistPhoto(
+                                    artist,
+                                    Modifier.fillMaxWidth().aspectRatio(1f)
+                                        .shadow(14.dp, CircleShape).clip(CircleShape)
+                                )
+                                Text(artist, color = ThemeState.colors.text, fontWeight = FontWeight.SemiBold, fontSize = 12.5.sp, lineHeight = 16.sp, fontFamily = EmeryFont, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 9.dp))
+                            }
+                        }
+                        repeat(4 - rowArtists.size) { Spacer(Modifier.weight(1f)) }
+                    }
+                }
+            }
+            Spacer(Modifier.height(30.dp))
+            SectionHead("Playlists")
+            Spacer(Modifier.height(12.dp))
+            // .grade-playlists + .playlist-capa.favoritas do aprovado.
+            Row(
+                modifier = Modifier.padding(horizontal = 20.dp),
+                horizontalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                Column(modifier = Modifier.weight(1f).clickable { onFavorites() }) {
+                    Box(
+                        modifier = Modifier.fillMaxWidth().aspectRatio(1.55f)
+                            .shadow(16.dp, RoundedCornerShape(18.dp))
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(
+                                Brush.linearGradient(
+                                    listOf(Color(0xFF7A3A20), Color(0xFFB44A2E), PhotoLight)
+                                )
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        LineIcon(LineIcons.heartFill, Color.White, Modifier.size(44.dp))
+                    }
+                    Text("Favoritas", color = ThemeState.colors.text, fontWeight = FontWeight.Bold, fontSize = 15.sp, letterSpacing = (-0.15).sp, fontFamily = EmeryFont, modifier = Modifier.padding(top = 10.dp))
+                    Text(
+                        if (favorites.size == 1) "1 música" else "${favorites.size} músicas",
+                        color = ThemeState.colors.muted, fontSize = 13.sp, fontWeight = FontWeight.Medium, fontFamily = EmeryFont,
+                        modifier = Modifier.padding(top = 1.dp)
+                    )
+                }
+                Spacer(Modifier.weight(1f))
+            }
+            Spacer(Modifier.height(10.dp))
         }
     }
 }
-
 @Composable
 private fun ArtistPhoto(artist: String, modifier: Modifier = Modifier) {
     val context = LocalContext.current
@@ -1240,7 +1484,7 @@ private fun ArtistPhoto(artist: String, modifier: Modifier = Modifier) {
         if (thumb != null) {
             SizedImage(thumb, 480, Modifier.fillMaxSize(), artist)
         } else {
-            Icon(Icons.Outlined.Person, artist, tint = ThemeState.colors.muted, modifier = Modifier.size(48.dp))
+            LineIcon(LineIcons.person, ThemeState.colors.muted, Modifier.size(48.dp))
         }
     }
 }
@@ -1256,20 +1500,25 @@ private fun AlbumsScreen(songs: List<Song>, onAlbum: (String) -> Unit) {
             "Álbuns",
             color = ThemeState.colors.text,
             fontSize = 38.sp,
-            fontWeight = FontWeight.Light,
-            modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)
+            fontWeight = FontWeight.ExtraLight, letterSpacing = (-1.14).sp, fontFamily = EmeryFont,
+            modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 14.dp)
+        )
+        Text(
+            "${albums.size} álbuns", color = ThemeState.colors.muted, fontSize = 14.sp,
+            fontWeight = FontWeight.Medium, fontFamily = EmeryFont,
+            modifier = Modifier.padding(start = 20.dp, top = 8.dp)
         )
         LazyVerticalGrid(
             columns = GridCells.Fixed(2),
-            contentPadding = PaddingValues(20.dp),
+            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 30.dp, bottom = 20.dp),
             horizontalArrangement = Arrangement.spacedBy(16.dp),
-            verticalArrangement = Arrangement.spacedBy(18.dp)
+            verticalArrangement = Arrangement.spacedBy(22.dp)
         ) {
             items(albums, key = { it.first().albumKey }) { albumSongs ->
                 val first = albumSongs.first()
                 Column(modifier = Modifier.clickable { onAlbum(first.albumKey) }) {
-                    SizedImage(first.albumArtUri, 540, Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(18.dp)).background(ThemeState.colors.surface2), first.album)
-                    Text(first.album, color = ThemeState.colors.text, fontWeight = FontWeight.Bold, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    SizedImage(first.albumArtUri, 540, Modifier.fillMaxWidth().aspectRatio(1f).shadow(16.dp, RoundedCornerShape(18.dp)).clip(RoundedCornerShape(18.dp)).background(ThemeState.colors.surface2), first.album)
+                    Text(first.album, color = ThemeState.colors.text, fontWeight = FontWeight.Bold, fontSize = 15.sp, letterSpacing = (-0.15).sp, fontFamily = EmeryFont, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 11.dp))
                     Text(
                         "${first.artist} · ${albumSongs.size} músicas",
                         color = ThemeState.colors.muted, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
@@ -1292,22 +1541,27 @@ private fun ArtistsScreen(songs: List<Song>, onArtist: (String) -> Unit) {
             "Artistas",
             color = ThemeState.colors.text,
             fontSize = 38.sp,
-            fontWeight = FontWeight.Light,
-            modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)
+            fontWeight = FontWeight.ExtraLight, letterSpacing = (-1.14).sp, fontFamily = EmeryFont,
+            modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 14.dp)
+        )
+        Text(
+            "${artists.size} artistas", color = ThemeState.colors.muted, fontSize = 14.sp,
+            fontWeight = FontWeight.Medium, fontFamily = EmeryFont,
+            modifier = Modifier.padding(start = 20.dp, top = 8.dp)
         )
         LazyVerticalGrid(
             columns = GridCells.Fixed(2),
-            contentPadding = PaddingValues(20.dp),
+            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 24.dp, bottom = 20.dp),
             horizontalArrangement = Arrangement.spacedBy(16.dp),
-            verticalArrangement = Arrangement.spacedBy(18.dp)
+            verticalArrangement = Arrangement.spacedBy(22.dp)
         ) {
             items(artists, key = { it.first }) { (artist, songCount, albumCount) ->
                 Column(modifier = Modifier.clickable { onArtist(artist) }) {
                     ArtistPhoto(
                         artist,
-                        Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(18.dp))
+                        Modifier.fillMaxWidth().aspectRatio(1f).shadow(16.dp, RoundedCornerShape(18.dp)).clip(RoundedCornerShape(18.dp))
                     )
-                    Text(artist, color = ThemeState.colors.text, fontWeight = FontWeight.Bold, fontSize = 15.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(artist, color = ThemeState.colors.text, fontWeight = FontWeight.Bold, fontSize = 15.5.sp, letterSpacing = (-0.19).sp, fontFamily = EmeryFont, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 11.dp))
                     Text(
                         "$songCount músicas · $albumCount álbuns",
                         color = ThemeState.colors.muted, fontSize = 13.sp
@@ -1333,7 +1587,7 @@ private fun GenresScreen(songs: List<Song>, onGenre: (String) -> Unit) {
         items(genres, key = { it.key }) { (genre, genreSongs) ->
             Row(
                 modifier = Modifier.fillMaxWidth().clickable { onGenre(genre) }
-                    .padding(horizontal = 20.dp, vertical = 8.dp).height(40.dp),
+                    .padding(start = 22.dp, end = 24.dp, top = 8.dp, bottom = 8.dp).height(40.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(genre, color = ThemeState.colors.text, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
@@ -1341,7 +1595,8 @@ private fun GenresScreen(songs: List<Song>, onGenre: (String) -> Unit) {
                     "${genreSongs.size} músicas",
                     color = ThemeState.colors.muted, fontSize = 13.5.sp, fontWeight = FontWeight.Medium
                 )
-                Text("›", color = ThemeState.colors.faint, fontSize = 18.sp, modifier = Modifier.padding(start = 8.dp))
+                Spacer(Modifier.size(10.dp))
+                LineIcon(LineIcons.chevronRight, ThemeState.colors.faint, Modifier.size(16.dp), 2f)
             }
             Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp).height(1.dp).background(ThemeState.colors.line))
         }
@@ -1373,55 +1628,77 @@ private fun ArtistScreen(
 
     LazyColumn(modifier = Modifier.fillMaxSize()) {
         item {
-            Box(modifier = Modifier.fillMaxWidth().height(520.dp)) {
+            Box(modifier = Modifier.fillMaxWidth().height(540.dp)) {
                 if (photos.isNotEmpty()) {
                     SizedImage(photos.first(), 1296, Modifier.fillMaxSize(), name)
                 } else {
                     Box(modifier = Modifier.fillMaxSize().background(ThemeState.colors.card))
                 }
+                // Veu do artista-hero aprovado: escurece embaixo para o
+                // nome, um fio no topo para os botoes, e funde no fundo.
                 Box(
                     modifier = Modifier.fillMaxSize().background(
                         Brush.verticalGradient(
-                            listOf(Color.Transparent, Color.Transparent, ThemeState.colors.bg)
+                            listOf(
+                                Color.Black.copy(alpha = 0.36f),
+                                Color.Transparent,
+                                Color.Black.copy(alpha = 0.14f),
+                                Color.Black.copy(alpha = 0.42f),
+                                Color.Black.copy(alpha = 0.74f),
+                                ThemeState.colors.bg
+                            )
                         )
                     )
                 )
-                IconButton(
-                    onClick = onBack,
-                    modifier = Modifier.align(Alignment.TopStart).padding(12.dp)
-                        .background(Color.Black.copy(alpha = 0.35f), CircleShape)
-                ) { Icon(Icons.Filled.ArrowBack, "Voltar", tint = Color.White) }
+                Box(
+                    modifier = Modifier.align(Alignment.TopStart)
+                        .statusBarsPadding().padding(start = 16.dp, top = 14.dp)
+                        .size(42.dp).shadow(8.dp, CircleShape).clip(CircleShape)
+                        .background(Color(0xFF0A0C10).copy(alpha = 0.36f))
+                        .border(1.dp, Color.White.copy(alpha = 0.17f), CircleShape)
+                        .clickable { onBack() },
+                    contentAlignment = Alignment.Center
+                ) { LineIcon(LineIcons.chevronLeft, Color.White, Modifier.size(20.dp), 2f) }
                 Column(modifier = Modifier.align(Alignment.BottomStart).padding(start = 20.dp, end = 20.dp, bottom = 38.dp)) {
-                    Text(name, color = Color.White, fontSize = 46.sp, lineHeight = 50.sp, letterSpacing = (-1.6).sp, fontWeight = FontWeight.Bold)
+                    Text(name, color = Color.White, fontSize = 52.sp, lineHeight = 57.sp, letterSpacing = (-1.82).sp, fontWeight = FontWeight.Bold, fontFamily = EmeryFont)
                     Text(
                         "${artistSongs.firstOrNull()?.genre ?: ""} · ${artistSongs.size} músicas · ${albums.size} álbuns",
-                        color = Color.White.copy(alpha = 0.85f)
+                        color = Color.White.copy(alpha = 0.82f),
+                        fontSize = 14.sp, fontWeight = FontWeight.SemiBold, fontFamily = EmeryFont,
+                        modifier = Modifier.padding(top = 6.dp)
                     )
                 }
             }
             if (artistSongs.isNotEmpty()) {
                 PlayButtons(
                     onPlay = { onPlay(artistSongs, artistSongs.first(), false) },
-                    onShuffle = { onPlay(artistSongs, artistSongs.random(), true) }
+                    onShuffle = { onPlay(artistSongs, artistSongs.random(), true) },
+                    tall = true
                 )
             }
-            Text(
-                "Álbuns", color = ThemeState.colors.text, fontSize = 21.sp, fontWeight = FontWeight.Bold,
-                modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp)
-            )
-            LazyRow(contentPadding = PaddingValues(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                items(albums, key = { it.albumKey }) { song ->
-                    Column(modifier = Modifier.size(width = 150.dp, height = 196.dp).clickable { onAlbum(song.albumKey) }) {
-                        SizedImage(song.albumArtUri, 450, Modifier.size(150.dp).clip(RoundedCornerShape(18.dp)).background(ThemeState.colors.surface2), song.album)
-                        Text(song.album, color = ThemeState.colors.text, fontWeight = FontWeight.Bold, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        if (song.year > 0) Text(song.year.toString(), color = ThemeState.colors.muted, fontSize = 13.sp)
+            Spacer(Modifier.height(30.dp))
+            SectionHead("Álbuns")
+            Spacer(Modifier.height(12.dp))
+            Column(
+                modifier = Modifier.padding(horizontal = 20.dp),
+                verticalArrangement = Arrangement.spacedBy(22.dp)
+            ) {
+                albums.chunked(2).forEach { rowAlbums ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                        rowAlbums.forEach { song ->
+                            Column(modifier = Modifier.weight(1f).clickable { onAlbum(song.albumKey) }) {
+                                SizedImage(song.albumArtUri, 540, Modifier.fillMaxWidth().aspectRatio(1f).shadow(16.dp, RoundedCornerShape(18.dp)).clip(RoundedCornerShape(18.dp)).background(ThemeState.colors.surface2), song.album)
+                                Text(song.album, color = ThemeState.colors.text, fontWeight = FontWeight.Bold, fontSize = 15.sp, letterSpacing = (-0.15).sp, fontFamily = EmeryFont, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 11.dp))
+                                if (song.year > 0) Text(song.year.toString(), color = ThemeState.colors.muted, fontSize = 13.sp, fontWeight = FontWeight.Medium, fontFamily = EmeryFont, modifier = Modifier.padding(top = 1.dp))
+                            }
+                        }
+                        if (rowAlbums.size == 1) Spacer(Modifier.weight(1f))
                     }
                 }
             }
-            Text(
-                "Músicas", color = ThemeState.colors.text, fontSize = 21.sp, fontWeight = FontWeight.Bold,
-                modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp)
-            )
+            Spacer(Modifier.height(30.dp))
+            SectionHead("Músicas")
+            Spacer(Modifier.height(12.dp))
         }
         items(artistSongs, key = { it.id }) { song ->
             SongRow(song, song.id == currentId, false, {}) { onPlay(artistSongs, song, false) }
@@ -1429,11 +1706,11 @@ private fun ArtistScreen(
         item {
             val bio = biography
             if (!bio.isNullOrBlank()) {
-                Column(modifier = Modifier.padding(20.dp)) {
-                    Text("Sobre", color = ThemeState.colors.text, fontSize = 21.sp, fontWeight = FontWeight.Bold)
+                Column(modifier = Modifier.padding(top = 30.dp, bottom = 20.dp)) {
+                    SectionHead("Sobre")
                     Spacer(Modifier.height(10.dp))
                     Box(
-                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp))
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp).clip(RoundedCornerShape(22.dp))
                             .background(ThemeState.colors.surface).border(1.dp, ThemeState.colors.line, RoundedCornerShape(22.dp)).clickable { expanded = !expanded }.padding(20.dp)
                     ) {
                         Column {
@@ -1443,11 +1720,22 @@ private fun ArtistScreen(
                                 maxLines = if (expanded) Int.MAX_VALUE else 4,
                                 overflow = TextOverflow.Ellipsis
                             )
-                            Text(
-                                if (expanded) "Ler menos" else "Ler mais",
-                                color = Blue,
-                                modifier = Modifier.padding(top = 10.dp)
-                            )
+                            Row(
+                                modifier = Modifier.padding(top = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    if (expanded) "Ler menos" else "Ler mais",
+                                    color = if (ThemeState.light) Blue else PhotoLight,
+                                    fontSize = 14.5.sp, fontWeight = FontWeight.Bold, fontFamily = EmeryFont
+                                )
+                                Spacer(Modifier.size(4.dp))
+                                LineIcon(
+                                    if (expanded) LineIcons.chevronDown else LineIcons.chevronRight,
+                                    if (ThemeState.light) Blue else PhotoLight,
+                                    Modifier.size(16.dp), 2f
+                                )
+                            }
                         }
                     }
                 }
@@ -1476,16 +1764,30 @@ private fun AlbumScreen(
                 modifier = Modifier.fillMaxWidth().padding(20.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                Row(modifier = Modifier.fillMaxWidth()) {
-                    IconButton(onClick = onBack) { Icon(Icons.Filled.ArrowBack, "Voltar", tint = ThemeState.colors.text) }
+                Row(
+                    modifier = Modifier.fillMaxWidth().clickable { onBack() }.padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    LineIcon(LineIcons.chevronLeft, ThemeState.colors.muted, Modifier.size(19.dp), 2f)
+                    Text("Voltar", color = ThemeState.colors.muted, fontSize = 14.5.sp, fontWeight = FontWeight.Bold, fontFamily = EmeryFont)
                 }
-                SizedImage(first.albumArtUri, 792, Modifier.size(264.dp).clip(RoundedCornerShape(22.dp)).background(ThemeState.colors.surface2), first.album)
-                Spacer(Modifier.height(18.dp))
-                Text(first.album, color = ThemeState.colors.text, fontSize = 32.sp, lineHeight = 39.sp, letterSpacing = (-0.9).sp, fontWeight = FontWeight.Light)
-                Text(
-                    first.artist, color = Blue, fontSize = 17.sp,
-                    modifier = Modifier.clickable { onArtist(first.artist) }.padding(6.dp)
-                )
+                Spacer(Modifier.height(10.dp))
+                SizedImage(first.albumArtUri, 900, Modifier.size(300.dp).shadow(26.dp, RoundedCornerShape(22.dp)).clip(RoundedCornerShape(22.dp)).background(ThemeState.colors.surface2), first.album)
+                Text(first.album, color = ThemeState.colors.text, fontSize = 32.sp, lineHeight = 39.sp, letterSpacing = (-0.9).sp, fontWeight = FontWeight.Light, fontFamily = EmeryFont, modifier = Modifier.padding(top = 20.dp))
+                Row(
+                    modifier = Modifier.padding(top = 14.dp).clip(RoundedCornerShape(999.dp))
+                        .background(ThemeState.colors.surface)
+                        .border(1.dp, ThemeState.colors.line, RoundedCornerShape(999.dp))
+                        .clickable { onArtist(first.artist) }
+                        .padding(start = 5.dp, end = 13.dp, top = 5.dp, bottom = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    ArtistPhoto(first.artist, Modifier.size(30.dp).clip(CircleShape))
+                    Spacer(Modifier.size(9.dp))
+                    Text(first.artist, color = ThemeState.colors.text, fontSize = 15.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.15).sp, fontFamily = EmeryFont)
+                    Spacer(Modifier.size(6.dp))
+                    LineIcon(LineIcons.chevronRight, ThemeState.colors.faint, Modifier.size(15.dp), 2f)
+                }
                 Text(
                     listOf(
                         first.genre,
@@ -1493,21 +1795,25 @@ private fun AlbumScreen(
                         "${albumSongs.size} músicas",
                         formatTotalDuration(albumSongs.sumOf { it.durationMs })
                     ).filter { it.isNotBlank() }.joinToString(" · "),
-                    color = ThemeState.colors.muted
+                    color = ThemeState.colors.muted, fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold, fontFamily = EmeryFont,
+                    modifier = Modifier.padding(top = 9.dp)
                 )
             }
             PlayButtons(
                 onPlay = { onPlay(albumSongs, albumSongs.first(), false) },
-                onShuffle = { onPlay(albumSongs, albumSongs.random(), true) }
+                onShuffle = { onPlay(albumSongs, albumSongs.random(), true) },
+                tall = true
             )
+            Spacer(Modifier.height(30.dp))
         }
         itemsIndexed(albumSongs, key = { _, song -> song.id }) { index, song ->
             Row(
                 modifier = Modifier.fillMaxWidth().clickable { onPlay(albumSongs, song, false) }
-                    .padding(horizontal = 20.dp, vertical = 12.dp),
+                    .padding(start = 24.dp, end = 22.dp, top = 7.dp, bottom = 7.dp).height(46.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("${index + 1}", color = ThemeState.colors.muted, modifier = Modifier.size(width = 34.dp, height = 20.dp))
+                Text("${index + 1}", color = ThemeState.colors.faint, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, fontFamily = EmeryFont, modifier = Modifier.size(width = 24.dp, height = 20.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         song.title,
@@ -1516,8 +1822,36 @@ private fun AlbumScreen(
                     )
                     Text(song.artist, color = ThemeState.colors.muted, fontSize = 13.sp)
                 }
-                Text(formatDuration(song.durationMs), color = ThemeState.colors.muted)
+                Text(formatDuration(song.durationMs), color = ThemeState.colors.faint, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, fontFamily = EmeryFont)
             }
+        }
+        item {
+            Spacer(Modifier.height(30.dp))
+            SectionHead("Informações")
+            Spacer(Modifier.height(12.dp))
+            Column(
+                modifier = Modifier.padding(horizontal = 20.dp).clip(RoundedCornerShape(20.dp))
+                    .background(ThemeState.colors.surface)
+                    .border(1.dp, ThemeState.colors.line, RoundedCornerShape(20.dp))
+            ) {
+                val infos = listOfNotNull(
+                    if (first.year > 0) "Lançamento" to first.year.toString() else null,
+                    if (first.genre.isNotBlank()) "Gênero" to first.genre else null,
+                    "Faixas" to albumSongs.size.toString(),
+                    "Duração" to formatTotalDuration(albumSongs.sumOf { it.durationMs })
+                )
+                infos.forEachIndexed { index, (label, value) ->
+                    if (index > 0) Box(Modifier.fillMaxWidth().height(1.dp).background(ThemeState.colors.line))
+                    Row(
+                        modifier = Modifier.fillMaxWidth().height(52.dp).padding(horizontal = 16.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(label, color = ThemeState.colors.muted, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, fontFamily = EmeryFont, modifier = Modifier.weight(1f))
+                        Text(value, color = ThemeState.colors.text, fontSize = 14.5.sp, fontWeight = FontWeight.Bold, fontFamily = EmeryFont)
+                    }
+                }
+            }
+            Spacer(Modifier.height(20.dp))
         }
     }
 }
@@ -1538,7 +1872,7 @@ private fun GenreScreen(
                 Text(
                     "${genreSongs.size} músicas · ${formatTotalDuration(genreSongs.sumOf { it.durationMs })}",
                     color = ThemeState.colors.muted,
-                    modifier = Modifier.padding(start = 56.dp)
+                    modifier = Modifier.padding(start = 20.dp, top = 8.dp)
                 )
             }
             if (genreSongs.isNotEmpty()) {
@@ -1560,14 +1894,48 @@ private fun MiniPlayer(
     pb: PlaybackState,
     onToggle: () -> Unit,
     onNext: () -> Unit,
-    onOpen: () -> Unit
+    onOpen: () -> Unit,
+    onDismiss: () -> Unit = {}
 ) {
+    // Arrastar o card para baixo fecha, seguindo o dedo, com retorno
+    // por mola no arrasto curto, como no WebView aprovado.
+    val dragY = remember { Animatable(0f) }
+    val scope = rememberCoroutineScope()
     Box(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)
+            .graphicsLayer {
+                translationY = dragY.value
+                val shrink = 1f - (dragY.value / 900f).coerceIn(0f, 0.04f)
+                scaleX = shrink; scaleY = shrink
+                alpha = 1f - (dragY.value / 420f).coerceIn(0f, 0.75f)
+            }
+            .shadow(20.dp, RoundedCornerShape(20.dp))
             .clip(RoundedCornerShape(20.dp))
             .background(PhotoColor.copy(alpha = 0.34f))
             .background(ThemeState.colors.glass.copy(alpha = 0.72f))
             .border(1.dp, ThemeState.colors.line, RoundedCornerShape(20.dp))
+            .pointerInput(Unit) {
+                detectVerticalDragGestures(
+                    onVerticalDrag = { change, amount ->
+                        change.consume()
+                        scope.launch { dragY.snapTo((dragY.value + amount).coerceAtLeast(0f)) }
+                    },
+                    onDragEnd = {
+                        scope.launch {
+                            if (dragY.value > 110f) {
+                                dragY.animateTo(340f, spring(dampingRatio = 0.9f, stiffness = 320f))
+                                onDismiss()
+                                dragY.snapTo(0f)
+                            } else {
+                                dragY.animateTo(0f, spring(dampingRatio = 0.72f, stiffness = 380f))
+                            }
+                        }
+                    },
+                    onDragCancel = {
+                        scope.launch { dragY.animateTo(0f, spring(dampingRatio = 0.72f, stiffness = 380f)) }
+                    }
+                )
+            }
             .clickable { onOpen() }
     ) {
         // So este trecho le a posicao; o resto do mini player nao redesenha.
@@ -1649,7 +2017,8 @@ private fun PlayerScreen(
     onRepeat: () -> Unit,
     onFavorite: () -> Unit,
     onLyrics: () -> Unit,
-    onArtist: () -> Unit
+    onArtist: () -> Unit,
+    onDragChange: (Float) -> Unit = {}
 ) {
     val context = LocalContext.current
     val photos by produceState<List<File>>(emptyList(), song.artist, showPhotos) {
@@ -1658,7 +2027,27 @@ private fun PlayerScreen(
     }
     var photoIndex by remember(song.artist) { mutableIntStateOf(0) }
     var interfaceVisible by remember(song.id) { mutableStateOf(true) }
-    var dragTotal by remember { mutableStateOf(0f) }
+    // Minimizar arrastando a partir do topo: o reprodutor segue o dedo,
+    // encolhe e arredonda, revelando mini player e barra atras, e volta
+    // por mola no arrasto curto. Igual ao aprovado.
+    val dragY = remember { Animatable(0f) }
+    val scope = rememberCoroutineScope()
+    fun settleDrag() {
+        scope.launch {
+            if (dragY.value > 170f) {
+                dragY.animateTo(1500f, spring(dampingRatio = 0.92f, stiffness = 300f))
+                onDragChange(0f)
+                if (lyricsOpen) onLyrics() else onClose()
+                dragY.snapTo(0f)
+            } else {
+                val job = launch {
+                    dragY.animateTo(0f, spring(dampingRatio = 0.74f, stiffness = 360f))
+                }
+                while (job.isActive) { onDragChange(dragY.value); delay(16) }
+                onDragChange(0f)
+            }
+        }
+    }
 
     LaunchedEffect(photos, song.artist) {
         photoIndex = 0
@@ -1669,18 +2058,15 @@ private fun PlayerScreen(
     }
 
     Box(
-        modifier = Modifier.fillMaxSize().background(ThemeState.colors.bg)
-            .pointerInput(lyricsOpen) {
-                detectVerticalDragGestures(
-                    onDragStart = { dragTotal = 0f },
-                    onVerticalDrag = { _, amount -> dragTotal += amount },
-                    onDragEnd = {
-                        if (dragTotal > 140f) {
-                            if (lyricsOpen) onLyrics() else onClose()
-                        }
-                    }
-                )
+        modifier = Modifier.fillMaxSize()
+            .graphicsLayer {
+                translationY = dragY.value
+                val progress = (dragY.value / 700f).coerceIn(0f, 1f)
+                val shrink = 1f - progress * 0.07f
+                scaleX = shrink; scaleY = shrink
             }
+            .clip(RoundedCornerShape((dragY.value / 14f).coerceIn(0f, 30f).dp))
+            .background(ThemeState.colors.bg)
     ) {
         // Foto do artista sangrando a tela inteira, estilo Groove Music.
         Crossfade(
@@ -1694,17 +2080,37 @@ private fun PlayerScreen(
                 SizedImage(song.albumArtUri, 1080, Modifier.fillMaxSize().alpha(0.55f), song.album)
             }
         }
-        Box(
-            modifier = Modifier.fillMaxSize().background(
-                Brush.verticalGradient(
-                    listOf(
-                        PhotoColor.copy(alpha = 0.30f),
-                        Color.Transparent,
-                        Color.Black.copy(alpha = 0.88f)
+        if (lyricsOpen) {
+            // Fundo da letra aprovado: capa desfocada e saturada com veu
+            // radial suave. Antes havia uma camada escura por cima que
+            // virava sombra atras da letra, relatada pelo Emerson.
+            SizedImage(
+                song.albumArtUri, 720,
+                Modifier.fillMaxSize().graphicsLayer { scaleX = 1.24f; scaleY = 1.24f }
+                    .blur(52.dp).alpha(if (contrast) 0.52f else 0.72f),
+                song.album
+            )
+            Box(
+                modifier = Modifier.fillMaxSize().background(
+                    Brush.radialGradient(
+                        listOf(Color.Transparent, Color.Black.copy(alpha = if (contrast) 0.55f else 0.42f)),
+                        radius = 1150f
                     )
                 )
             )
-        )
+        } else {
+            Box(
+                modifier = Modifier.fillMaxSize().background(
+                    Brush.verticalGradient(
+                        listOf(
+                            PhotoColor.copy(alpha = 0.30f),
+                            Color.Transparent,
+                            Color.Black.copy(alpha = 0.88f)
+                        )
+                    )
+                )
+            )
+        }
 
         if (!interfaceVisible && !lyricsOpen) {
             Box(
@@ -1724,26 +2130,58 @@ private fun PlayerScreen(
 
         Column(modifier = Modifier.fillMaxSize().statusBarsPadding()) {
             Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                IconButton(onClick = onClose) {
-                    Icon(Icons.Filled.KeyboardArrowDown, "Fechar", tint = Color.White, modifier = Modifier.size(32.dp))
-                }
-                Spacer(Modifier.weight(1f))
-                if (lyricsEnabled) {
-                    IconButton(onClick = onLyrics) {
-                        Icon(
-                            Icons.Filled.MenuBook, "Letra",
-                            tint = if (lyricsOpen) Blue else Color.White
+                modifier = Modifier.fillMaxWidth()
+                    .pointerInput(lyricsOpen) {
+                        detectVerticalDragGestures(
+                            onVerticalDrag = { change, amount ->
+                                change.consume()
+                                scope.launch {
+                                    val next = (dragY.value + amount).coerceAtLeast(0f)
+                                    dragY.snapTo(next)
+                                    onDragChange(next)
+                                }
+                            },
+                            onDragEnd = { settleDrag() },
+                            onDragCancel = { settleDrag() }
                         )
                     }
+                    .padding(start = 12.dp, end = 12.dp, top = 14.dp, bottom = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (!lyricsOpen) {
+                    Box(
+                        modifier = Modifier.size(44.dp).clip(CircleShape).clickable { onClose() },
+                        contentAlignment = Alignment.Center
+                    ) { LineIcon(LineIcons.chevronDown, Color.White, Modifier.size(23.dp)) }
+                } else {
+                    Row(
+                        modifier = Modifier.weight(1f).clip(RoundedCornerShape(16.dp))
+                            .clickable { onArtist() }.padding(start = 2.dp, end = 10.dp, top = 4.dp, bottom = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        SizedImage(song.albumArtUri, 150, Modifier.size(40.dp).shadow(8.dp, RoundedCornerShape(10.dp)).clip(RoundedCornerShape(10.dp)).background(ThemeState.colors.surface2))
+                        Column(modifier = Modifier.padding(start = 12.dp)) {
+                            Text(song.title, color = Color.White, fontSize = 14.5.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.15).sp, fontFamily = EmeryFont, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(song.artist, color = Color.White.copy(alpha = 0.66f), fontSize = 13.sp, fontWeight = FontWeight.Medium, fontFamily = EmeryFont, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
                 }
-                IconButton(onClick = onFavorite) {
-                    Icon(
-                        if (favorite) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
-                        "Favorito",
-                        tint = Color.White
+                if (!lyricsOpen) Spacer(Modifier.weight(1f))
+                if (lyricsEnabled) {
+                    Box(
+                        modifier = Modifier.size(44.dp).clip(CircleShape)
+                            .background(if (lyricsOpen) Color.White.copy(alpha = 0.13f) else Color.Transparent)
+                            .clickable { onLyrics() },
+                        contentAlignment = Alignment.Center
+                    ) { LineIcon(LineIcons.book, Color.White, Modifier.size(23.dp), 1.7f) }
+                }
+                Box(
+                    modifier = Modifier.size(44.dp).clip(CircleShape).clickable { onFavorite() },
+                    contentAlignment = Alignment.Center
+                ) {
+                    LineIcon(
+                        if (favorite) LineIcons.heartFill else LineIcons.heart,
+                        Color.White, Modifier.size(23.dp), 1.7f
                     )
                 }
             }
@@ -1842,7 +2280,7 @@ private fun PlayerScreen(
                 ) {
                     Box(contentAlignment = Alignment.BottomCenter) {
                         IconButton(onClick = onShuffle, modifier = Modifier.size(54.dp)) {
-                            Icon(Icons.Outlined.Shuffle, "Aleatório", tint = Color.White.copy(alpha = if (pb.shuffle) 1f else 0.72f), modifier = Modifier.size(20.dp))
+                            LineIcon(LineIcons.shuffle, Color.White.copy(alpha = if (pb.shuffle) 1f else 0.72f), Modifier.size(20.dp), 1.5f)
                         }
                         if (pb.shuffle) Box(modifier = Modifier.size(4.dp).offset(y = (-6).dp).clip(CircleShape).background(Blue))
                     }
@@ -1857,7 +2295,7 @@ private fun PlayerScreen(
                     }
                     Box(contentAlignment = Alignment.BottomCenter) {
                         IconButton(onClick = onRepeat, modifier = Modifier.size(54.dp)) {
-                            Icon(Icons.Outlined.Repeat, "Repetir", tint = Color.White.copy(alpha = if (pb.repeat != Player.REPEAT_MODE_OFF) 1f else 0.72f), modifier = Modifier.size(20.dp))
+                            LineIcon(LineIcons.repeat, Color.White.copy(alpha = if (pb.repeat != Player.REPEAT_MODE_OFF) 1f else 0.72f), Modifier.size(20.dp), 1.5f)
                         }
                         if (pb.repeat == Player.REPEAT_MODE_ONE) {
                             Text("1", color = Blue, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold,
@@ -1909,15 +2347,7 @@ private fun LyricsView(song: Song, pb: PlaybackState, contrast: Boolean, modifie
         }
         else -> LazyColumn(
             state = listState,
-            modifier = modifier.fillMaxWidth().background(
-                Brush.verticalGradient(
-                    listOf(
-                        PhotoColor.copy(alpha = if (contrast) 0.35f else 0.55f),
-                        Color.Black.copy(alpha = if (contrast) 0.88f else 0.72f),
-                        Color.Black
-                    )
-                )
-            ),
+            modifier = modifier.fillMaxWidth(),
             contentPadding = PaddingValues(horizontal = 22.dp, vertical = 90.dp),
             verticalArrangement = Arrangement.spacedBy(22.dp)
         ) {
