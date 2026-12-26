@@ -17,7 +17,7 @@ private fun httpGet(url: String): String? = try {
     val conn = URL(url).openConnection() as HttpURLConnection
     conn.connectTimeout = 10000
     conn.readTimeout = 15000
-    conn.setRequestProperty("User-Agent", "emery-music/0.3.4 (Android)")
+    conn.setRequestProperty("User-Agent", "emery-music/0.3.6 (Android)")
     conn.inputStream.bufferedReader().use { it.readText() }
 } catch (_: Exception) {
     null
@@ -27,7 +27,7 @@ private fun downloadTo(url: String, file: File): Boolean { return try {
     val conn = URL(url).openConnection() as HttpURLConnection
     conn.connectTimeout = 10000
     conn.readTimeout = 20000
-    conn.setRequestProperty("User-Agent", "emery-music/0.3.4 (Android)")
+    conn.setRequestProperty("User-Agent", "emery-music/0.3.6 (Android)")
     val tmp = File(file.parentFile, file.name + ".tmp")
     conn.inputStream.use { input -> tmp.outputStream().use { input.copyTo(it) } }
     if (tmp.length() <= 8000) { tmp.delete(); return false }
@@ -281,7 +281,7 @@ object ArtistArt {
             if (url == null) url = commonsPhotos(artist).firstOrNull()
             if (url == null) url = musicBrainzPhotos(artist).firstOrNull()
             val ok = url?.let { downloadTo(it, file) } == true
-            marker.writeText(System.currentTimeMillis().toString())
+            try { marker.writeText(System.currentTimeMillis().toString()) } catch (_: Exception) {}
             if (ok) { thumbMemory[memKey] = file; return file }
             return null
         } finally {
@@ -344,16 +344,23 @@ object ArtistArt {
             val file = File(dir, "$key-$index.jpg")
             if (downloadTo(url, file)) files += file
         }
-        marker.writeText(System.currentTimeMillis().toString())
+        try { marker.writeText(System.currentTimeMillis().toString()) } catch (_: Exception) {}
         return files.ifEmpty { cached }
     }
 }
 
 object Biography {
     fun fetch(context: Context, artist: String): String? {
-        val dir = File(context.filesDir, "sobre-v1").apply { mkdirs() }
+        val dir = File(context.filesDir, "sobre-v2").apply { mkdirs() }
         val file = File(dir, "${hash(normalize(artist))}.txt")
-        if (file.exists()) return file.readText().takeIf { it.isNotBlank() }
+        // Cache antigo guardava o artigo inteiro da Wikipedia, dezenas
+        // de milhares de caracteres medidos de uma vez na pagina do
+        // artista. Agora so o comeco, sem titulos de secao.
+        if (file.exists()) {
+            return try {
+                file.readText().take(5000).takeIf { it.isNotBlank() }
+            } catch (_: Exception) { null }
+        }
         for (lang in listOf("pt", "en")) {
             val body = httpGet(
                 "https://$lang.wikipedia.org/w/api.php?action=query&prop=extracts&explaintext=1" +
@@ -365,8 +372,10 @@ object Biography {
                 while (keys.hasNext()) {
                     val page = pages.getJSONObject(keys.next())
                     val extract = page.optString("extract").trim()
+                        .lines().filterNot { it.trim().startsWith("==") }
+                        .joinToString("\n").trim().take(5000)
                     if (extract.length > 120) {
-                        file.writeText(extract)
+                        try { file.writeText(extract) } catch (_: Exception) {}
                         return extract
                     }
                 }

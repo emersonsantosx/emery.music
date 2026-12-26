@@ -27,6 +27,10 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.foundation.background
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.border
@@ -174,6 +178,15 @@ private fun lerpColors(a: EmeryColors, b: EmeryColors, t: Float) = EmeryColors(
     faint = lerp(a.faint, b.faint, t), line = lerp(a.line, b.line, t),
     glass = lerp(a.glass, b.glass, t)
 )
+/**
+ * Respiros do conteudo que rola por baixo do cabecalho e da barra:
+ * as listas usam como contentPadding, sem recorte seco na borda.
+ */
+private object LayoutState {
+    var topPad by mutableStateOf(104.dp)
+    var bottomPad by mutableStateOf(92.dp)
+}
+
 private object ThemeState {
     var colors by mutableStateOf(DarkColors)
     var light by mutableStateOf(false)
@@ -676,14 +689,20 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
             animationSpec = spring(dampingRatio = 0.9f, stiffness = 320f), label = "respiro-topo"
         )
         val bottomPad by animateDpAsState(
-            targetValue = if (currentSong != null && !miniClosed) 164.dp else 92.dp,
+            targetValue = if (currentSong != null && !miniClosed) 156.dp else 82.dp,
             animationSpec = spring(dampingRatio = 0.9f, stiffness = 320f), label = "respiro-base"
         )
+        LayoutState.topPad = topPad
+        LayoutState.bottomPad = bottomPad
+        // Sem padding no conteiner: padding recortava a lista com corte
+        // seco em cima e embaixo, e sobrava faixa branca acima da barra.
+        // Agora o conteudo rola por baixo do cabecalho e da barra, com
+        // respiro dentro das listas e desvanecimento nas bordas.
         Box(
             modifier = Modifier.fillMaxSize().graphicsLayer {
                 alpha = screenEnter.value
                 translationY = (1f - screenEnter.value) * 26f
-            }.padding(top = topPad, bottom = bottomPad)
+            }
         ) {
             when {
                 loading -> LoadingScreen()
@@ -836,8 +855,34 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                         }
                     }
                 }
+                // Cauda do desvanecimento do topo: a lista some suave
+                // sob o cabecalho, sem a linha seca de recorte.
+                Box(
+                    modifier = Modifier.fillMaxWidth().height(38.dp)
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(
+                                    ThemeState.colors.bg.copy(alpha = 0.66f),
+                                    Color.Transparent
+                                )
+                            )
+                        )
+                )
             }
         }
+        // Desvanecimento da base: o conteudo some suave sob o mini
+        // player e a barra, sem corte seco nem faixa branca vazia.
+        Box(
+            modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                .height(bottomPad + 42.dp)
+                .background(
+                    Brush.verticalGradient(
+                        0f to Color.Transparent,
+                        0.45f to ThemeState.colors.bg.copy(alpha = 0.55f),
+                        1f to ThemeState.colors.bg.copy(alpha = 0.96f)
+                    )
+                )
+        )
         Column(modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()) {
             AnimatedVisibility(
                 visible = currentSong != null && !miniClosed && (!playerOpen || playerDrag > 0f),
@@ -1066,7 +1111,7 @@ private fun SettingsScreen(
     val c = ThemeState.colors
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 36.dp)
+        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = LayoutState.topPad + 12.dp, bottom = LayoutState.bottomPad + 36.dp)
     ) {
         item {
             Row(
@@ -1206,7 +1251,7 @@ private fun SettingsScreen(
                         },
                         fontSize = 34.sp, letterSpacing = (-1.19).sp, fontFamily = EmeryFont
                     )
-                    Text("Versão 0.3.5", color = c.muted, fontSize = 13.5.sp, fontWeight = FontWeight.Medium, fontFamily = EmeryFont, modifier = Modifier.padding(top = 10.dp))
+                    Text("Versão 0.3.6", color = c.muted, fontSize = 13.5.sp, fontWeight = FontWeight.Medium, fontFamily = EmeryFont, modifier = Modifier.padding(top = 10.dp))
                 }
             }
         }
@@ -1475,7 +1520,10 @@ private fun SongList(
     onPlayAll: (() -> Unit)? = null,
     onShuffle: (() -> Unit)? = null
 ) {
-    LazyColumn(modifier = Modifier.fillMaxSize()) {
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(top = LayoutState.topPad, bottom = LayoutState.bottomPad + 18.dp)
+    ) {
         item {
             Column(modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)) {
                 Text(title, color = ThemeState.colors.text, fontSize = 38.sp, lineHeight = 46.sp, letterSpacing = (-1.1).sp, fontWeight = FontWeight.ExtraLight, fontFamily = EmeryFont)
@@ -1543,7 +1591,10 @@ private fun HomeScreen(
     val artists = remember(songs) {
         songs.distinctBy { it.artist }.sortedBy { it.artistKey }.map { it.artist }.take(8)
     }
-    LazyColumn(modifier = Modifier.fillMaxSize()) {
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(top = LayoutState.topPad, bottom = LayoutState.bottomPad + 18.dp)
+    ) {
         item {
             Text(
                 greeting,
@@ -1672,7 +1723,7 @@ private fun AlbumsScreen(songs: List<Song>, onAlbum: (String) -> Unit) {
         songs.groupBy { it.albumKey }.values
             .sortedBy { it.first().albumKey }
     }
-    Column(modifier = Modifier.fillMaxSize()) {
+    Column(modifier = Modifier.fillMaxSize().padding(top = LayoutState.topPad)) {
         Text(
             "Álbuns",
             color = ThemeState.colors.text,
@@ -1687,7 +1738,7 @@ private fun AlbumsScreen(songs: List<Song>, onAlbum: (String) -> Unit) {
         )
         LazyVerticalGrid(
             columns = GridCells.Fixed(2),
-            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 30.dp, bottom = 20.dp),
+            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 30.dp, bottom = LayoutState.bottomPad + 20.dp),
             horizontalArrangement = Arrangement.spacedBy(16.dp),
             verticalArrangement = Arrangement.spacedBy(22.dp)
         ) {
@@ -1713,7 +1764,7 @@ private fun ArtistsScreen(songs: List<Song>, onArtist: (String) -> Unit) {
             .map { (artist, list) -> Triple(artist, list.size, list.distinctBy { it.albumKey }.size) }
             .sortedBy { normalize(it.first) }
     }
-    Column(modifier = Modifier.fillMaxSize()) {
+    Column(modifier = Modifier.fillMaxSize().padding(top = LayoutState.topPad)) {
         Text(
             "Artistas",
             color = ThemeState.colors.text,
@@ -1728,7 +1779,7 @@ private fun ArtistsScreen(songs: List<Song>, onArtist: (String) -> Unit) {
         )
         LazyVerticalGrid(
             columns = GridCells.Fixed(2),
-            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 24.dp, bottom = 20.dp),
+            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 24.dp, bottom = LayoutState.bottomPad + 20.dp),
             horizontalArrangement = Arrangement.spacedBy(16.dp),
             verticalArrangement = Arrangement.spacedBy(22.dp)
         ) {
@@ -1754,7 +1805,10 @@ private fun GenresScreen(songs: List<Song>, onGenre: (String) -> Unit) {
     val genres = remember(songs) {
         songs.groupBy { it.genre }.entries.sortedByDescending { it.value.size }
     }
-    LazyColumn(modifier = Modifier.fillMaxSize()) {
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(top = LayoutState.topPad, bottom = LayoutState.bottomPad + 18.dp)
+    ) {
         item {
             Column(modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)) {
                 Text("Gêneros", color = ThemeState.colors.text, fontSize = 38.sp, lineHeight = 46.sp, letterSpacing = (-1.1).sp, fontWeight = FontWeight.ExtraLight, fontFamily = EmeryFont)
@@ -1793,23 +1847,36 @@ private fun ArtistScreen(
 ) {
     val context = LocalContext.current
     val artistSongs = remember(songs, name) {
-        songs.filter { it.artist == name }
+        songs.filter { it.artist == name }.distinctBy { it.id }
             .sortedWith(compareBy({ normalize(it.album) }, { it.track }))
     }
     val albums = remember(artistSongs) { artistSongs.distinctBy { it.albumKey } }
-    val photos by produceState<List<File>>(emptyList(), name) {
-        value = withContext(Dispatchers.IO) { ArtistArt.photos(context, name) }
+    // Foto e biografia nunca derrubam a pagina: qualquer excecao na
+    // busca vira ausencia, nao fechamento do aplicativo. Antes as
+    // excecoes de arquivo/rede subiam pelo produceState sem tratamento.
+    val photos by produceState<List<File>>(
+        try { ArtistArt.cachedPhotos(context, name) } catch (_: Exception) { emptyList() },
+        name
+    ) {
+        value = try {
+            withContext(Dispatchers.IO) { ArtistArt.photos(context, name) }
+        } catch (_: Exception) { value }
     }
     val biography by produceState<String?>(null, name) {
-        value = withContext(Dispatchers.IO) { Biography.fetch(context, name) }
+        value = try {
+            withContext(Dispatchers.IO) { Biography.fetch(context, name) }
+        } catch (_: Exception) { null }
     }
     var expanded by remember(name) { mutableStateOf(false) }
 
-    LazyColumn(modifier = Modifier.fillMaxSize()) {
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(bottom = LayoutState.bottomPad + 18.dp)
+    ) {
         item {
             Box(modifier = Modifier.fillMaxWidth().height(540.dp)) {
                 if (photos.isNotEmpty()) {
-                    SizedImage(photos.first(), 1296, Modifier.fillMaxSize(), name)
+                    SizedImage(photos.first(), 1080, Modifier.fillMaxSize(), name)
                 } else {
                     Box(modifier = Modifier.fillMaxSize().background(ThemeState.colors.card))
                 }
@@ -1858,23 +1925,26 @@ private fun ArtistScreen(
             Spacer(Modifier.height(30.dp))
             SectionHead("Álbuns")
             Spacer(Modifier.height(12.dp))
-            Column(
-                modifier = Modifier.padding(horizontal = 20.dp),
-                verticalArrangement = Arrangement.spacedBy(22.dp)
+        }
+        // Albuns em linhas preguiçosas: antes todos os albuns do artista
+        // moravam num unico item gigante, medido e decodificado de uma
+        // vez ao abrir a pagina, junto do hero e da biografia integral.
+        items(albums.chunked(2), key = { row -> row.first().albumKey }) { rowAlbums ->
+            Row(
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 11.dp),
+                horizontalArrangement = Arrangement.spacedBy(16.dp)
             ) {
-                albums.chunked(2).forEach { rowAlbums ->
-                    Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                        rowAlbums.forEach { song ->
-                            Column(modifier = Modifier.weight(1f).tap { onAlbum(song.albumKey) }) {
-                                SizedImage(song.albumArtUri, 540, Modifier.fillMaxWidth().aspectRatio(1f).shadow(16.dp, RoundedCornerShape(18.dp)).clip(RoundedCornerShape(18.dp)).background(ThemeState.colors.surface2), song.album)
-                                Text(song.album, color = ThemeState.colors.text, fontWeight = FontWeight.Bold, fontSize = 15.sp, letterSpacing = (-0.15).sp, fontFamily = EmeryFont, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 11.dp))
-                                if (song.year > 0) Text(song.year.toString(), color = ThemeState.colors.muted, fontSize = 13.sp, fontWeight = FontWeight.Medium, fontFamily = EmeryFont, modifier = Modifier.padding(top = 1.dp))
-                            }
-                        }
-                        if (rowAlbums.size == 1) Spacer(Modifier.weight(1f))
+                rowAlbums.forEach { song ->
+                    Column(modifier = Modifier.weight(1f).tap { onAlbum(song.albumKey) }) {
+                        SizedImage(song.albumArtUri, 540, Modifier.fillMaxWidth().aspectRatio(1f).shadow(16.dp, RoundedCornerShape(18.dp)).clip(RoundedCornerShape(18.dp)).background(ThemeState.colors.surface2), song.album)
+                        Text(song.album, color = ThemeState.colors.text, fontWeight = FontWeight.Bold, fontSize = 15.sp, letterSpacing = (-0.15).sp, fontFamily = EmeryFont, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 11.dp))
+                        if (song.year > 0) Text(song.year.toString(), color = ThemeState.colors.muted, fontSize = 13.sp, fontWeight = FontWeight.Medium, fontFamily = EmeryFont, modifier = Modifier.padding(top = 1.dp))
                     }
                 }
+                if (rowAlbums.size == 1) Spacer(Modifier.weight(1f))
             }
+        }
+        item {
             Spacer(Modifier.height(30.dp))
             SectionHead("Músicas")
             Spacer(Modifier.height(12.dp))
@@ -1894,7 +1964,7 @@ private fun ArtistScreen(
                     ) {
                         Column {
                             Text(
-                                bio,
+                                bio.take(5000),
                                 color = ThemeState.colors.muted, fontSize = 15.5.sp, lineHeight = 26.sp, fontWeight = FontWeight.Medium,
                                 maxLines = if (expanded) Int.MAX_VALUE else 4,
                                 overflow = TextOverflow.Ellipsis
@@ -1937,7 +2007,10 @@ private fun AlbumScreen(
         songs.filter { it.albumKey == albumKey }.sortedBy { it.track }
     }
     val first = albumSongs.firstOrNull() ?: return
-    LazyColumn(modifier = Modifier.fillMaxSize()) {
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(top = LayoutState.topPad, bottom = LayoutState.bottomPad + 18.dp)
+    ) {
         item {
             Column(
                 modifier = Modifier.fillMaxWidth().padding(20.dp),
@@ -2046,7 +2119,10 @@ private fun GenreScreen(
     onPlay: (List<Song>, Song, Boolean) -> Unit
 ) {
     val genreSongs = remember(songs, name) { songs.filter { it.genre == name } }
-    LazyColumn(modifier = Modifier.fillMaxSize()) {
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(top = LayoutState.topPad, bottom = LayoutState.bottomPad + 18.dp)
+    ) {
         item {
             Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
                 BackTitle(name, onBack)
@@ -2212,7 +2288,6 @@ private fun PlayerScreen(
         value = if (showPhotos) withContext(Dispatchers.IO) { ArtistArt.photos(context, song.artist) }
         else emptyList()
     }
-    var photoIndex by remember(song.artist) { mutableIntStateOf(0) }
     var interfaceVisible by remember(song.id) { mutableStateOf(true) }
     // Controles da letra: somem depois de 3s sem toque, voltam com
     // qualquer toque, e o primeiro toque com eles ocultos so mostra,
@@ -2243,6 +2318,16 @@ private fun PlayerScreen(
         targetValue = if (controlsVisible) 1f else 0f,
         animationSpec = tween(420), label = "controles-letra"
     )
+    // Ocultar e mostrar a interface do reprodutor com fade e leve
+    // deslize, sem o corte seco de antes.
+    val interfaceAlpha by animateFloatAsState(
+        targetValue = if (interfaceVisible || lyricsOpen) 1f else 0f,
+        animationSpec = tween(480), label = "interface-reprodutor"
+    )
+    val lyricsBgAlpha by animateFloatAsState(
+        targetValue = if (lyricsOpen) 1f else 0f,
+        animationSpec = tween(650), label = "fundo-letra"
+    )
     // Minimizar arrastando a partir do topo: o reprodutor segue o dedo,
     // encolhe e arredonda, revelando mini player e barra atras, e volta
     // por mola no arrasto curto. Igual ao aprovado.
@@ -2269,14 +2354,6 @@ private fun PlayerScreen(
         }
     }
 
-    LaunchedEffect(photos, song.artist) {
-        photoIndex = 0
-        while (photos.size > 1) {
-            delay(8000)
-            photoIndex = (photoIndex + 1) % photos.size
-        }
-    }
-
     Box(
         modifier = Modifier.fillMaxSize()
             .graphicsLayer {
@@ -2288,59 +2365,20 @@ private fun PlayerScreen(
             .clip(RoundedCornerShape((dragY.value / 14f).coerceIn(0f, 30f).dp))
             .background(ThemeState.colors.bg)
     ) {
-        // Foto do artista sangrando a tela inteira, estilo Groove Music.
-        // Troca de foto com cruzamento longo e zoom lento, estilo Groove.
-        val photoZoom = remember(photoIndex) { Animatable(1f) }
-        LaunchedEffect(photoIndex) {
-            photoZoom.animateTo(1.08f, tween(8000))
+        // Foto do artista sangrando a tela inteira, estilo Groove Music:
+        // serie de imagens do artista rodando em tela cheia, cruzamento
+        // longo em que a imagem que sai desfoca e some enquanto a que
+        // entra vem do desfoque, com zoom lento e deriva continua.
+        // Com a letra aberta a foto sai de cena: fundo e so a cor do
+        // album se misturando em movimento, estilo Apple Music, sem a
+        // foto competindo com a capa nem com o texto.
+        Box(modifier = Modifier.fillMaxSize().alpha(1f - lyricsBgAlpha)) {
+            GrooveArtistPhoto(photos = photos, song = song)
         }
-        Crossfade(
-            targetState = photos.getOrNull(photoIndex),
-            animationSpec = tween(1400),
-            label = "foto-artista"
-        ) { photo ->
-            if (photo != null) {
-                SizedImage(
-                    photo, 1440,
-                    Modifier.fillMaxSize().graphicsLayer {
-                        scaleX = photoZoom.value; scaleY = photoZoom.value
-                    },
-                    song.artist
-                )
-            } else {
-                // Ultimo recurso enquanto a foto do artista nao chega:
-                // capa desfocada e apagada como fundo, nunca a capa
-                // nitida ocupando a tela como se fosse a foto.
-                SizedImage(
-                    song.albumArtUri, 720,
-                    Modifier.fillMaxSize().graphicsLayer { scaleX = 1.24f; scaleY = 1.24f }
-                        .blur(52.dp).alpha(0.5f),
-                    song.album
-                )
+        if (lyricsBgAlpha > 0.01f) {
+            Box(modifier = Modifier.fillMaxSize().alpha(lyricsBgAlpha)) {
+                LyricsColorBackground(song = song, contrast = contrast)
             }
-        }
-        if (lyricsOpen) {
-            // Fundo da letra aprovado: capa desfocada e saturada com veu
-            // radial suave. Antes havia uma camada escura por cima que
-            // virava sombra atras da letra, relatada pelo Emerson.
-            // Campo de cor da capa, como no aprovado: cor viva desfocada
-            // atras da letra, veu so nas bordas para leitura.
-            SizedImage(
-                song.albumArtUri, 720,
-                Modifier.fillMaxSize().graphicsLayer { scaleX = 1.36f; scaleY = 1.36f }
-                    .blur(64.dp).alpha(if (contrast) 0.58f else 0.88f),
-                song.album
-            )
-            Box(
-                modifier = Modifier.fillMaxSize().background(
-                    Brush.verticalGradient(
-                        0f to Color.Black.copy(alpha = if (contrast) 0.42f else 0.24f),
-                        0.30f to Color.Transparent,
-                        0.68f to Color.Transparent,
-                        1f to Color.Black.copy(alpha = if (contrast) 0.62f else 0.48f)
-                    )
-                )
-            )
         } else {
             Box(
                 modifier = Modifier.fillMaxSize().background(
@@ -2354,23 +2392,11 @@ private fun PlayerScreen(
             )
         }
 
-        if (!interfaceVisible && !lyricsOpen) {
-            Box(
-                modifier = Modifier.fillMaxSize().tap { interfaceVisible = true }
-                    .padding(22.dp),
-                contentAlignment = Alignment.BottomStart
-            ) {
-                Text(
-                    "${song.artist}  •  ${song.title}",
-                    color = Color.White.copy(alpha = 0.94f),
-                    fontSize = 26.sp, lineHeight = 36.sp, fontWeight = FontWeight.Light, letterSpacing = (-0.4).sp,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis
-                )
-            }
-            return@Box
-        }
-
-        Column(modifier = Modifier.fillMaxSize().statusBarsPadding()) {
+        Column(
+            modifier = Modifier.fillMaxSize().statusBarsPadding()
+                .alpha(interfaceAlpha)
+                .graphicsLayer { translationY = (1f - interfaceAlpha) * 18f }
+        ) {
             Row(
                 modifier = Modifier.fillMaxWidth().alpha(controlsAlpha)
                     .then(if (!controlsVisible) Modifier.tap { userTouched() } else Modifier)
@@ -2573,6 +2599,177 @@ private fun PlayerScreen(
                 }
             }
         }
+        // Interface oculta: so a foto passando e a linha discreta na
+        // base, entrando e saindo com fade. O toque em qualquer lugar
+        // traz a interface de volta, tambem animada.
+        AnimatedVisibility(
+            visible = !interfaceVisible && !lyricsOpen,
+            enter = fadeIn(tween(520)) + slideInVertically(tween(520)) { it / 24 },
+            exit = fadeOut(tween(320)) + slideOutVertically(tween(320)) { it / 24 },
+            modifier = Modifier.fillMaxSize()
+        ) {
+            Box(
+                modifier = Modifier.fillMaxSize().tap { interfaceVisible = true }
+                    .padding(22.dp),
+                contentAlignment = Alignment.BottomStart
+            ) {
+                Text(
+                    "${song.artist}  •  ${song.title}",
+                    color = Color.White.copy(alpha = 0.94f),
+                    fontSize = 26.sp, lineHeight = 36.sp, fontWeight = FontWeight.Light, letterSpacing = (-0.4).sp,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Transicao do Groove Music: as imagens do artista rodam em tela cheia;
+ * a que sai desfoca, cresce um fio e some, a que entra vem do desfoque
+ * ate ficar nitida, cruzamento longo de 2,4s, com zoom lento e deriva
+ * continua por baixo de tudo. Antes o zoom reiniciava a cada troca e
+ * as duas imagens compartilhavam o mesmo valor: a que saia pulava.
+ */
+@Composable
+private fun GrooveArtistPhoto(photos: List<File>, song: Song) {
+    var current by remember(song.artist) { mutableStateOf<File?>(null) }
+    var previous by remember(song.artist) { mutableStateOf<File?>(null) }
+    val progress = remember(song.artist) { Animatable(1f) }
+    LaunchedEffect(photos, song.artist) {
+        if (photos.isEmpty()) {
+            current = null
+            previous = null
+            return@LaunchedEffect
+        }
+        if (current == null || current !in photos) {
+            previous = null
+            current = photos.first()
+            progress.snapTo(1f)
+        }
+        var index = photos.indexOf(current).coerceAtLeast(0)
+        while (photos.size > 1) {
+            delay(8000)
+            index = (index + 1) % photos.size
+            previous = current
+            current = photos[index]
+            progress.snapTo(0f)
+            progress.animateTo(1f, tween(2400, easing = androidx.compose.animation.core.CubicBezierEasing(0.22f, 0.61f, 0.21f, 1f)))
+            previous = null
+        }
+    }
+    // Zoom lento e deriva que nunca reiniciam: o movimento continua
+    // atravessando a troca de imagem, como no Groove.
+    val drift = rememberInfiniteTransition(label = "groove-deriva")
+    val zoom by drift.animateFloat(
+        initialValue = 1.05f, targetValue = 1.13f,
+        animationSpec = infiniteRepeatable(tween(11000, easing = LinearEasing), RepeatMode.Reverse),
+        label = "groove-zoom"
+    )
+    val panX by drift.animateFloat(
+        initialValue = -16f, targetValue = 16f,
+        animationSpec = infiniteRepeatable(tween(15000, easing = LinearEasing), RepeatMode.Reverse),
+        label = "groove-deriva-x"
+    )
+    val p = progress.value
+    val outgoing = previous
+    if (outgoing != null && p < 1f) {
+        SizedImage(
+            outgoing, 1440,
+            Modifier.fillMaxSize()
+                .alpha(1f - p)
+                .blur((p * 20f).dp)
+                .graphicsLayer {
+                    val scale = zoom * (1f + p * 0.025f)
+                    scaleX = scale; scaleY = scale
+                    translationX = panX
+                },
+            song.artist
+        )
+    }
+    val incoming = current
+    if (incoming != null) {
+        SizedImage(
+            incoming, 1440,
+            Modifier.fillMaxSize()
+                .alpha(if (outgoing == null) 1f else p)
+                .blur(((1f - p) * 16f).dp)
+                .graphicsLayer {
+                    val scale = zoom * (0.985f + p * 0.015f)
+                    scaleX = scale; scaleY = scale
+                    translationX = panX * (0.6f + p * 0.4f)
+                },
+            song.artist
+        )
+    } else {
+        // Ultimo recurso enquanto a foto do artista nao chega: capa
+        // desfocada e apagada como fundo, nunca a capa nitida em tela
+        // cheia como se fosse a foto.
+        SizedImage(
+            song.albumArtUri, 720,
+            Modifier.fillMaxSize().graphicsLayer { scaleX = 1.24f; scaleY = 1.24f }
+                .blur(52.dp).alpha(0.5f),
+            song.album
+        )
+    }
+}
+
+/**
+ * Fundo da letra estilo Apple Music: so as cores do album, desfocadas
+ * e se misturando em movimento lento, sem foto do artista competindo.
+ * Duas copias da capa bem desfocadas derivam em sentidos opostos e as
+ * cores se fundem; o veu so escurece as bordas para leitura.
+ */
+@Composable
+private fun LyricsColorBackground(song: Song, contrast: Boolean) {
+    val drift = rememberInfiniteTransition(label = "letra-cores")
+    val dx by drift.animateFloat(
+        initialValue = -70f, targetValue = 70f,
+        animationSpec = infiniteRepeatable(tween(17000, easing = LinearEasing), RepeatMode.Reverse),
+        label = "letra-cor-x"
+    )
+    val dy by drift.animateFloat(
+        initialValue = 50f, targetValue = -50f,
+        animationSpec = infiniteRepeatable(tween(21000, easing = LinearEasing), RepeatMode.Reverse),
+        label = "letra-cor-y"
+    )
+    val breathe by drift.animateFloat(
+        initialValue = 1.42f, targetValue = 1.58f,
+        animationSpec = infiniteRepeatable(tween(13000, easing = LinearEasing), RepeatMode.Reverse),
+        label = "letra-cor-escala"
+    )
+    Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
+        SizedImage(
+            song.albumArtUri, 540,
+            Modifier.fillMaxSize()
+                .graphicsLayer {
+                    scaleX = breathe; scaleY = breathe
+                    translationX = dx; translationY = dy
+                }
+                .blur(72.dp).alpha(if (contrast) 0.62f else 0.92f),
+            song.album
+        )
+        SizedImage(
+            song.albumArtUri, 540,
+            Modifier.fillMaxSize()
+                .graphicsLayer {
+                    scaleX = breathe * 1.18f; scaleY = breathe * 1.18f
+                    translationX = -dx * 0.8f; translationY = -dy * 0.8f
+                    rotationZ = 24f
+                }
+                .blur(88.dp).alpha(if (contrast) 0.34f else 0.52f),
+            song.album
+        )
+        Box(
+            modifier = Modifier.fillMaxSize().background(
+                Brush.verticalGradient(
+                    0f to Color.Black.copy(alpha = if (contrast) 0.44f else 0.26f),
+                    0.30f to Color.Transparent,
+                    0.68f to Color.Transparent,
+                    1f to Color.Black.copy(alpha = if (contrast) 0.64f else 0.50f)
+                )
+            )
+        )
     }
 }
 
