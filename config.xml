@@ -29,10 +29,5 @@
     <access origin="*" />
     <allow-intent href="http://*/*" />
     <allow-intent href="https://*/*" />
-    <!-- Plugin nativo proprio, na raiz deste repositorio publico.
-         O workflow copia so index.html, config.xml, icon.png.b64 e
-         res para o projeto Cordova novo, entao o plugin entra por
-         aqui: o cordova platform add clona o repositorio e le o
-         plugin.xml da raiz. -->
-    <plugin name="com.emery.music.plugin" spec="https://github.com/emersonsantosx/emery.music.git" />
+    <plugin name="com.emery.music.plugin" spec="res/emery-plugin" />
 </widget>
