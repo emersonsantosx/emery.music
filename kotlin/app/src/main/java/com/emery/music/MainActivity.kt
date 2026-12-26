@@ -15,7 +15,11 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -27,6 +31,8 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -59,18 +65,24 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
+import androidx.compose.material.icons.outlined.Album
+import androidx.compose.material.icons.outlined.FavoriteBorder
+import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.LocalOffer
+import androidx.compose.material.icons.outlined.MenuBook
+import androidx.compose.material.icons.outlined.MusicNote
+import androidx.compose.material.icons.outlined.Person
+import androidx.compose.material.icons.outlined.Repeat
+import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.Shuffle
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -91,18 +103,27 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.TextStyle
 import androidx.core.content.ContextCompat
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
@@ -119,9 +140,19 @@ import java.io.File
 import java.util.Calendar
 
 private val Blue = Color(0xFF0066FF)
-private val Bg = Color(0xFF000000)
-private val Card = Color(0xFF16181D)
-private val Muted = Color(0xFF9AA0A6)
+private val Bg = Color(0xFF08090B)
+private val Bg2 = Color(0xFF101216)
+private val Card = Color(0xFF14161B)
+private val SurfaceSoft = Color.White.copy(alpha = 0.055f)
+private val SurfaceSoft2 = Color.White.copy(alpha = 0.10f)
+private val TextMain = Color(0xFFF5F6F8)
+private val Muted = Color(0xFF9EA3AB)
+private val TextFaint = Color.White.copy(alpha = 0.42f)
+private val Line = Color.White.copy(alpha = 0.09f)
+private val Glass = Color(0xFF0E1014).copy(alpha = 0.82f)
+private val PhotoColor = Color(0xFF7A3A20)
+private val PhotoLight = Color(0xFFE8A06A)
+private val EmeryFont = FontFamily.SansSerif
 
 class MainActivity : ComponentActivity() {
     private var controllerFuture: ListenableFuture<MediaController>? = null
@@ -131,7 +162,7 @@ class MainActivity : ComponentActivity() {
         val token = SessionToken(this, ComponentName(this, PlaybackService::class.java))
         controllerFuture = MediaController.Builder(this, token).buildAsync()
         setContent {
-            MaterialTheme(colorScheme = darkColorScheme(background = Bg, surface = Card, primary = Blue)) {
+            MaterialTheme(colorScheme = darkColorScheme(background = Bg, surface = Bg2, primary = Blue, onBackground = TextMain, onSurface = TextMain)) {
                 Surface(modifier = Modifier.fillMaxSize(), color = Bg) {
                     EmeryApp(controllerFuture)
                 }
@@ -146,11 +177,11 @@ class MainActivity : ComponentActivity() {
 }
 
 private enum class Tab(val label: String, val icon: ImageVector) {
-    Inicio("Início", Icons.Filled.Home),
-    Musicas("Músicas", Icons.Filled.MusicNote),
-    Albuns("Álbuns", Icons.Filled.Album),
-    Artistas("Artistas", Icons.Filled.Person),
-    Generos("Gêneros", Icons.Filled.LocalOffer),
+    Inicio("Início", Icons.Outlined.Home),
+    Musicas("Músicas", Icons.Outlined.MusicNote),
+    Albuns("Álbuns", Icons.Outlined.Album),
+    Artistas("Artistas", Icons.Outlined.Person),
+    Generos("Gêneros", Icons.Outlined.LocalOffer),
 }
 
 private sealed interface Detail {
@@ -306,19 +337,50 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
     val currentSong = songs.firstOrNull { it.id == currentId }
 
     Box(modifier = Modifier.fillMaxSize().background(Bg)) {
+        // Brilho tingido no topo, como na prévia aprovada.
+        Box(
+            modifier = Modifier.fillMaxWidth().height(420.dp).background(
+                Brush.radialGradient(
+                    colors = listOf(PhotoColor.copy(alpha = 0.42f), Color.Transparent),
+                    center = Offset(900f, -80f), radius = 760f
+                )
+            )
+        )
+        Box(
+            modifier = Modifier.fillMaxWidth().height(380.dp).background(
+                Brush.radialGradient(
+                    colors = listOf(PhotoLight.copy(alpha = 0.18f), Color.Transparent),
+                    center = Offset(40f, -100f), radius = 620f
+                )
+            )
+        )
         Column(modifier = Modifier.fillMaxSize()) {
             Header(
                 onSearch = { searchOpen = !searchOpen; detail = null },
                 onSettings = { detail = Detail.Settings }
             )
             if (searchOpen) {
-                OutlinedTextField(
-                    value = query,
-                    onValueChange = { query = it },
-                    placeholder = { Text("Buscar música, artista ou álbum") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp)
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp)
+                        .height(54.dp).clip(RoundedCornerShape(16.dp))
+                        .background(SurfaceSoft).border(1.dp, Line, RoundedCornerShape(16.dp))
+                        .padding(horizontal = 16.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Outlined.Search, null, tint = Muted, modifier = Modifier.size(20.dp))
+                    BasicTextField(
+                        value = query,
+                        onValueChange = { query = it },
+                        singleLine = true,
+                        textStyle = TextStyle(color = TextMain, fontSize = 16.sp, fontWeight = FontWeight.Medium, fontFamily = EmeryFont),
+                        cursorBrush = SolidColor(PhotoLight),
+                        modifier = Modifier.weight(1f).padding(start = 11.dp),
+                        decorationBox = { inner ->
+                            if (query.isEmpty()) Text("Buscar música, artista ou álbum", color = TextFaint, fontSize = 16.sp)
+                            inner()
+                        }
+                    )
+                }
             }
             Box(modifier = Modifier.weight(1f)) {
                 when {
@@ -397,20 +459,14 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                 MiniPlayer(
                     song = currentSong,
                     playing = playing,
+                    progress = if (durationMs > 0) (positionMs.toFloat() / durationMs).coerceIn(0f, 1f) else 0f,
                     onToggle = { if (playing) controller?.pause() else controller?.play() },
                     onNext = { controller?.seekToNextMediaItem() },
                     onOpen = { playerOpen = true }
                 )
             }
-            NavigationBar(containerColor = Color(0xFF0B0C0F)) {
-                Tab.entries.forEach { item ->
-                    NavigationBarItem(
-                        selected = tab == item && detail == null,
-                        onClick = { tab = item; detail = null },
-                        icon = { Icon(item.icon, contentDescription = item.label) },
-                        label = { Text(item.label, fontSize = 11.sp) }
-                    )
-                }
+            BottomBar(tab = tab, detailOpen = detail != null) { item ->
+                tab = item; detail = null
             }
         }
 
@@ -446,23 +502,55 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
 }
 
 @Composable
+private fun BottomBar(tab: Tab, detailOpen: Boolean, onSelect: (Tab) -> Unit) {
+    Column(modifier = Modifier.fillMaxWidth().background(Glass)) {
+        Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(Line))
+        Row(
+            modifier = Modifier.fillMaxWidth().navigationBarsPadding()
+                .padding(horizontal = 10.dp, vertical = 8.dp)
+        ) {
+            Tab.entries.forEach { item ->
+                val active = tab == item && !detailOpen
+                Column(
+                    modifier = Modifier.weight(1f).clip(RoundedCornerShape(16.dp))
+                        .clickable { onSelect(item) }.padding(vertical = 7.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    Icon(
+                        item.icon, item.label,
+                        tint = if (active) PhotoLight else TextFaint,
+                        modifier = Modifier.size(if (active) 25.dp else 23.dp)
+                    )
+                    Text(
+                        item.label,
+                        color = if (active) TextMain else TextFaint,
+                        fontSize = 11.sp, fontWeight = FontWeight.Bold, fontFamily = EmeryFont
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun Header(onSearch: () -> Unit, onSettings: () -> Unit) {
     Row(
-        modifier = Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 20.dp, vertical = 14.dp),
+        modifier = Modifier.fillMaxWidth().statusBarsPadding().height(62.dp).padding(horizontal = 20.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(
             buildAnnotatedString {
-                withStyle(SpanStyle(color = Color.White, fontWeight = FontWeight.Light)) { append("eme") }
+                withStyle(SpanStyle(color = TextMain, fontWeight = FontWeight.Light)) { append("eme") }
                 withStyle(SpanStyle(color = Blue, fontWeight = FontWeight.Medium)) { append("ry") }
-                withStyle(SpanStyle(color = Color.White)) { append(".") }
-                withStyle(SpanStyle(color = Muted, fontWeight = FontWeight.Light)) { append(" music") }
+                withStyle(SpanStyle(color = TextMain, fontWeight = FontWeight.Medium)) { append(".") }
+                withStyle(SpanStyle(color = Muted, fontWeight = FontWeight.Light, fontSize = 21.sp)) { append(" music") }
             },
-            fontSize = 24.sp,
+            fontSize = 26.sp, letterSpacing = (-0.9).sp, fontFamily = EmeryFont,
             modifier = Modifier.weight(1f)
         )
-        IconButton(onClick = onSearch) { Icon(Icons.Filled.Search, "Buscar", tint = Color.White) }
-        IconButton(onClick = onSettings) { Icon(Icons.Filled.Settings, "Configurações", tint = Color.White) }
+        IconButton(onClick = onSearch, modifier = Modifier.size(42.dp)) { Icon(Icons.Outlined.Search, "Buscar", tint = TextMain, modifier = Modifier.size(21.dp)) }
+        IconButton(onClick = onSettings, modifier = Modifier.size(42.dp)) { Icon(Icons.Outlined.Settings, "Configurações", tint = TextMain, modifier = Modifier.size(21.dp)) }
     }
 }
 
@@ -513,7 +601,7 @@ private fun SettingsScreen(onBack: () -> Unit, onFolder: () -> Unit, songCount: 
             OutlinedButton(onClick = onFolder) { Text("Pasta das músicas", color = Color.White) }
             Spacer(Modifier.height(28.dp))
             Text("Sobre", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
-            Text("emery. music 0.3.0, versão Kotlin.", color = Muted)
+            Text("emery. music 0.3.1, versão Kotlin.", color = Muted)
         }
     }
 }
@@ -534,20 +622,21 @@ private fun PlayButtons(onPlay: () -> Unit, onShuffle: () -> Unit) {
     ) {
         Button(
             onClick = onPlay,
-            modifier = Modifier.weight(1f).height(54.dp),
-            shape = RoundedCornerShape(28.dp),
-            colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = Color.Black)
+            modifier = Modifier.weight(1f).height(46.dp),
+            shape = RoundedCornerShape(999.dp),
+            colors = ButtonDefaults.buttonColors(containerColor = TextMain, contentColor = Bg)
         ) {
             Icon(Icons.Filled.PlayArrow, null)
-            Text(" Tocar")
+            Text(" Tocar", fontWeight = FontWeight.Bold, fontSize = 14.5.sp)
         }
         OutlinedButton(
             onClick = onShuffle,
-            modifier = Modifier.weight(1f).height(54.dp),
-            shape = RoundedCornerShape(28.dp)
+            modifier = Modifier.weight(1f).height(46.dp),
+            shape = RoundedCornerShape(999.dp),
+            colors = ButtonDefaults.outlinedButtonColors(containerColor = SurfaceSoft, contentColor = TextMain)
         ) {
             Icon(Icons.Filled.Shuffle, null, tint = Color.White)
-            Text(" Aleatório", color = Color.White)
+            Text(" Aleatório", color = TextMain, fontWeight = FontWeight.Bold, fontSize = 14.5.sp)
         }
     }
 }
@@ -561,37 +650,37 @@ private fun SongRow(
     onPlay: () -> Unit
 ) {
     Row(
-        modifier = Modifier.fillMaxWidth().clickable { onPlay() }.padding(horizontal = 20.dp, vertical = 8.dp),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp).clip(RoundedCornerShape(16.dp)).clickable { onPlay() }.padding(horizontal = 8.dp, vertical = 7.dp).height(52.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         AsyncImage(
             model = song.albumArtUri,
             contentDescription = null,
             contentScale = ContentScale.Crop,
-            modifier = Modifier.size(54.dp).clip(RoundedCornerShape(10.dp)).background(Card)
+            modifier = Modifier.size(52.dp).clip(RoundedCornerShape(12.dp)).background(SurfaceSoft2)
         )
-        Column(modifier = Modifier.weight(1f).padding(horizontal = 14.dp)) {
+        Column(modifier = Modifier.weight(1f).padding(horizontal = 13.dp)) {
             Text(
                 song.title,
-                color = if (current) Blue else Color.White,
-                fontSize = 16.sp,
+                color = if (current) PhotoLight else TextMain,
+                fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.15).sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
             Text(
                 "${song.artist} · ${song.album}",
                 color = Muted,
-                fontSize = 13.sp,
+                fontSize = 13.sp, fontWeight = FontWeight.Medium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
         }
-        Text(formatDuration(song.durationMs), color = Muted, fontSize = 13.sp)
+        Text(formatDuration(song.durationMs), color = TextFaint, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
         IconButton(onClick = onFavorite) {
             Icon(
                 if (favorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
                 "Favorito",
-                tint = if (favorite) Blue else Muted,
+                tint = if (favorite) PhotoLight else TextFaint,
                 modifier = Modifier.size(20.dp)
             )
         }
@@ -613,7 +702,7 @@ private fun SongList(
     LazyColumn(modifier = Modifier.fillMaxSize()) {
         item {
             Column(modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)) {
-                Text(title, color = Color.White, fontSize = 38.sp, fontWeight = FontWeight.Light)
+                Text(title, color = TextMain, fontSize = 38.sp, lineHeight = 46.sp, letterSpacing = (-1.1).sp, fontWeight = FontWeight.ExtraLight, fontFamily = EmeryFont)
                 if (subtitle != null) Text(subtitle, color = Muted)
             }
             if (onPlayAll != null && onShuffle != null && songs.isNotEmpty()) {
@@ -651,16 +740,19 @@ private fun HomeScreen(
         item {
             Text(
                 greeting,
-                color = Color.White,
-                fontSize = 38.sp,
-                fontWeight = FontWeight.Light,
+                color = TextMain,
+                fontSize = 32.sp,
+                lineHeight = 39.sp,
+                letterSpacing = (-1).sp,
+                fontWeight = FontWeight.ExtraLight,
+                fontFamily = EmeryFont,
                 modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)
             )
             Text(
                 "Álbuns",
                 color = Color.White,
-                fontSize = 22.sp,
-                fontWeight = FontWeight.SemiBold,
+                fontSize = 21.sp,
+                fontWeight = FontWeight.Bold, letterSpacing = (-0.4).sp,
                 modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)
             )
             LazyRow(contentPadding = PaddingValues(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -670,9 +762,9 @@ private fun HomeScreen(
                             model = song.albumArtUri,
                             contentDescription = song.album,
                             contentScale = ContentScale.Crop,
-                            modifier = Modifier.size(150.dp).clip(RoundedCornerShape(14.dp)).background(Card)
+                            modifier = Modifier.size(150.dp).clip(RoundedCornerShape(18.dp)).background(SurfaceSoft2)
                         )
-                        Text(song.album, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(song.album, color = TextMain, fontWeight = FontWeight.Bold, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(song.artist, color = Muted, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
@@ -680,8 +772,8 @@ private fun HomeScreen(
             Text(
                 "Artistas",
                 color = Color.White,
-                fontSize = 22.sp,
-                fontWeight = FontWeight.SemiBold,
+                fontSize = 21.sp,
+                fontWeight = FontWeight.Bold, letterSpacing = (-0.4).sp,
                 modifier = Modifier.padding(horizontal = 20.dp, vertical = 14.dp)
             )
             LazyRow(contentPadding = PaddingValues(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -691,15 +783,15 @@ private fun HomeScreen(
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                         ArtistPhoto(artist, Modifier.size(130.dp).clip(CircleShape))
-                        Text(artist, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(artist, color = TextMain, fontWeight = FontWeight.Bold, fontSize = 15.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
             }
             Text(
                 "Músicas",
                 color = Color.White,
-                fontSize = 22.sp,
-                fontWeight = FontWeight.SemiBold,
+                fontSize = 21.sp,
+                fontWeight = FontWeight.Bold, letterSpacing = (-0.4).sp,
                 modifier = Modifier.padding(horizontal = 20.dp, vertical = 14.dp)
             )
         }
@@ -724,7 +816,7 @@ private fun ArtistPhoto(artist: String, modifier: Modifier = Modifier) {
                 modifier = Modifier.fillMaxSize()
             )
         } else {
-            Icon(Icons.Filled.Person, artist, tint = Muted, modifier = Modifier.size(48.dp))
+            Icon(Icons.Outlined.Person, artist, tint = Muted, modifier = Modifier.size(48.dp))
         }
     }
 }
@@ -757,9 +849,9 @@ private fun AlbumsScreen(songs: List<Song>, onAlbum: (String) -> Unit) {
                         contentDescription = first.album,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxWidth().aspectRatio(1f)
-                            .clip(RoundedCornerShape(14.dp)).background(Card)
+                            .clip(RoundedCornerShape(18.dp)).background(SurfaceSoft2)
                     )
-                    Text(first.album, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(first.album, color = TextMain, fontWeight = FontWeight.Bold, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(
                         "${first.artist} · ${albumSongs.size} músicas",
                         color = Muted, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
@@ -793,9 +885,9 @@ private fun ArtistsScreen(songs: List<Song>, onArtist: (String) -> Unit) {
                 Column(modifier = Modifier.clickable { onArtist(artist) }) {
                     ArtistPhoto(
                         artist,
-                        Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(14.dp))
+                        Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(18.dp))
                     )
-                    Text(artist, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(artist, color = TextMain, fontWeight = FontWeight.Bold, fontSize = 15.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(
                         "${artistSongs.size} músicas · ${artistSongs.map { normalize(it.album) }.distinct().size} álbuns",
                         color = Muted, fontSize = 13.sp
@@ -814,26 +906,24 @@ private fun GenresScreen(songs: List<Song>, onGenre: (String) -> Unit) {
     LazyColumn(modifier = Modifier.fillMaxSize()) {
         item {
             Column(modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)) {
-                Text("Gêneros", color = Color.White, fontSize = 38.sp, fontWeight = FontWeight.Light)
+                Text("Gêneros", color = TextMain, fontSize = 38.sp, lineHeight = 46.sp, letterSpacing = (-1.1).sp, fontWeight = FontWeight.ExtraLight, fontFamily = EmeryFont)
                 Text("${genres.size} gêneros · ${songs.size} músicas", color = Muted)
             }
         }
         items(genres, key = { it.key }) { (genre, genreSongs) ->
             Row(
                 modifier = Modifier.fillMaxWidth().clickable { onGenre(genre) }
-                    .padding(horizontal = 20.dp, vertical = 16.dp),
+                    .padding(horizontal = 20.dp, vertical = 8.dp).height(40.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(genre, color = Color.White, fontSize = 18.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(
-                        "${genreSongs.size} músicas · ${formatTotalDuration(genreSongs.sumOf { it.durationMs })}",
-                        color = Muted, fontSize = 13.sp
-                    )
-                }
-                Text("›", color = Muted, fontSize = 24.sp)
+                Text(genre, color = TextMain, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                Text(
+                    "${genreSongs.size} músicas",
+                    color = Muted, fontSize = 13.5.sp, fontWeight = FontWeight.Medium
+                )
+                Text("›", color = TextFaint, fontSize = 18.sp, modifier = Modifier.padding(start = 8.dp))
             }
-            Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(Color(0xFF22242A)))
+            Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp).height(1.dp).background(Line))
         }
     }
 }
@@ -863,7 +953,7 @@ private fun ArtistScreen(
 
     LazyColumn(modifier = Modifier.fillMaxSize()) {
         item {
-            Box(modifier = Modifier.fillMaxWidth().height(430.dp)) {
+            Box(modifier = Modifier.fillMaxWidth().height(520.dp)) {
                 if (photos.isNotEmpty()) {
                     AsyncImage(
                         model = photos.first(),
@@ -886,8 +976,8 @@ private fun ArtistScreen(
                     modifier = Modifier.align(Alignment.TopStart).padding(12.dp)
                         .background(Color.Black.copy(alpha = 0.35f), CircleShape)
                 ) { Icon(Icons.Filled.ArrowBack, "Voltar", tint = Color.White) }
-                Column(modifier = Modifier.align(Alignment.BottomStart).padding(20.dp)) {
-                    Text(name, color = Color.White, fontSize = 42.sp, fontWeight = FontWeight.Bold)
+                Column(modifier = Modifier.align(Alignment.BottomStart).padding(start = 20.dp, end = 20.dp, bottom = 38.dp)) {
+                    Text(name, color = Color.White, fontSize = 46.sp, lineHeight = 50.sp, letterSpacing = (-1.6).sp, fontWeight = FontWeight.Bold)
                     Text(
                         "${artistSongs.firstOrNull()?.genre ?: ""} · ${artistSongs.size} músicas · ${albums.size} álbuns",
                         color = Color.White.copy(alpha = 0.85f)
@@ -901,7 +991,7 @@ private fun ArtistScreen(
                 )
             }
             Text(
-                "Álbuns", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.SemiBold,
+                "Álbuns", color = TextMain, fontSize = 21.sp, fontWeight = FontWeight.Bold,
                 modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp)
             )
             LazyRow(contentPadding = PaddingValues(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -911,15 +1001,15 @@ private fun ArtistScreen(
                             model = song.albumArtUri,
                             contentDescription = song.album,
                             contentScale = ContentScale.Crop,
-                            modifier = Modifier.size(150.dp).clip(RoundedCornerShape(14.dp)).background(Card)
+                            modifier = Modifier.size(150.dp).clip(RoundedCornerShape(18.dp)).background(SurfaceSoft2)
                         )
-                        Text(song.album, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(song.album, color = TextMain, fontWeight = FontWeight.Bold, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         if (song.year > 0) Text(song.year.toString(), color = Muted, fontSize = 13.sp)
                     }
                 }
             }
             Text(
-                "Músicas", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.SemiBold,
+                "Músicas", color = TextMain, fontSize = 21.sp, fontWeight = FontWeight.Bold,
                 modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp)
             )
         }
@@ -930,16 +1020,16 @@ private fun ArtistScreen(
             val bio = biography
             if (!bio.isNullOrBlank()) {
                 Column(modifier = Modifier.padding(20.dp)) {
-                    Text("Sobre", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
+                    Text("Sobre", color = TextMain, fontSize = 21.sp, fontWeight = FontWeight.Bold)
                     Spacer(Modifier.height(10.dp))
                     Box(
                         modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp))
-                            .background(Card).clickable { expanded = !expanded }.padding(18.dp)
+                            .background(SurfaceSoft).border(1.dp, Line, RoundedCornerShape(22.dp)).clickable { expanded = !expanded }.padding(20.dp)
                     ) {
                         Column {
                             Text(
                                 bio,
-                                color = Color(0xFFD6D9DE),
+                                color = Muted, fontSize = 15.5.sp, lineHeight = 26.sp, fontWeight = FontWeight.Medium,
                                 maxLines = if (expanded) Int.MAX_VALUE else 4,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -983,10 +1073,10 @@ private fun AlbumScreen(
                     model = first.albumArtUri,
                     contentDescription = first.album,
                     contentScale = ContentScale.Crop,
-                    modifier = Modifier.size(260.dp).clip(RoundedCornerShape(18.dp)).background(Card)
+                    modifier = Modifier.size(264.dp).clip(RoundedCornerShape(22.dp)).background(SurfaceSoft2)
                 )
                 Spacer(Modifier.height(18.dp))
-                Text(first.album, color = Color.White, fontSize = 28.sp, fontWeight = FontWeight.SemiBold)
+                Text(first.album, color = TextMain, fontSize = 32.sp, lineHeight = 39.sp, letterSpacing = (-0.9).sp, fontWeight = FontWeight.Light)
                 Text(
                     first.artist, color = Blue, fontSize = 17.sp,
                     modifier = Modifier.clickable { onArtist(first.artist) }.padding(6.dp)
@@ -1063,32 +1153,78 @@ private fun GenreScreen(
 private fun MiniPlayer(
     song: Song,
     playing: Boolean,
+    progress: Float,
     onToggle: () -> Unit,
     onNext: () -> Unit,
     onOpen: () -> Unit
 ) {
-    Row(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)
-            .clip(RoundedCornerShape(16.dp)).background(Color(0xFF1B1D23))
-            .clickable { onOpen() }.padding(10.dp),
-        verticalAlignment = Alignment.CenterVertically
+    Box(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)
+            .clip(RoundedCornerShape(20.dp))
+            .background(PhotoColor.copy(alpha = 0.34f))
+            .background(Glass.copy(alpha = 0.72f))
+            .border(1.dp, Line, RoundedCornerShape(20.dp))
+            .clickable { onOpen() }
     ) {
-        AsyncImage(
-            model = song.albumArtUri,
-            contentDescription = null,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier.size(50.dp).clip(RoundedCornerShape(10.dp)).background(Card)
+        Box(
+            modifier = Modifier.fillMaxWidth(progress.coerceIn(0f, 1f)).height(2.5.dp)
+                .align(Alignment.TopStart).background(PhotoLight, RoundedCornerShape(999.dp))
         )
-        Column(modifier = Modifier.weight(1f).padding(horizontal = 12.dp)) {
-            Text(song.title, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(song.artist, color = Muted, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(start = 9.dp, end = 10.dp, top = 9.dp, bottom = 9.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            AsyncImage(
+                model = song.albumArtUri, contentDescription = null, contentScale = ContentScale.Crop,
+                modifier = Modifier.size(50.dp).clip(RoundedCornerShape(13.dp)).background(SurfaceSoft2)
+            )
+            Column(modifier = Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                Text(song.title, color = TextMain, fontSize = 15.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(song.artist, color = Muted, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            IconButton(onClick = onToggle, modifier = Modifier.size(46.dp)) {
+                OutlinePlayPause(playing, Modifier.size(22.dp))
+            }
+            IconButton(onClick = onNext, modifier = Modifier.size(46.dp)) {
+                OutlineSkip(next = true, modifier = Modifier.size(22.dp))
+            }
         }
-        IconButton(onClick = onToggle) {
-            Icon(if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow, "Tocar ou pausar", tint = Color.White)
+    }
+}
+
+@Composable
+private fun OutlinePlayPause(playing: Boolean, modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier) {
+        val stroke = size.minDimension * 0.09f
+        if (playing) {
+            drawLine(Color.White, Offset(size.width * 0.34f, size.height * 0.18f), Offset(size.width * 0.34f, size.height * 0.82f), stroke, StrokeCap.Round)
+            drawLine(Color.White, Offset(size.width * 0.66f, size.height * 0.18f), Offset(size.width * 0.66f, size.height * 0.82f), stroke, StrokeCap.Round)
+        } else {
+            val path = Path().apply {
+                moveTo(size.width * 0.30f, size.height * 0.16f)
+                lineTo(size.width * 0.82f, size.height * 0.50f)
+                lineTo(size.width * 0.30f, size.height * 0.84f)
+                close()
+            }
+            drawPath(path, Color.White, style = Stroke(width = stroke, join = StrokeJoin.Round))
         }
-        IconButton(onClick = onNext) {
-            Icon(Icons.Filled.SkipNext, "Próxima", tint = Color.White)
+    }
+}
+
+@Composable
+private fun OutlineSkip(next: Boolean, modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier) {
+        val stroke = size.minDimension * 0.085f
+        val dir = if (next) 1f else -1f
+        fun x(v: Float) = if (next) size.width * v else size.width * (1f - v)
+        val path = Path().apply {
+            moveTo(x(0.18f), size.height * 0.20f)
+            lineTo(x(0.62f), size.height * 0.50f)
+            lineTo(x(0.18f), size.height * 0.80f)
+            close()
         }
+        drawPath(path, Color.White, style = Stroke(width = stroke, join = StrokeJoin.Round))
+        drawLine(Color.White, Offset(x(0.78f), size.height * 0.20f), Offset(x(0.78f), size.height * 0.80f), stroke, StrokeCap.Round)
     }
 }
 
@@ -1169,9 +1305,9 @@ private fun PlayerScreen(
             modifier = Modifier.fillMaxSize().background(
                 Brush.verticalGradient(
                     listOf(
-                        Color.Black.copy(alpha = 0.28f),
+                        PhotoColor.copy(alpha = 0.30f),
                         Color.Transparent,
-                        Color.Black.copy(alpha = 0.72f)
+                        Color.Black.copy(alpha = 0.88f)
                     )
                 )
             )
@@ -1185,8 +1321,9 @@ private fun PlayerScreen(
             ) {
                 Text(
                     "${song.artist}  •  ${song.title}",
-                    color = Color.White.copy(alpha = 0.92f),
-                    fontSize = 17.sp
+                    color = Color.White.copy(alpha = 0.94f),
+                    fontSize = 26.sp, lineHeight = 36.sp, fontWeight = FontWeight.Light, letterSpacing = (-0.4).sp,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis
                 )
             }
             return@Box
@@ -1209,9 +1346,9 @@ private fun PlayerScreen(
                 }
                 IconButton(onClick = onFavorite) {
                     Icon(
-                        if (favorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
+                        if (favorite) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
                         "Favorito",
-                        tint = if (favorite) Blue else Color.White
+                        tint = Color.White
                     )
                 }
             }
@@ -1222,89 +1359,115 @@ private fun PlayerScreen(
                 Box(
                     modifier = Modifier.weight(1f).fillMaxWidth()
                         .clickable { interfaceVisible = false }
-                        .padding(horizontal = 24.dp),
-                    contentAlignment = Alignment.CenterStart
+                        .padding(horizontal = 22.dp, vertical = 6.dp),
+                    contentAlignment = Alignment.BottomStart
                 ) {
                     Column {
                         Text(
                             song.artist.uppercase(),
                             color = Color.White.copy(alpha = 0.88f),
-                            fontSize = 15.sp,
-                            letterSpacing = 4.sp,
+                            fontSize = 13.sp, fontWeight = FontWeight.Bold,
+                            letterSpacing = 4.4.sp,
                             modifier = Modifier.clickable { onArtist() }.padding(vertical = 6.dp)
                         )
                         Text(
                             song.title,
                             color = Color.White,
-                            fontSize = 52.sp,
-                            lineHeight = 56.sp,
-                            fontWeight = FontWeight.Light
+                            fontSize = 54.sp,
+                            lineHeight = 62.sp,
+                            letterSpacing = (-1.7).sp,
+                            fontWeight = FontWeight.ExtraLight,
+                            fontFamily = EmeryFont
                         )
                         Text(
                             listOf(song.album, if (song.year > 0) song.year.toString() else "")
                                 .filter { it.isNotBlank() }.joinToString(" · "),
-                            color = Color.White.copy(alpha = 0.82f),
-                            fontSize = 16.sp,
-                            modifier = Modifier.padding(top = 10.dp)
+                            color = Color.White.copy(alpha = 0.78f),
+                            fontSize = 15.sp, fontWeight = FontWeight.Medium,
+                            modifier = Modifier.padding(top = 15.dp)
                         )
                     }
                 }
             }
 
-            Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 18.dp)) {
+            Column(
+                modifier = Modifier.fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(start = 22.dp, end = 22.dp, top = 28.dp, bottom = 18.dp)
+            ) {
                 var seeking by remember(song.id) { mutableStateOf<Float?>(null) }
                 val progress = seeking ?: if (durationMs > 0) {
                     (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
                 } else 0f
-                Slider(
-                    value = progress,
-                    onValueChange = { seeking = it },
-                    onValueChangeFinished = {
-                        seeking?.let { onSeek((it * durationMs).toLong()) }
-                        seeking = null
-                    },
-                    colors = SliderDefaults.colors(
-                        thumbColor = Color.White,
-                        activeTrackColor = Color.White,
-                        inactiveTrackColor = Color.White.copy(alpha = 0.35f)
-                    )
-                )
+                // Barra fina aprovada: trilho de 2dp, preenchido branco e bolinha de 9dp.
+                Box(
+                    modifier = Modifier.fillMaxWidth().height(26.dp)
+                        .pointerInput(durationMs) {
+                            detectTapGestures { offset ->
+                                if (durationMs > 0) onSeek((offset.x / size.width * durationMs).toLong())
+                            }
+                        }
+                        .pointerInput(durationMs) {
+                            detectHorizontalDragGestures(
+                                onDragStart = { seeking = (it.x / size.width).coerceIn(0f, 1f) },
+                                onHorizontalDrag = { change, _ ->
+                                    seeking = (change.position.x / size.width).coerceIn(0f, 1f)
+                                },
+                                onDragEnd = {
+                                    seeking?.let { onSeek((it * durationMs).toLong()) }
+                                    seeking = null
+                                },
+                                onDragCancel = { seeking = null }
+                            )
+                        },
+                    contentAlignment = Alignment.CenterStart
+                ) {
+                    Box(modifier = Modifier.fillMaxWidth().height(2.dp).clip(RoundedCornerShape(999.dp)).background(Color.White.copy(alpha = 0.30f)))
+                    Box(modifier = Modifier.fillMaxWidth(progress).height(2.dp).clip(RoundedCornerShape(999.dp)).background(Color.White.copy(alpha = 0.95f)))
+                    Box(
+                        modifier = Modifier.fillMaxWidth(progress).height(9.dp),
+                        contentAlignment = Alignment.CenterEnd
+                    ) {
+                        Box(modifier = Modifier.size(9.dp).clip(CircleShape).background(Color.White))
+                    }
+                }
                 Row(modifier = Modifier.fillMaxWidth()) {
-                    Text(formatDuration(positionMs), color = Color.White.copy(alpha = 0.85f), fontSize = 13.sp)
+                    Text(formatDuration((progress * durationMs).toLong()), color = Color.White.copy(alpha = 0.78f), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                     Spacer(Modifier.weight(1f))
                     Text(
-                        "-" + formatDuration((durationMs - positionMs).coerceAtLeast(0)),
-                        color = Color.White.copy(alpha = 0.85f), fontSize = 13.sp
+                        "-" + formatDuration((durationMs - progress * durationMs).toLong().coerceAtLeast(0)),
+                        color = Color.White.copy(alpha = 0.78f), fontSize = 12.sp, fontWeight = FontWeight.SemiBold
                     )
                 }
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                    modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    IconButton(onClick = onShuffle) {
-                        Icon(Icons.Filled.Shuffle, "Aleatório", tint = if (shuffle) Blue else Color.White)
+                    Box(contentAlignment = Alignment.BottomCenter) {
+                        IconButton(onClick = onShuffle, modifier = Modifier.size(54.dp)) {
+                            Icon(Icons.Outlined.Shuffle, "Aleatório", tint = Color.White.copy(alpha = if (shuffle) 1f else 0.72f), modifier = Modifier.size(20.dp))
+                        }
+                        if (shuffle) Box(modifier = Modifier.size(4.dp).offset(y = (-6).dp).clip(CircleShape).background(Blue))
                     }
-                    IconButton(onClick = onPrevious) {
-                        Icon(Icons.Filled.SkipPrevious, "Anterior", tint = Color.White, modifier = Modifier.size(42.dp))
+                    IconButton(onClick = onPrevious, modifier = Modifier.size(54.dp)) {
+                        OutlineSkip(next = false, modifier = Modifier.size(25.dp))
                     }
-                    IconButton(onClick = onToggle, modifier = Modifier.size(76.dp)) {
-                        Icon(
-                            if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                            "Tocar ou pausar",
-                            tint = Color.White,
-                            modifier = Modifier.size(64.dp)
-                        )
+                    IconButton(onClick = onToggle, modifier = Modifier.size(68.dp)) {
+                        OutlinePlayPause(playing, Modifier.size(38.dp))
                     }
-                    IconButton(onClick = onNext) {
-                        Icon(Icons.Filled.SkipNext, "Próxima", tint = Color.White, modifier = Modifier.size(42.dp))
+                    IconButton(onClick = onNext, modifier = Modifier.size(54.dp)) {
+                        OutlineSkip(next = true, modifier = Modifier.size(25.dp))
                     }
-                    IconButton(onClick = onRepeat) {
-                        Icon(
-                            Icons.Filled.Repeat,
-                            "Repetir",
-                            tint = if (repeat != Player.REPEAT_MODE_OFF) Blue else Color.White
-                        )
+                    Box(contentAlignment = Alignment.BottomCenter) {
+                        IconButton(onClick = onRepeat, modifier = Modifier.size(54.dp)) {
+                            Icon(Icons.Outlined.Repeat, "Repetir", tint = Color.White.copy(alpha = if (repeat != Player.REPEAT_MODE_OFF) 1f else 0.72f), modifier = Modifier.size(20.dp))
+                        }
+                        if (repeat == Player.REPEAT_MODE_ONE) {
+                            Text("1", color = Blue, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold,
+                                modifier = Modifier.align(Alignment.TopEnd).offset(x = (-8).dp, y = 7.dp))
+                        }
+                        if (repeat != Player.REPEAT_MODE_OFF) Box(modifier = Modifier.size(4.dp).offset(y = (-6).dp).clip(CircleShape).background(Blue))
                     }
                 }
             }
@@ -1344,8 +1507,8 @@ private fun LyricsView(song: Song, positionMs: Long, modifier: Modifier = Modifi
         }
         else -> LazyColumn(
             state = listState,
-            modifier = modifier.fillMaxWidth(),
-            contentPadding = PaddingValues(horizontal = 26.dp, vertical = 90.dp),
+            modifier = modifier.fillMaxWidth().background(Brush.verticalGradient(listOf(PhotoColor.copy(alpha=0.55f), Bg.copy(alpha=0.72f), Bg))),
+            contentPadding = PaddingValues(horizontal = 22.dp, vertical = 90.dp),
             verticalArrangement = Arrangement.spacedBy(22.dp)
         ) {
             itemsIndexed(loaded, key = { index, line -> "$index-${line.timeMs}" }) { index, line ->
