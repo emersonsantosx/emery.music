@@ -28,6 +28,11 @@
     </js-module>
 
     <platform name="android">
+        <config-file target="res/xml/config.xml" parent="/*">
+            <feature name="EmeryMusic">
+                <param name="android-package" value="com.emery.music.EmeryMusicPlugin" />
+            </feature>
+        </config-file>
         <config-file target="AndroidManifest.xml" parent="/*">
             <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
             <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
