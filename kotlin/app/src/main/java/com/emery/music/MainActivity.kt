@@ -100,12 +100,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.drawscope.Stroke as DrawStroke
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.vector.PathParser
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.lerp
@@ -1408,7 +1411,7 @@ private fun SettingsScreen(
                         },
                         fontSize = 34.sp, letterSpacing = (-1.19).sp, fontFamily = EmeryFont
                     )
-                    Text("Versão 0.3.8", color = c.muted, fontSize = 13.5.sp, fontWeight = FontWeight.Medium, fontFamily = EmeryFont, modifier = Modifier.padding(top = 10.dp))
+                    Text("Versão 0.3.9", color = c.muted, fontSize = 13.5.sp, fontWeight = FontWeight.Medium, fontFamily = EmeryFont, modifier = Modifier.padding(top = 10.dp))
                 }
             }
         }
@@ -2661,7 +2664,26 @@ private fun PlayerScreen(
                 Box(
                     modifier = Modifier.fillMaxSize()
                         .alpha(lyricsBgAlpha)
-                        .graphicsLayer { translationY = (1f - lyricsBgAlpha) * 42f }
+                        .graphicsLayer {
+                            translationY = (1f - lyricsBgAlpha) * 42f
+                            // Mascara do topo na propria letra: o texto
+                            // desvanece sem retangulo preto sobre o fundo.
+                            // O veu antigo comecava de repente logo abaixo
+                            // do cabecalho e desenhava a linha de corte do
+                            // print, com controles visiveis e ocultos.
+                            compositingStrategy = CompositingStrategy.Offscreen
+                        }
+                        .drawWithContent {
+                            drawContent()
+                            drawRect(
+                                brush = Brush.verticalGradient(
+                                    colors = listOf(Color.Transparent, Color.Black),
+                                    startY = 0f,
+                                    endY = 92.dp.toPx()
+                                ),
+                                blendMode = BlendMode.DstIn
+                            )
+                        }
                 ) {
                     LyricsView(
                         song = song, pb = pb, contrast = contrast,
@@ -2674,18 +2696,10 @@ private fun PlayerScreen(
                 }
             }
             if (lyricsOpen) {
-                // Desvanecimento das bordas da letra: a linha some
-                // suave em cima e embaixo, atras dos controles, sem
-                // o corte seco de antes em nenhuma das duas pontas.
-                Box(
-                    modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth().height(76.dp)
-                        .background(
-                            Brush.verticalGradient(
-                                0f to Color.Black.copy(alpha = 0.42f),
-                                1f to Color.Transparent
-                            )
-                        )
-                )
+                // Embaixo o veu comeca transparente, sem emenda. Em
+                // cima nao ha veu: quem desvanece e a propria letra,
+                // pela mascara acima, para nao nascer linha nenhuma
+                // entre o cabecalho e a lista.
                 Box(
                     modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(196.dp)
                         .background(
