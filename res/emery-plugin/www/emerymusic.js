@@ -23,6 +23,7 @@ module.exports = {
   abrirConfiguracoes: function () { return chamar("openSettings"); },
   /* Lista as musicas do aparelho com metadados e capa do album. */
   listarMusicas: function () { return chamar("listSongs"); },
+  capa: function (albumId, musicaId) { return chamar("cover", [albumId, musicaId]); },
   /* Toca a faixa: { id, uri, titulo, artista, album, capa, duracao }. */
   tocar: function (faixa) { return chamar("play", [faixa]); },
   pausar: function () { return chamar("pause"); },

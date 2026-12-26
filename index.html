@@ -1728,6 +1728,7 @@
           pedirPermissaoNotificacao: function () { return chamar("requestNotification"); },
           abrirConfiguracoes: function () { return chamar("openSettings"); },
           listarMusicas: function () { return chamar("listSongs"); },
+          capa: function (albumId, musicaId) { return chamar("cover", [albumId, musicaId]); },
           tocar: function (faixa) { return chamar("play", [faixa]); },
           pausar: function () { return chamar("pause"); },
           retomar: function () { return chamar("resume"); },
@@ -1830,12 +1831,11 @@
             if (!alb) {
               alb = {
                 id: albumId, nome: nomeAlbum, artista: artistaId,
-                ano: ano, genero: genero, capa: linha.capa || ""
+                ano: ano, genero: genero, capa: "", mediaAlbumId: linha.albumId || 0, mediaMusicaId: linha.id || 0
               };
               albunsPorId[albumId] = alb;
               albuns.push(alb);
             }
-            if (!alb.capa && linha.capa) alb.capa = linha.capa;
             if (!alb.ano && ano) alb.ano = ano;
             if (!alb.genero && genero) alb.genero = genero;
 
@@ -1922,8 +1922,22 @@
         /* Capa e foto: a capa vem das tags do album, a foto do
            artista baixa uma vez e fica em cache. Sem foto, o fundo
            usa a capa desfocada, como combinado. */
+        var capasPedidas = {};
+        function pedirCapa(alb) {
+          if (!alb || alb.capa || capasPedidas[alb.id]) return;
+          capasPedidas[alb.id] = true;
+          var ponte = nativo();
+          if (!ponte || !ponte.capa) return;
+          ponte.capa(alb.mediaAlbumId || 0, alb.mediaMusicaId || 0).then(function (capa) {
+            if (!capa) return;
+            alb.capa = capa;
+            document.querySelectorAll('img[data-capa-album="' + alb.id + '"]').forEach(function (img) { img.src = capa; });
+            desenharInicio(); if (estado.telaAtual === 'musicas') desenharMusicas(); if (estado.telaAtual === 'albuns') desenharAlbuns(); if (estado.telaAtual === 'artistas') desenharArtistas(); desenharPlay();
+          }).catch(function () {});
+        }
         function capaDoAlbum(alb) {
           if (alb && alb.capa) return alb.capa;
+          pedirCapa(alb);
           var art = alb ? artista(alb.artista) : null;
           return (art && art.foto) || CAPA_RESERVA;
         }
@@ -2128,6 +2142,11 @@
               + "<p>Para mostrar a biblioteca, o emery. music precisa da sua permissão para ler os áudios do aparelho.</p>"
               + '<button class="botao-acao principal" type="button" data-permissao>Permitir acesso</button>'
               + '<div><button class="botao-acao" type="button" data-abrir-configuracoes style="margin-top:10px">Abrir configurações</button></div></div>';
+          }
+          if (bibliotecaEstado === "erro") {
+            return '<div class="busca-vazia"><div class="grande">A leitura demorou demais</div>'
+              + "<p>Não conseguimos ler suas músicas agora. Tente de novo.</p>"
+              + '<button class="botao-acao principal" type="button" data-recarregar>Tentar de novo</button></div>';
           }
           if (bibliotecaEstado === "sem-aparelho") {
             return '<div class="busca-vazia"><div class="grande">Sua biblioteca mora no aparelho</div>'
@@ -6340,6 +6359,13 @@
           }
           bibliotecaEstado = "carregando";
           desenharInicio();
+          var leituraConcluida = false;
+          setTimeout(function () {
+            if (!leituraConcluida && bibliotecaEstado === "carregando") {
+              bibliotecaEstado = "erro";
+              desenharInicio();
+            }
+          }, 20000);
           ponte.pedirPermissao().then(function (concedida) {
             if (!concedida) {
               bibliotecaEstado = "sem-permissao";
@@ -6351,9 +6377,11 @@
             }
             return ponte.listarMusicas();
           }).then(function (linhas) {
+            leituraConcluida = true;
             if (linhas) aplicarBiblioteca(linhas);
           }).catch(function () {
-            bibliotecaEstado = "vazia";
+            leituraConcluida = true;
+            bibliotecaEstado = "erro";
             desenharInicio();
           });
         }

@@ -56,6 +56,9 @@ public class EmeryMusicPlugin extends CordovaPlugin {
             case "listSongs":
                 cordova.getThreadPool().execute(() -> listarMusicas(retorno));
                 return true;
+            case "cover":
+                cordova.getThreadPool().execute(() -> capa(args, retorno));
+                return true;
             case "play":
                 tocar(args, retorno);
                 return true;
@@ -157,7 +160,6 @@ public class EmeryMusicPlugin extends CordovaPlugin {
     private void listarMusicas(CallbackContext retorno) {
         Context contexto = cordova.getActivity().getApplicationContext();
         JSONArray musicas = new JSONArray();
-        Map<Long, String> capas = new HashMap<>();
 
         boolean temGenero = Build.VERSION.SDK_INT >= 30;
         String[] colunas = temGenero
@@ -211,12 +213,6 @@ public class EmeryMusicPlugin extends CordovaPlugin {
                 long duracaoMs = cursor.getLong(iDuracao);
                 if (duracaoMs <= 0) continue;
 
-                String capa = capas.get(albumId);
-                if (capa == null) {
-                    capa = capaDoAlbum(contexto, albumId, id);
-                    capas.put(albumId, capa);
-                }
-
                 JSONObject musica = new JSONObject();
                 musica.put("id", id);
                 musica.put("titulo", limpar(cursor.getString(iTitulo)));
@@ -232,12 +228,23 @@ public class EmeryMusicPlugin extends CordovaPlugin {
                 musica.put("faixa", faixa >= 1000 ? faixa % 1000 : faixa);
                 musica.put("adicionadaEm", cursor.getLong(iAdicionada));
                 musica.put("uri", ContentUris.withAppendedId(colecao, id).toString());
-                musica.put("capa", capa);
                 musicas.put(musica);
             }
             retorno.success(musicas);
         } catch (Exception erro) {
             retorno.error("Nao foi possivel ler as musicas do aparelho.");
+        }
+    }
+
+    private void capa(JSONArray args, CallbackContext retorno) {
+        try {
+            long albumId = args.optLong(0, 0);
+            long musicaId = args.optLong(1, 0);
+            String capa = capaDoAlbum(
+                    cordova.getActivity().getApplicationContext(), albumId, musicaId);
+            retorno.success(capa == null ? "" : capa);
+        } catch (Exception erro) {
+            retorno.success("");
         }
     }
 
@@ -250,7 +257,7 @@ public class EmeryMusicPlugin extends CordovaPlugin {
     /**
      * Capa do album reduzida em data URI, pronta para o WebView.
      * content:// nao carrega dentro do WebView, entao a imagem vai
-     * embutida: no maximo 512px, JPEG, uma vez por album.
+     * embutida: no maximo 384px, JPEG, uma vez por album.
      */
     private String capaDoAlbum(Context contexto, long albumId, long musicaId) {
         Bitmap bitmap = null;
@@ -259,7 +266,7 @@ public class EmeryMusicPlugin extends CordovaPlugin {
                 Uri albumUri = ContentUris.withAppendedId(
                         MediaStore.Audio.Albums.EXTERNAL_CONTENT_URI, albumId);
                 bitmap = contexto.getContentResolver()
-                        .loadThumbnail(albumUri, new Size(512, 512), null);
+                        .loadThumbnail(albumUri, new Size(384, 384), null);
             } catch (Exception ignorado) {
                 bitmap = null;
             }
@@ -268,7 +275,7 @@ public class EmeryMusicPlugin extends CordovaPlugin {
                     Uri musicaUri = ContentUris.withAppendedId(
                             MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, musicaId);
                     bitmap = contexto.getContentResolver()
-                            .loadThumbnail(musicaUri, new Size(512, 512), null);
+                            .loadThumbnail(musicaUri, new Size(384, 384), null);
                 } catch (Exception ignorado) {
                     bitmap = null;
                 }
@@ -287,8 +294,8 @@ public class EmeryMusicPlugin extends CordovaPlugin {
         if (bitmap == null) return "";
 
         int maior = Math.max(bitmap.getWidth(), bitmap.getHeight());
-        if (maior > 512) {
-            float escala = 512f / maior;
+        if (maior > 384) {
+            float escala = 384f / maior;
             bitmap = Bitmap.createScaledBitmap(bitmap,
                     Math.max(1, Math.round(bitmap.getWidth() * escala)),
                     Math.max(1, Math.round(bitmap.getHeight() * escala)), true);
