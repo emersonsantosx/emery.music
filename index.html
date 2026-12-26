@@ -334,6 +334,27 @@
       .chip:active { transform: scale(.94); }
       .chip.ativo { background: var(--texto); color: var(--bg); border-color: var(--texto); }
 
+      /* Artistas: foto quadrada preenchendo o cartão, nome legível
+         abaixo. Dois por linha no celular. */
+      .grade-artistas-quadrados { display: grid; grid-template-columns: repeat(2, 1fr); gap: 22px 16px; }
+      .artista-quadrado { display: block; width: 100%; min-width: 0; text-align: left; transition: transform .12s ease; }
+      .artista-quadrado:active { transform: scale(.97); }
+      .artista-quadrado img {
+        width: 100%; aspect-ratio: 1; object-fit: cover; object-position: center 28%;
+        display: block; border-radius: 18px; box-shadow: 0 14px 34px rgba(0,0,0,.42);
+        background: var(--superficie2);
+      }
+      .artista-quadrado .nome {
+        display: block; margin-top: 11px; font-size: 15.5px; font-weight: 700;
+        letter-spacing: -0.012em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+      }
+      .artista-quadrado .quem { display: block; margin-top: 2px; font-size: 13px; font-weight: 500; color: var(--texto2); }
+      .lote-sentinela { grid-column: 1 / -1; height: 1px; }
+      .musica-linha, .album-card, .artista-card, .artista-quadrado { content-visibility: auto; }
+      .musica-linha { contain-intrinsic-size: auto 68px; }
+      .album-card, .artista-quadrado { contain-intrinsic-size: auto 230px; }
+      .artista-card { contain-intrinsic-size: auto 110px; }
+
       /* Lista de artistas */
       .artista-linha {
         display: flex; align-items: center; gap: 15px; width: 100%;
@@ -1730,6 +1751,8 @@
           listarMusicas: function () { return chamar("listSongs"); },
           selecionarPasta: function () { return chamar("pickFolder"); },
           capa: function (albumId, musicaId) { return chamar("cover", [albumId, musicaId]); },
+          fotoArtista: function (nome) { return chamar("artistPhoto", [nome]); },
+          fotosArtista: function (nome) { return chamar("artistPhotos", [nome]); },
           tocar: function (faixa) { return chamar("play", [faixa]); },
           pausar: function () { return chamar("pause"); },
           retomar: function () { return chamar("resume"); },
@@ -1756,6 +1779,22 @@
         var PLAYLISTS = [{ id: "favoritas", nome: "Favoritas" }];
         var RECENTES = [];
         var bibliotecaEstado = "carregando";
+        /* Índices da biblioteca: com milhares de músicas, procurar
+           artista, álbum ou música varrendo a lista inteira a cada
+           linha e a cada comparação da ordenação travava o aparelho.
+           Tudo que a interface consulta passa por estes mapas. */
+        var artistaPorId = {};
+        var albumPorId = {};
+        var musicaPorId = {};
+        var albunsPorArtista = {};
+        var musicasPorArtista = {};
+        var musicasPorAlbum = {};
+        var artistasOrdenados = [];
+        var albunsOrdenados = [];
+        var musicasRecentes = [];
+        var generosBiblioteca = ["Todas"];
+        var duracaoBiblioteca = "";
+        var cacheOrdenacao = {};
 
         /* Capa de reserva para album sem imagem nas tags: um campo
            de cor com a nota, no mesmo espirito das capas. */
@@ -1904,41 +1943,127 @@
           gravarLocal("emery-music:config", dados);
         }
 
-        function artista(id) { return ARTISTAS.filter(function (a) { return a.id === id; })[0]; }
-        function album(id) { return ALBUNS.filter(function (a) { return a.id === id; })[0]; }
-        function musica(id) { return MUSICAS.filter(function (m) { return m.id === id; })[0]; }
+        function artista(id) { return artistaPorId[id]; }
+        function album(id) { return albumPorId[id]; }
+        function musica(id) { return musicaPorId[id]; }
         function artistaDaMusica(m) {
-          return artista(m.artista) || artista(album(m.album).artista);
+          if (!m) return null;
+          return artistaPorId[m.artista]
+            || (albumPorId[m.album] ? artistaPorId[albumPorId[m.album].artista] : null);
         }
-        function musicasDoAlbum(id) {
-          return MUSICAS.filter(function (m) { return m.album === id; })
-            .sort(function (a, b) {
+        function musicasDoAlbum(id) { return musicasPorAlbum[id] || []; }
+        function musicasDoArtista(id) { return musicasPorArtista[id] || []; }
+        function indexarBiblioteca() {
+          artistaPorId = {}; albumPorId = {}; musicaPorId = {};
+          albunsPorArtista = {}; musicasPorArtista = {}; musicasPorAlbum = {};
+          cacheOrdenacao = {};
+          ARTISTAS.forEach(function (art) {
+            artistaPorId[art.id] = art;
+            art.qtdMusicas = 0; art.qtdAlbuns = 0;
+            albunsPorArtista[art.id] = [];
+            musicasPorArtista[art.id] = [];
+            art.busca = normalizar(art.nome + " " + (art.genero || ""));
+          });
+          ALBUNS.forEach(function (alb) {
+            albumPorId[alb.id] = alb;
+            musicasPorAlbum[alb.id] = [];
+            if (albunsPorArtista[alb.artista]) albunsPorArtista[alb.artista].push(alb);
+            var dono = artistaPorId[alb.artista];
+            if (dono) dono.qtdAlbuns += 1;
+            alb.busca = normalizar(alb.nome + " " + (dono ? dono.nome : "") + " " + (alb.ano || ""));
+          });
+          var generosVistos = {};
+          generosBiblioteca = ["Todas"];
+          MUSICAS.forEach(function (m) {
+            musicaPorId[m.id] = m;
+            if (musicasPorAlbum[m.album]) musicasPorAlbum[m.album].push(m);
+            if (musicasPorArtista[m.artista]) musicasPorArtista[m.artista].push(m);
+            var art = artistaPorId[m.artista];
+            if (art) art.qtdMusicas += 1;
+            var genero = m.genero || (art ? art.genero : "");
+            if (genero && !generosVistos[genero]) {
+              generosVistos[genero] = true;
+              generosBiblioteca.push(genero);
+            }
+            var alb = albumPorId[m.album];
+            m.busca = normalizar(m.titulo + " " + (art ? art.nome : "") + " "
+              + (alb ? alb.nome : "") + " " + genero);
+          });
+          Object.keys(musicasPorAlbum).forEach(function (id) {
+            musicasPorAlbum[id].sort(function (a, b) {
               return (a.faixa || 999) - (b.faixa || 999)
                 || a.titulo.localeCompare(b.titulo, "pt-BR");
             });
-        }
-        function musicasDoArtista(id) {
-          return MUSICAS.filter(function (m) { return m.artista === id; });
+          });
+          artistasOrdenados = ARTISTAS.slice().sort(function (a, b) {
+            return a.nome.localeCompare(b.nome, "pt-BR");
+          });
+          albunsOrdenados = ALBUNS.slice().sort(function (a, b) {
+            return a.nome.localeCompare(b.nome, "pt-BR");
+          });
+          musicasRecentes = MUSICAS.slice().sort(function (a, b) {
+            return (b.adicionadaEm || 0) - (a.adicionadaEm || 0);
+          }).slice(0, 6);
+          duracaoBiblioteca = duracaoTotal(MUSICAS);
         }
         /* Capa e foto: a capa vem das tags do album, a foto do
            artista baixa uma vez e fica em cache. Sem foto, o fundo
            usa a capa desfocada, como combinado. */
         var capasPedidas = {};
-        function pedirCapa(alb) {
-          if (!alb || alb.capa || capasPedidas[alb.id]) return;
-          capasPedidas[alb.id] = true;
+        var filaCapas = [];
+        var capasAtivas = 0;
+        function processarFilaCapas() {
+          while (capasAtivas < 4 && filaCapas.length) {
+            var alb = filaCapas.shift();
+            if (!alb || alb.capa || alb.semCapa) continue;
+            capasAtivas += 1;
+            (function (albumAtual) {
+              var ponte = nativo();
+              ponte.capa(albumAtual.mediaAlbumId || 0, albumAtual.mediaMusicaId || 0)
+                .then(function (capa) {
+                  capasAtivas -= 1;
+                  if (capa) {
+                    albumAtual.capa = capa;
+                    /* Só as imagens já na tela trocam. Nada de
+                       redesenhar a lista inteira a cada capa: com
+                       centenas de álbuns isso travava o aparelho. */
+                    document.querySelectorAll('img[data-capa-album="' + albumAtual.id + '"]')
+                      .forEach(function (img) {
+                        img.src = capa;
+                        img.removeAttribute("data-capa-pendente");
+                      });
+                    var tocando = atual();
+                    if (tocando && tocando.album === albumAtual.id) desenharAtual(false);
+                  } else {
+                    albumAtual.semCapa = true;
+                    var dono = artista(albumAtual.artista);
+                    if (dono && dono.foto) {
+                      document.querySelectorAll('img[data-capa-album="' + albumAtual.id + '"]')
+                        .forEach(function (img) { img.src = dono.foto; });
+                    }
+                  }
+                  processarFilaCapas();
+                }).catch(function () {
+                  capasAtivas -= 1;
+                  delete capasPedidas[albumAtual.id];
+                  processarFilaCapas();
+                });
+            })(alb);
+          }
+        }
+        function pedirCapa(alb, prioridade) {
+          if (!alb || alb.capa || alb.semCapa || capasPedidas[alb.id]) return;
           var ponte = nativo();
           if (!ponte || !ponte.capa) return;
-          ponte.capa(alb.mediaAlbumId || 0, alb.mediaMusicaId || 0).then(function (capa) {
-            if (!capa) return;
-            alb.capa = capa;
-            document.querySelectorAll('img[data-capa-album="' + alb.id + '"]').forEach(function (img) { img.src = capa; });
-            desenharInicio(); if (estado.telaAtual === 'musicas') desenharMusicas(); if (estado.telaAtual === 'albuns') desenharAlbuns(); if (estado.telaAtual === 'artistas') desenharArtistas(); desenharPlay();
-          }).catch(function () {});
+          capasPedidas[alb.id] = true;
+          if (prioridade) filaCapas.unshift(alb); else filaCapas.push(alb);
+          processarFilaCapas();
         }
+        /* Sem efeito colateral: quem só desenha não dispara leitura
+           de capa de centenas de álbuns. A capa é pedida quando a
+           linha entra perto da tela, pelo observador de imagens. */
         function capaDoAlbum(alb) {
           if (alb && alb.capa) return alb.capa;
-          pedirCapa(alb);
           var art = alb ? artista(alb.artista) : null;
           return (art && art.foto) || CAPA_RESERVA;
         }
@@ -1948,15 +2073,93 @@
         function fotoDoArtista(art) {
           if (art && art.foto) return art.foto;
           var alb = art ? albunsDoArtista(art.id)[0] : null;
-          return alb ? capaDoAlbum(alb) : CAPA_RESERVA;
+          return alb && alb.capa ? alb.capa : CAPA_RESERVA;
         }
+        var indiceFotoFundo = 0;
         function fotoFundoAtual() {
           var m = atual();
           if (!m) return CAPA_RESERVA;
           var art = artistaDaMusica(m);
+          if (art && art.fotosVerticais && art.fotosVerticais.length) {
+            return art.fotosVerticais[indiceFotoFundo % art.fotosVerticais.length];
+          }
           return (art && art.foto) || capaDaMusica(m);
         }
-        function albunsDoArtista(id) { return ALBUNS.filter(function (a) { return a.artista === id; }); }
+        function imgCapaAlbum(alb, alt) {
+          if (!alb) return '<img src="' + CAPA_RESERVA + '" alt="" loading="lazy" decoding="async" />';
+          return '<img data-capa-album="' + alb.id + '"'
+            + (alb.capa || alb.semCapa ? "" : ' data-capa-pendente="1"')
+            + ' src="' + capaDoAlbum(alb) + '" alt="' + escapar(alt || "") + '" loading="lazy" decoding="async" />';
+        }
+        function imgFotoArtista(art, alt) {
+          if (!art) return '<img src="' + CAPA_RESERVA + '" alt="" loading="lazy" decoding="async" />';
+          return '<img data-foto-artista="' + art.id + '"'
+            + (art.foto ? "" : ' data-foto-pendente="1"')
+            + ' src="' + fotoDoArtista(art) + '" alt="' + escapar(alt || ("Foto de " + art.nome)) + '" loading="lazy" decoding="async" />';
+        }
+        /* Capas e fotos só são pedidas quando a imagem se aproxima
+           da tela. Biblioteca grande não dispara centenas de
+           leituras nem de downloads de uma vez. */
+        var observadorImagens = null;
+        function garantirObservadorImagens() {
+          if (observadorImagens || !window.IntersectionObserver) return observadorImagens;
+          observadorImagens = new IntersectionObserver(function (entradas) {
+            entradas.forEach(function (entrada) {
+              if (!entrada.isIntersecting) return;
+              var img = entrada.target;
+              observadorImagens.unobserve(img);
+              if (img.hasAttribute("data-capa-pendente")) {
+                pedirCapa(album(img.getAttribute("data-capa-album")));
+              }
+              if (img.hasAttribute("data-foto-pendente")) {
+                buscarFotoArtista(artista(img.getAttribute("data-foto-artista")));
+              }
+            });
+          }, { root: document.getElementById("rolagem"), rootMargin: "700px 0px" });
+          return observadorImagens;
+        }
+        function observarImagens(raiz) {
+          var observador = garantirObservadorImagens();
+          var alvo = raiz || document;
+          var imagens = alvo.querySelectorAll("img[data-capa-pendente], img[data-foto-pendente]");
+          if (!observador) {
+            Array.prototype.forEach.call(imagens.slice ? imagens.slice(0, 40) : imagens, function (img) {
+              if (img.hasAttribute("data-capa-pendente")) pedirCapa(album(img.getAttribute("data-capa-album")));
+              if (img.hasAttribute("data-foto-pendente")) buscarFotoArtista(artista(img.getAttribute("data-foto-artista")));
+            });
+            return;
+          }
+          Array.prototype.forEach.call(imagens, function (img) { observador.observe(img); });
+        }
+        /* Listas em lotes: a primeira leva entra na hora e as
+           seguintes conforme a rolagem se aproxima do fim. Nunca
+           milhares de nós de uma vez. */
+        function montarEmLotes(container, itens, inicial, lote, desenharItem) {
+          if (!container) return;
+          if (container._loteObservador) container._loteObservador.disconnect();
+          var mostrados = Math.min(inicial, itens.length);
+          container.innerHTML = itens.slice(0, mostrados).map(desenharItem).join("")
+            + (mostrados < itens.length ? '<div class="lote-sentinela" aria-hidden="true"></div>' : "");
+          observarImagens(container);
+          if (mostrados >= itens.length) return;
+          var sentinela = container.querySelector(".lote-sentinela");
+          if (!window.IntersectionObserver || !sentinela) return;
+          var observador = new IntersectionObserver(function (entradas) {
+            if (!entradas.some(function (e) { return e.isIntersecting; })) return;
+            var proximo = Math.min(mostrados + lote, itens.length);
+            sentinela.insertAdjacentHTML("beforebegin",
+              itens.slice(mostrados, proximo).map(desenharItem).join(""));
+            mostrados = proximo;
+            observarImagens(container);
+            if (mostrados >= itens.length) {
+              observador.disconnect();
+              sentinela.remove();
+            }
+          }, { root: document.getElementById("rolagem"), rootMargin: "1200px 0px" });
+          container._loteObservador = observador;
+          observador.observe(sentinela);
+        }
+        function albunsDoArtista(id) { return albunsPorArtista[id] || []; }
         function formatar(segundos) {
           var m = Math.floor(segundos / 60);
           var s = Math.floor(segundos % 60);
@@ -2052,7 +2255,7 @@
           var alb = album(m.album);
           var numero = opcoes.numero
             ? '<span class="ordem">' + opcoes.numero + "</span>"
-            : '<img src="' + capaDaMusica(m) + '" alt="" loading="lazy" />';
+            : imgCapaAlbum(alb, "");
           var subtitulo = opcoes.semSubtitulo ? ""
             : opcoes.soArtista ? art.nome
             : opcoes.soAlbum ? alb.nome
@@ -2080,7 +2283,7 @@
           opcoes = opcoes || {};
           var art = artista(alb.artista);
           return '<button class="album-card" type="button" data-album="' + alb.id + '">'
-            + '<img src="' + capaDoAlbum(alb) + '" alt="Capa de ' + escapar(alb.nome) + '" loading="lazy" />'
+            + imgCapaAlbum(alb, "Capa de " + alb.nome)
             + '<span class="nome">' + escapar(alb.nome) + "</span>"
             + '<span class="quem">' + (opcoes.semArtista
                 ? (alb.ano || escapar(art.nome))
@@ -2089,8 +2292,16 @@
         }
         function cartaoArtista(art) {
           return '<button class="artista-card" type="button" data-artista="' + art.id + '">'
-            + '<img data-foto-artista="' + art.id + '" src="' + fotoDoArtista(art) + '" alt="Foto de ' + escapar(art.nome) + '" loading="lazy" />'
+            + imgFotoArtista(art)
             + '<span class="nome">' + escapar(art.nome) + "</span></button>";
+        }
+        function cartaoArtistaQuadrado(art) {
+          return '<button class="artista-quadrado" type="button" data-artista="' + art.id + '">'
+            + imgFotoArtista(art)
+            + '<span class="nome">' + escapar(art.nome) + "</span>"
+            + '<span class="quem">' + contagemMusicas(art.qtdMusicas || 0)
+            + " · " + (art.qtdAlbuns || 0) + ((art.qtdAlbuns || 0) === 1 ? " álbum" : " álbuns")
+            + "</span></button>";
         }
         function mosaicoPlaylist(pl, classe) {
           classe = classe || "playlist-capa";
@@ -2182,20 +2393,14 @@
           var recentes = recentesValidas.slice(0, 6).map(function (m, i) {
             var art = artistaDaMusica(m);
             return '<button class="recente-card' + (i >= 4 ? " so-desktop" : "") + '" type="button" data-musica="' + m.id + '">'
-              + '<img src="' + capaDaMusica(m) + '" alt="Capa de ' + escapar(album(m.album).nome) + '" loading="lazy" />'
+              + imgCapaAlbum(album(m.album), "Capa de " + album(m.album).nome)
               + '<span class="nome">' + escapar(m.titulo) + "</span>"
               + '<span class="quem">' + escapar(art.nome) + "</span></button>";
           }).join("");
-          var listaInicio = MUSICAS.slice()
-            .sort(function (a, b) { return (b.adicionadaEm || 0) - (a.adicionadaEm || 0); })
-            .slice(0, 6)
+          var listaInicio = musicasRecentes
             .map(function (m) { return linhaMusica(m); }).join("");
-          var albunsInicio = ALBUNS.slice()
-            .sort(function (a, b) { return a.nome.localeCompare(b.nome, "pt-BR"); })
-            .slice(0, 4);
-          var artistasInicio = ARTISTAS.slice()
-            .sort(function (a, b) { return a.nome.localeCompare(b.nome, "pt-BR"); })
-            .slice(0, 8);
+          var albunsInicio = albunsOrdenados.slice(0, 4);
+          var artistasInicio = artistasOrdenados.slice(0, 8);
           tela.innerHTML =
             '<h2 class="saudacao">' + saudacao() + "</h2>"
             + (recentes
@@ -2211,6 +2416,7 @@
             + '<div class="secao"><div class="secao-cabeca"><h3>Playlists</h3>'
             + '<button class="ver-todas" type="button" data-nova-playlist>Nova playlist</button></div>'
             + '<div class="grade-playlists">' + PLAYLISTS.map(cartaoPlaylist).join("") + "</div></div>";
+          observarImagens(tela);
         }
         var ORDENACOES = [
           { id: "titulo", nome: "Título" },
@@ -2231,33 +2437,35 @@
             return r || a.titulo.localeCompare(b.titulo, "pt-BR");
           });
         }
+        function musicasFiltradasOrdenadas() {
+          var chave = estado.ordenacao + "|" + estado.generoFiltro;
+          if (cacheOrdenacao[chave]) return cacheOrdenacao[chave];
+          var lista = estado.generoFiltro === "Todas" ? MUSICAS
+            : MUSICAS.filter(function (m) {
+                var art = artistaDaMusica(m);
+                return (m.genero || (art ? art.genero : "")) === estado.generoFiltro;
+              });
+          var ordenada = ordenarMusicas(lista);
+          cacheOrdenacao[chave] = ordenada;
+          return ordenada;
+        }
         function desenharMusicas(animarLista) {
+          var tela = document.getElementById("tela-musicas");
           if (bibliotecaVazia()) {
-            document.getElementById("tela-musicas").innerHTML =
-              '<h2 class="titulo-tela">Músicas</h2>' + htmlEstadoVazio();
+            tela.innerHTML = '<h2 class="titulo-tela">Músicas</h2>' + htmlEstadoVazio();
             return;
           }
-          var generos = ["Todas"];
-          MUSICAS.forEach(function (m) {
-            var genero = m.genero || artistaDaMusica(m).genero;
-            if (genero && generos.indexOf(genero) < 0) generos.push(genero);
-          });
-          if (generos.indexOf(estado.generoFiltro) < 0) estado.generoFiltro = "Todas";
-          var lista = MUSICAS.filter(function (m) {
-            return estado.generoFiltro === "Todas"
-              || (m.genero || artistaDaMusica(m).genero) === estado.generoFiltro;
-          });
-          var ordenada = ordenarMusicas(lista);
-          var ids = ordenada.map(function (m) { return m.id; }).join(",");
+          if (generosBiblioteca.indexOf(estado.generoFiltro) < 0) estado.generoFiltro = "Todas";
+          var ordenada = musicasFiltradasOrdenadas();
           var nomeOrdem = ORDENACOES.filter(function (o) { return o.id === estado.ordenacao; })[0].nome;
-          document.getElementById("tela-musicas").innerHTML =
+          tela.innerHTML =
             '<h2 class="titulo-tela">Músicas</h2>'
-            + '<p class="sub-tela">' + contagemMusicas(MUSICAS.length) + " · " + duracaoTotal(MUSICAS) + "</p>"
+            + '<p class="sub-tela">' + contagemMusicas(MUSICAS.length) + " · " + duracaoBiblioteca + "</p>"
             + '<div class="acoes-lista">'
-            + '<button class="botao-acao principal" type="button" data-tocar-lista="' + ids + '">' + ICONES.tocar + "Tocar tudo</button>"
-            + '<button class="botao-acao" type="button" data-aleatorio-lista="' + ids + '">' + ICONES.aleatorio + "Aleatório</button>"
+            + '<button class="botao-acao principal" type="button" data-tocar-tudo>' + ICONES.tocar + "Tocar tudo</button>"
+            + '<button class="botao-acao" type="button" data-aleatorio-tudo>' + ICONES.aleatorio + "Aleatório</button>"
             + "</div>"
-            + '<div class="chips">' + generos.map(function (g) {
+            + '<div class="chips">' + generosBiblioteca.map(function (g) {
                 return '<button class="chip' + (g === estado.generoFiltro ? " ativo" : "") + '" type="button" data-genero="' + escapar(g) + '">' + escapar(g) + "</button>";
               }).join("") + "</div>"
             + '<div class="linha-ordenar"><span class="contagem">'
@@ -2265,45 +2473,39 @@
                 : contagemMusicas(ordenada.length) + " · " + escapar(estado.generoFiltro))
             + '</span><button class="botao-ordenar" type="button" data-ordenar aria-label="Ordenar músicas">'
             + ICONES.ordenar + nomeOrdem + "</button></div>"
-            + '<div class="secao" style="margin-top:14px"><div class="lista-musicas">'
-            + ordenada.map(function (m) { return linhaMusica(m); }).join("")
-            + "</div></div>";
+            + '<div class="secao" style="margin-top:14px"><div class="lista-musicas" id="listaMusicas"></div></div>';
+          montarEmLotes(document.getElementById("listaMusicas"), ordenada, 60, 80,
+            function (m) { return linhaMusica(m); });
           if (animarLista) {
             entradaSuave(document.querySelector("#tela-musicas .lista-musicas"), 0);
           }
         }
         function desenharAlbuns() {
+          var tela = document.getElementById("tela-albuns");
           if (bibliotecaVazia()) {
-            document.getElementById("tela-albuns").innerHTML =
-              '<h2 class="titulo-tela">Álbuns</h2>' + htmlEstadoVazio();
+            tela.innerHTML = '<h2 class="titulo-tela">Álbuns</h2>' + htmlEstadoVazio();
             return;
           }
-          document.getElementById("tela-albuns").innerHTML =
+          tela.innerHTML =
             '<h2 class="titulo-tela">Álbuns</h2>'
             + '<p class="sub-tela">' + ALBUNS.length + " álbuns</p>"
-            + '<div class="secao"><div class="grade-albuns">'
-            + ALBUNS.slice().sort(function (a, b) { return a.nome.localeCompare(b.nome, "pt-BR"); })
-                .map(cartaoAlbum).join("") + "</div></div>";
+            + '<div class="secao"><div class="grade-albuns" id="gradeAlbuns"></div></div>';
+          montarEmLotes(document.getElementById("gradeAlbuns"), albunsOrdenados, 24, 24,
+            function (alb) { return cartaoAlbum(alb); });
         }
         function desenharArtistas() {
+          var tela = document.getElementById("tela-artistas");
           if (bibliotecaVazia()) {
-            document.getElementById("tela-artistas").innerHTML =
-              '<h2 class="titulo-tela">Artistas</h2>' + htmlEstadoVazio();
+            tela.innerHTML = '<h2 class="titulo-tela">Artistas</h2>' + htmlEstadoVazio();
             return;
           }
-          var linhas = ARTISTAS.slice().sort(function (a, b) { return a.nome.localeCompare(b.nome, "pt-BR"); }).map(function (art) {
-            var qtdMusicas = musicasDoArtista(art.id).length;
-            var qtdAlbuns = albunsDoArtista(art.id).length;
-            return '<button class="artista-linha" type="button" data-artista="' + art.id + '">'
-              + '<img data-foto-artista="' + art.id + '" src="' + fotoDoArtista(art) + '" alt="Foto de ' + escapar(art.nome) + '" loading="lazy" />'
-              + '<span class="musica-textos"><span class="nome">' + escapar(art.nome) + "</span>"
-              + '<span class="quem">' + contagemMusicas(qtdMusicas) + " · " + qtdAlbuns + (qtdAlbuns === 1 ? " álbum" : " álbuns") + "</span></span>"
-              + '<span class="seta">' + ICONES.seta + "</span></button>";
-          }).join("");
-          document.getElementById("tela-artistas").innerHTML =
+          tela.innerHTML =
             '<h2 class="titulo-tela">Artistas</h2>'
             + '<p class="sub-tela">' + ARTISTAS.length + " artistas</p>"
-            + '<div class="secao" style="margin-top:24px">' + linhas + "</div>";
+            + '<div class="secao" style="margin-top:24px">'
+            + '<div class="grade-artistas-quadrados" id="gradeArtistas"></div></div>';
+          montarEmLotes(document.getElementById("gradeArtistas"), artistasOrdenados, 24, 24,
+            function (art) { return cartaoArtistaQuadrado(art); });
         }
         function desenharBusca(termo) {
           var tela = document.getElementById("tela-busca");
@@ -2321,7 +2523,8 @@
           entrada.addEventListener("input", function () {
             estado.buscaTermo = entrada.value;
             document.getElementById("campoBusca").classList.toggle("tem-texto", !!entrada.value);
-            desenharResultados(entrada.value);
+            clearTimeout(timerBusca);
+            timerBusca = setTimeout(function () { desenharResultados(entrada.value); }, 140);
           });
           entrada.addEventListener("keydown", function (evento) {
             if (evento.key === "Enter") entrada.blur();
@@ -2335,6 +2538,7 @@
           });
           desenharResultados(valor);
         }
+        var timerBusca = null;
         function desenharResultados(termo) {
           var caixa = document.getElementById("resultadosBusca");
           if (!caixa) return;
@@ -2353,45 +2557,45 @@
                   + "</div></div>"
                 : "")
               + '<div class="secao">' + cabecaSecao("Artistas")
-              + '<div class="grade-artistas">' + ARTISTAS.slice(0, 8).map(cartaoArtista).join("") + "</div></div>";
+              + '<div class="grade-artistas">' + artistasOrdenados.slice(0, 8).map(cartaoArtista).join("") + "</div></div>";
+            observarImagens(caixa);
             return;
           }
           var palavras = busca.split(/\s+/);
-          function combina(texto) {
-            var alvo = normalizar(texto);
+          function combina(alvo) {
             return palavras.every(function (palavra) { return alvo.indexOf(palavra) >= 0; });
           }
-          var musicasAchadas = MUSICAS.filter(function (m) {
-            return combina(m.titulo + " " + artistaDaMusica(m).nome + " "
-              + album(m.album).nome + " " + (m.genero || artistaDaMusica(m).genero));
-          });
-          var albunsAchados = ALBUNS.filter(function (a) {
-            return combina(a.nome + " " + artista(a.artista).nome + " " + a.ano);
-          });
-          var artistasAchados = ARTISTAS.filter(function (a) {
-            return combina(a.nome + " " + a.genero);
-          });
+          var musicasAchadas = MUSICAS.filter(function (m) { return combina(m.busca || ""); });
+          var albunsAchados = ALBUNS.filter(function (a) { return combina(a.busca || ""); });
+          var artistasAchados = ARTISTAS.filter(function (a) { return combina(a.busca || ""); });
           if (!musicasAchadas.length && !albunsAchados.length && !artistasAchados.length) {
             caixa.innerHTML = '<div class="busca-vazia"><div class="grande">Nenhum resultado</div>'
               + "<p>Nada encontrado para “" + escapar(termo.trim()) + "”.</p></div>";
             return;
           }
-          var html = "";
+          caixa.innerHTML =
+            (artistasAchados.length
+              ? '<div class="secao">' + cabecaSecao("Artistas")
+                + '<div class="grade-artistas" id="buscaArtistas"></div></div>' : "")
+            + (musicasAchadas.length
+              ? '<div class="secao">' + cabecaSecao("Músicas")
+                + '<div class="lista-musicas" id="buscaMusicas"></div></div>' : "")
+            + (albunsAchados.length
+              ? '<div class="secao">' + cabecaSecao("Álbuns")
+                + '<div class="grade-albuns" id="buscaAlbuns"></div></div>' : "");
           if (artistasAchados.length) {
-            html += '<div class="secao">' + cabecaSecao("Artistas")
-              + '<div class="grade-artistas">' + artistasAchados.map(cartaoArtista).join("") + "</div></div>";
+            montarEmLotes(document.getElementById("buscaArtistas"), artistasAchados, 24, 24,
+              function (art) { return cartaoArtista(art); });
           }
           if (musicasAchadas.length) {
-            html += '<div class="secao">' + cabecaSecao("Músicas")
-              + '<div class="lista-musicas">' + musicasAchadas.map(function (m) { return linhaMusica(m); }).join("") + "</div></div>";
+            montarEmLotes(document.getElementById("buscaMusicas"), musicasAchadas, 60, 80,
+              function (m) { return linhaMusica(m); });
           }
           if (albunsAchados.length) {
-            html += '<div class="secao">' + cabecaSecao("Álbuns")
-              + '<div class="grade-albuns">' + albunsAchados.map(cartaoAlbum).join("") + "</div></div>";
+            montarEmLotes(document.getElementById("buscaAlbuns"), albunsAchados, 24, 24,
+              function (alb) { return cartaoAlbum(alb); });
           }
-          caixa.innerHTML = html;
         }
-
         function acoesDetalhe(ids, larga) {
           return '<div class="acoes-lista' + (larga ? " larga" : "") + '">'
             + '<button class="botao-acao principal" type="button" data-tocar-lista="' + ids.join(",") + '">' + ICONES.tocar + "Tocar</button>"
@@ -2417,20 +2621,16 @@
             var lista = musicasDoAlbum(id);
             var generoAlbum = alb.genero || art.genero;
             html += '<div class="detalhe-hero album-hero">'
-              + '<img class="capa" src="' + capaDoAlbum(alb) + '" alt="Capa de ' + escapar(alb.nome) + '" />'
+              + imgCapaAlbum(alb, "Capa de " + alb.nome).replace("<img ", '<img class="capa" ')
               + "<h2>" + escapar(alb.nome) + "</h2>"
               + '<button class="artista-link" type="button" data-artista="' + art.id + '"'
               + ' aria-label="Ir para a página de ' + escapar(art.nome) + '">'
-              + '<img data-foto-artista="' + art.id + '" src="' + fotoDoArtista(art) + '" alt="" loading="lazy" />'
+              + imgFotoArtista(art, "")
               + "<span>" + escapar(art.nome) + "</span>" + ICONES.seta + "</button>"
               + '<p class="meta">' + [alb.ano, generoAlbum, contagemMusicas(lista.length), duracaoTotal(lista)].filter(Boolean).join(" · ") + "</p>"
               + acoesDetalhe(lista.map(function (m) { return m.id; }), true)
               + "</div>"
-              + '<div class="secao"><div class="lista-musicas lista-faixas">'
-              + lista.map(function (m, i) {
-                  return linhaMusica(m, { numero: i + 1, semSubtitulo: true, coracao: true });
-                }).join("")
-              + "</div></div>"
+              + '<div class="secao"><div class="lista-musicas lista-faixas" id="detalheMusicas"></div></div>'
               + '<div class="secao">' + cabecaSecao("Informações")
               + '<div class="info-cartao">'
               + (alb.ano ? linhaInfo("Lançamento", alb.ano) : "")
@@ -2446,7 +2646,7 @@
             buscarFotoArtista(artistaAtual);
             buscarBioArtista(artistaAtual);
             html += '<div class="artista-hero">'
-              + '<img class="artista-hero-foto" data-foto-artista="' + artistaAtual.id + '" src="' + fotoDoArtista(artistaAtual) + '" alt="Foto de ' + escapar(artistaAtual.nome) + '" />'
+              + imgFotoArtista(artistaAtual).replace("<img ", '<img class="artista-hero-foto" ')
               + '<div class="artista-topo-botoes">'
               + '<button class="artista-botao-topo" type="button" data-voltar aria-label="Voltar">'
               + '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 5-7 7 7 7"/></svg>'
@@ -2461,11 +2661,9 @@
               + acoesDetalhe(musicas.map(function (m) { return m.id; }), true)
               + "</div>"
               + '<div class="secao">' + cabecaSecao("Álbuns")
-              + '<div class="grade-albuns">'
-              + albuns.map(function (a) { return cartaoAlbum(a, { semArtista: true }); }).join("")
-              + "</div></div>"
+              + '<div class="grade-albuns" id="detalheAlbuns"></div></div>'
               + '<div class="secao">' + cabecaSecao("Músicas")
-              + '<div class="lista-musicas">' + musicas.map(function (m) { return linhaMusica(m, { soAlbum: true }); }).join("") + "</div></div>"
+              + '<div class="lista-musicas" id="detalheMusicas"></div></div>'
               + '<div class="secao">' + cabecaSecao("Sobre")
               + (artistaAtual.sobre
                 ? '<div class="sobre-cartao' + (sobreAberto ? " expandido" : "") + '">'
@@ -2506,9 +2704,7 @@
               + (listaPl.length ? acoesDetalhe(listaPl.map(function (m) { return m.id; })) : "")
               + "</div>"
               + (listaPl.length
-                  ? '<div class="secao"><div class="lista-musicas">'
-                    + listaPl.map(function (m) { return linhaMusica(m, { playlistId: pl.id }); }).join("")
-                    + "</div></div>"
+                  ? '<div class="secao"><div class="lista-musicas" id="detalheMusicas"></div></div>'
                   : '<div class="busca-vazia"><div class="grande">'
                     + (pl.id === "favoritas" ? "Nenhuma favorita ainda" : "Nenhuma música ainda")
                     + "</div><p>"
@@ -2518,6 +2714,27 @@
                     + "</p></div>");
           }
           tela.innerHTML = html;
+          observarImagens(tela);
+          var caixaMusicas = document.getElementById("detalheMusicas");
+          if (caixaMusicas) {
+            if (tipo === "album") {
+              var numeroFaixa = 0;
+              montarEmLotes(caixaMusicas, lista, 60, 80, function (m) {
+                numeroFaixa += 1;
+                return linhaMusica(m, { numero: numeroFaixa, semSubtitulo: true, coracao: true });
+              });
+            } else if (tipo === "artista") {
+              montarEmLotes(caixaMusicas, musicas, 60, 80, function (m) {
+                return linhaMusica(m, { soAlbum: true });
+              });
+              montarEmLotes(document.getElementById("detalheAlbuns"), albuns, 24, 24,
+                function (a) { return cartaoAlbum(a, { semArtista: true }); });
+            } else {
+              montarEmLotes(caixaMusicas, listaPl, 60, 80, function (m) {
+                return linhaMusica(m, { playlistId: pl.id });
+              });
+            }
+          }
           if (tipo === "artista") atualizarParalaxeArtista(true);
         }
 
@@ -2601,7 +2818,7 @@
             + '<div class="config-grupo"><h3>Sobre</h3><div class="config-cartao">'
             + '<div class="sobre-marca">'
             + '<div class="marca"><span class="leve">eme</span><span class="forte">ry</span><span class="ponto">.</span><span class="music">music</span></div>'
-            + "<p>Versão 0.2.1</p>"
+            + "<p>Versão 0.2.2</p>"
             + "</div>"
             + "</div></div>";
           ligarConfig();
@@ -3004,6 +3221,7 @@
                 && estado.tocando
                 && config.fotosFundo
                 && !document.body.classList.contains("letras-abertas")) {
+              indiceFotoFundo += 1;
               mostrarFoto(fotoFundoAtual(), true);
             }
           }, 8000);
@@ -3202,12 +3420,15 @@
           }
           estado.recentes = [id].concat(estado.recentes.filter(function (r) { return r !== id; })).slice(0, 8);
           salvarRecentes();
+          indiceFotoFundo = 0;
+          pedirCapa(album(musica(id).album), true);
           mostrarFoto(fotoFundoAtual());
           agendarFoto();
           desenharAtual(true);
-          desenharInicio();
+          if (estado.telaAtual === "inicio") desenharInicio();
           tocarNoNativo(atual());
-          buscarFotoArtista(artistaDaMusica(atual()));
+          buscarFotoArtista(artistaDaMusica(atual()), true);
+          buscarFotosVerticais(artistaDaMusica(atual()));
           buscarLetra(atual());
         }
         function proximaMusica(manual) {
@@ -3382,10 +3603,17 @@
           else estado.favoritas[id] = true;
           salvarFavoritas();
           desenharAtual();
-          desenharInicio();
-          desenharMusicas();
-          redesenharDetalheAtual();
-          if (document.getElementById("resultadosBusca")) desenharResultados(estado.buscaTermo);
+          Array.prototype.forEach.call(
+            document.querySelectorAll('[data-favorita="' + id + '"]'),
+            function (botao) {
+              botao.classList.toggle("favorita", !!estado.favoritas[id]);
+              botao.setAttribute("aria-pressed", String(!!estado.favoritas[id]));
+              botao.innerHTML = estado.favoritas[id] ? ICONES.coracao : ICONES.coracaoVazio;
+            });
+          if (estado.telaAtual === "detalhe" && detalheAtual
+              && detalheAtual.tipo === "playlist" && detalheAtual.id === "favoritas") {
+            redesenharDetalheAtual();
+          }
           if (estado.favoritas[id] && !prefereMovimentoReduzido()) {
             var alvos = [document.getElementById("btnFavorito")];
             Array.prototype.forEach.call(
@@ -5224,23 +5452,62 @@
         function atualizarFotoNosElementos(art) {
           Array.prototype.forEach.call(
             document.querySelectorAll('[data-foto-artista="' + art.id + '"]'),
-            function (img) { img.src = fotoDoArtista(art); });
+            function (img) {
+              img.src = fotoDoArtista(art);
+              img.removeAttribute("data-foto-pendente");
+            });
           var m = atual();
           if (m && artistaDaMusica(m).id === art.id) {
             mostrarFoto(fotoFundoAtual());
           }
-          if (detalheAtual && detalheAtual.tipo === "artista"
-              && detalheAtual.id === art.id
-              && estado.telaAtual === "detalhe") {
-            var rolagemAntes = rolagem.scrollTop;
-            desenharDetalhe("artista", art.id);
-            rolagem.scrollTop = rolagemAntes;
-          }
+          /* Sem redesenhar a página do artista inteira: a foto do
+             topo já trocou pelo seletor acima. */
         }
 
-        /* Foto do artista pela busca publica do Deezer, pelo nome.
-           Enquanto nao chega, quem aparece e a capa do album. */
-        function buscarFotoArtista(art) {
+        /* Foto quadrada do artista. A busca roda no plugin nativo:
+           o Deezer não manda cabeçalho CORS e o fetch do WebView
+           era bloqueado, por isso a foto nunca chegava. O nativo
+           baixa uma vez, recorta quadrada, guarda em arquivo no
+           aparelho e devolve pronta, sem internet nas próximas. */
+        var filaFotosArtista = [];
+        var fotosArtistaAtivas = 0;
+        function processarFilaFotosArtista() {
+          while (fotosArtistaAtivas < 3 && filaFotosArtista.length) {
+            var art = filaFotosArtista.shift();
+            if (!art || art.foto) { delete buscandoFoto[art && art.id]; continue; }
+            fotosArtistaAtivas += 1;
+            (function (artistaAtual) {
+              var chave = "emery-music:foto:" + slugTexto(artistaAtual.nome);
+              var ponte = nativo();
+              var pedido = ponte && ponte.fotoArtista
+                ? ponte.fotoArtista(artistaAtual.nome)
+                : Promise.reject(new Error("sem nativo"));
+              pedido.then(function (dados) {
+                fotosArtistaAtivas -= 1;
+                delete buscandoFoto[artistaAtual.id];
+                if (dados) {
+                  artistaAtual.foto = dados;
+                  artistaAtual.fotos = [dados];
+                  atualizarFotoNosElementos(artistaAtual);
+                } else {
+                  /* Buscou e não achou: reserva é a capa do álbum. */
+                  gravarLocal(chave + ":sem", Date.now());
+                  var alb = albunsDoArtista(artistaAtual.id)[0];
+                  if (alb) pedirCapa(alb);
+                  Array.prototype.forEach.call(
+                    document.querySelectorAll('[data-foto-artista="' + artistaAtual.id + '"]'),
+                    function (img) { img.removeAttribute("data-foto-pendente"); });
+                }
+                processarFilaFotosArtista();
+              }).catch(function () {
+                fotosArtistaAtivas -= 1;
+                delete buscandoFoto[artistaAtual.id];
+                processarFilaFotosArtista();
+              });
+            })(art);
+          }
+        }
+        function buscarFotoArtista(art, prioridade) {
           if (!art || art.foto || buscandoFoto[art.id]) return;
           if (art.nome === "Artista desconhecido") return;
           var chave = "emery-music:foto:" + slugTexto(art.nome);
@@ -5252,38 +5519,40 @@
             atualizarFotoNosElementos(art);
             return;
           }
-          if (cacheNegativo(chave + ":sem")) return;
+          if (cacheNegativo(chave + ":sem")) {
+            var alb = albunsDoArtista(art.id)[0];
+            if (alb) pedirCapa(alb);
+            return;
+          }
           buscandoFoto[art.id] = true;
-          var url = "https://api.deezer.com/search/artist?limit=5&q="
-            + encodeURIComponent(art.nome);
-          fetch(url).then(function (resposta) {
-            if (!resposta.ok) throw new Error("deezer");
-            return resposta.json();
-          }).then(function (dados) {
-            var lista = (dados && dados.data) || [];
-            var alvo = normalizar(art.nome);
-            var achado = lista.filter(function (item) {
-              return normalizar(item.name || "") === alvo;
-            })[0] || lista[0];
-            var fotoUrl = achado
-              && (achado.picture_xl || achado.picture_big || "");
-            /* Sem foto de verdade o Deezer devolve um endereco
-               vazio no meio do caminho. */
-            if (!fotoUrl || fotoUrl.indexOf("/artist//") >= 0) {
-              gravarLocal(chave + ":sem", Date.now());
-              return null;
+          if (prioridade) filaFotosArtista.unshift(art);
+          else filaFotosArtista.push(art);
+          processarFilaFotosArtista();
+        }
+
+        /* Fotos verticais do reprodutor: várias por artista, do
+           Wikimedia Commons pelo plugin nativo, recortadas em pé e
+           guardadas em arquivo. Passam no fundo a cada 8 segundos.
+           Sem foto vertical, fica a quadrada ou a capa desfocada. */
+        var buscandoVerticais = {};
+        function buscarFotosVerticais(art) {
+          if (!art || buscandoVerticais[art.id]) return;
+          if (art.fotosVerticais && art.fotosVerticais.length) return;
+          if (art.nome === "Artista desconhecido") return;
+          var ponte = nativo();
+          if (!ponte || !ponte.fotosArtista) return;
+          buscandoVerticais[art.id] = true;
+          ponte.fotosArtista(art.nome).then(function (lista) {
+            delete buscandoVerticais[art.id];
+            if (lista && lista.length) {
+              art.fotosVerticais = lista;
+              var m = atual();
+              if (m && artistaDaMusica(m).id === art.id) {
+                indiceFotoFundo = 0;
+                mostrarFoto(fotoFundoAtual());
+              }
             }
-            return baixarEReduzirImagem(fotoUrl, 900);
-          }).then(function (dados) {
-            buscandoFoto[art.id] = false;
-            if (!dados) return;
-            art.foto = dados;
-            art.fotos = [dados];
-            gravarFotoCache(chave, dados);
-            atualizarFotoNosElementos(art);
-          }).catch(function () {
-            buscandoFoto[art.id] = false;
-          });
+          }).catch(function () { delete buscandoVerticais[art.id]; });
         }
 
         /* Biografia do Sobre pela Wikipedia, primeiro em portugues
@@ -5878,7 +6147,9 @@
             + (seguintes.length ? contagemMusicas(seguintes.length) + " depois desta" : "Nada depois desta música")
             + "</p>"
             + itemFila(estado.atualId, true)
-            + seguintes.map(function (id) { return itemFila(id, false); }).join("")
+            + seguintes.slice(0, 120).map(function (id) { return itemFila(id, false); }).join("")
+            + (seguintes.length > 120
+                ? '<p class="folha-sub">E mais ' + contagemMusicas(seguintes.length - 120) + " na fila</p>" : "")
             + (seguintes.length
                 ? '<button class="fila-limpar" type="button" id="limparFila">Limpar a seguir</button>'
                 : ""),
@@ -6193,6 +6464,23 @@
             vibrar();
             return;
           }
+          if (alvo.closest("[data-tocar-tudo]")) {
+            var todas = musicasFiltradasOrdenadas();
+            if (todas.length) tocarMusica(todas[0].id, todas.map(function (m) { return m.id; }));
+            return;
+          }
+          if (alvo.closest("[data-aleatorio-tudo]")) {
+            var todasAleatorias = musicasFiltradasOrdenadas();
+            if (todasAleatorias.length) {
+              estado.aleatorio = true;
+              btnAleatorio.classList.add("ligado");
+              btnAleatorio.setAttribute("aria-pressed", "true");
+              salvarConfig();
+              tocarMusica(todasAleatorias[Math.floor(Math.random() * todasAleatorias.length)].id,
+                todasAleatorias.map(function (m) { return m.id; }));
+            }
+            return;
+          }
           var tocarLista = alvo.closest("[data-tocar-lista]");
           if (tocarLista) {
             var lista = tocarLista.getAttribute("data-tocar-lista").split(",");
@@ -6334,6 +6622,9 @@
           ARTISTAS = montada.artistas;
           ALBUNS = montada.albuns;
           MUSICAS = montada.musicas;
+          indexarBiblioteca();
+          capasPedidas = {};
+          filaCapas = [];
           bibliotecaEstado = MUSICAS.length ? "pronta" : "vazia";
           var existentes = {};
           MUSICAS.forEach(function (m) { existentes[m.id] = true; });
@@ -6358,15 +6649,8 @@
           if (estado.telaAtual === "albuns") desenharAlbuns();
           if (estado.telaAtual === "artistas") desenharArtistas();
           if (estado.telaAtual === "busca") desenharBusca(estado.buscaTermo);
-          /* Fotos dos artistas da tela inicial em segundo plano, uma
-             de cada vez para nao disputar rede com a abertura. */
-          var filaFotos = ARTISTAS.slice(0, 24);
-          (function proximaFoto() {
-            var art = filaFotos.shift();
-            if (!art) return;
-            buscarFotoArtista(art);
-            setTimeout(proximaFoto, 350);
-          })();
+          /* Fotos e capas só quando a imagem se aproxima da tela,
+             pelo observador. Nada de baixar 24 fotos na abertura. */
         }
 
         function carregarBiblioteca() {

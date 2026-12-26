@@ -25,6 +25,8 @@ module.exports = {
   listarMusicas: function () { return chamar("listSongs"); },
   selecionarPasta: function () { return chamar("pickFolder"); },
   capa: function (albumId, musicaId) { return chamar("cover", [albumId, musicaId]); },
+  fotoArtista: function (nome) { return chamar("artistPhoto", [nome]); },
+  fotosArtista: function (nome) { return chamar("artistPhotos", [nome]); },
   /* Toca a faixa: { id, uri, titulo, artista, album, capa, duracao }. */
   tocar: function (faixa) { return chamar("play", [faixa]); },
   pausar: function () { return chamar("pause"); },
