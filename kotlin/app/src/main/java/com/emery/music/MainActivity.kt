@@ -2657,21 +2657,21 @@ private fun PlayerScreen(
             // sumiam. Agora ela rola por tras, desvanecendo nas
             // bordas, e os controles flutuam sobre ela.
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-            AnimatedVisibility(
-                visible = lyricsOpen,
-                enter = fadeIn(spring(dampingRatio = 0.9f, stiffness = 300f)) +
-                    slideInVertically(spring(dampingRatio = 0.86f, stiffness = 300f)) { it / 14 },
-                exit = fadeOut(tween(240)) + slideOutVertically(tween(240)) { it / 18 },
-                modifier = Modifier.fillMaxSize()
-            ) {
-                LyricsView(
-                    song = song, pb = pb, contrast = contrast,
-                    controlsVisible = controlsVisible,
-                    onSeek = { userTouched(); onSeek(it) },
-                    onUserTouch = { userTouched() },
-                    onCloseLyrics = { userTouched(); onLyrics() },
+            if (lyricsOpen || lyricsBgAlpha > 0.01f) {
+                Box(
                     modifier = Modifier.fillMaxSize()
-                )
+                        .alpha(lyricsBgAlpha)
+                        .graphicsLayer { translationY = (1f - lyricsBgAlpha) * 42f }
+                ) {
+                    LyricsView(
+                        song = song, pb = pb, contrast = contrast,
+                        controlsVisible = controlsVisible,
+                        onSeek = { userTouched(); onSeek(it) },
+                        onUserTouch = { userTouched() },
+                        onCloseLyrics = { userTouched(); onLyrics() },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
             }
             if (lyricsOpen) {
                 // Desvanecimento das bordas da letra: a linha some
