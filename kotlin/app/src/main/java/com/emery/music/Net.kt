@@ -249,14 +249,16 @@ object ArtistArt {
             }
             if (url == null) {
                 for (variant in nameVariants(artist)) {
-        httpGet("https://www.theaudiodb.com/api/v1/json/2/search.php?s=${enc(variant)}")?.let { body ->
-                    try {
-                        val artists = JSONObject(body).optJSONArray("artists")
-                        if (artists != null && artists.length() > 0) {
-                            url = artists.getJSONObject(0).optString("strArtistThumb")
-                                .takeIf { it.startsWith("http") }
-                        }
-                    } catch (_: Exception) {}
+                    httpGet("https://www.theaudiodb.com/api/v1/json/2/search.php?s=${enc(variant)}")?.let { body ->
+                        try {
+                            val artists = JSONObject(body).optJSONArray("artists")
+                            if (artists != null && artists.length() > 0) {
+                                url = artists.getJSONObject(0).optString("strArtistThumb")
+                                    .takeIf { it.startsWith("http") }
+                            }
+                        } catch (_: Exception) {}
+                    }
+                    if (url != null) break
                 }
             }
             if (url == null) url = wikipediaPhotos(artist).firstOrNull()
