@@ -17,26 +17,51 @@ private fun httpGet(url: String): String? = try {
     val conn = URL(url).openConnection() as HttpURLConnection
     conn.connectTimeout = 10000
     conn.readTimeout = 15000
-    conn.setRequestProperty("User-Agent", "emery-music/0.3.9 (Android)")
+    conn.setRequestProperty("User-Agent", "emery-music/0.3.10 (Android)")
     conn.inputStream.bufferedReader().use { it.readText() }
 } catch (_: Exception) {
     null
 }
 
-private fun downloadTo(url: String, file: File): Boolean { return try {
+private data class DownloadedPhoto(val file: File, val width: Int, val height: Int) {
+    // Para tela cheia em pe, quadrada ou retrato rende muito melhor que
+    // paisagem larga, que obriga zoom absurdo e corta o grupo. Resolucao
+    // conta, mas proporcao manda: oficial e nitida nao basta se o
+    // enquadramento nao serve para a tela do aparelho.
+    val score: Float get() {
+        val aspect = width.toFloat() / height.coerceAtLeast(1)
+        val aspectScore = 1f - kotlin.math.abs(kotlin.math.ln(aspect / 0.82f)).coerceAtMost(1.4f) / 1.4f
+        val resolutionScore = (minOf(width, height) / 1200f).coerceAtMost(1f)
+        return aspectScore * 0.72f + resolutionScore * 0.28f
+    }
+}
+
+/** Baixa ja conferindo qualidade e proporcao na origem. Foto pequena,
+ *  estreita demais ou paisagem extrema nem entra no cache: era assim
+ *  que imagem de fa e paparazzi acabava em tela cheia. */
+private fun downloadPhoto(
+    url: String, file: File, minWidth: Int, minHeight: Int, maxAspect: Float
+): DownloadedPhoto? { return try {
     val conn = URL(url).openConnection() as HttpURLConnection
     conn.connectTimeout = 10000
     conn.readTimeout = 20000
-    conn.setRequestProperty("User-Agent", "emery-music/0.3.9 (Android)")
+    conn.setRequestProperty("User-Agent", "emery-music/0.3.10 (Android)")
     val tmp = File(file.parentFile, file.name + ".tmp")
     conn.inputStream.use { input -> tmp.outputStream().use { input.copyTo(it) } }
-    if (tmp.length() <= 8000) { tmp.delete(); return false }
+    if (tmp.length() <= 8000) { tmp.delete(); return null }
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeFile(tmp.absolutePath, bounds)
+    val w = bounds.outWidth; val h = bounds.outHeight
+    val aspect = if (h > 0) w.toFloat() / h else 0f
+    if (w < minWidth || h < minHeight || aspect > maxAspect || aspect < 0.42f) {
+        tmp.delete(); return null
+    }
     downscale(tmp, file, 1440)
     tmp.delete()
-    file.length() > 8000
+    if (file.length() > 8000) DownloadedPhoto(file, w, h) else null
 } catch (_: Exception) {
     file.delete()
-    false
+    null
 } }
 
 /** Reduz a foto na origem: fanart de 1920px nao precisa ser decodificada
@@ -109,94 +134,6 @@ private fun sameArtist(a: String, b: String): Boolean {
     return key(a) == key(b) || nameVariants(b).any { key(it) == key(a) }
 }
 
-/** Wikipedia: foto principal da pagina do artista, em cada variacao. */
-private fun wikipediaPhotos(artist: String): List<String> {
-    val urls = mutableListOf<String>()
-    for (variant in nameVariants(artist)) {
-        for (lang in listOf("en", "pt", "ko")) {
-            val body = httpGet(
-                "https://$lang.wikipedia.org/w/api.php?action=query&prop=pageimages" +
-                    "&piprop=original|thumbnail&pithumbsize=1200&redirects=1&format=json" +
-                    "&titles=${enc(variant)}"
-            ) ?: continue
-            try {
-                val pages = JSONObject(body).getJSONObject("query").getJSONObject("pages")
-                val keys = pages.keys()
-                while (keys.hasNext()) {
-                    val page = pages.getJSONObject(keys.next())
-                    page.optJSONObject("original")?.optString("source")
-                        ?.takeIf { it.startsWith("http") }?.let { urls += it }
-                    page.optJSONObject("thumbnail")?.optString("source")
-                        ?.takeIf { it.startsWith("http") }?.let { urls += it }
-                }
-            } catch (_: Exception) {}
-            if (urls.isNotEmpty()) return urls
-        }
-    }
-    return urls
-}
-
-/** Wikimedia Commons: fotos livres do artista, busca por variacao. */
-private fun commonsPhotos(artist: String): List<String> {
-    val urls = mutableListOf<String>()
-    for (variant in nameVariants(artist).take(3)) {
-        val body = httpGet(
-            "https://commons.wikimedia.org/w/api.php?action=query&generator=search" +
-                "&gsrsearch=${enc("$variant filetype:bitmap")}&gsrnamespace=6&gsrlimit=8" +
-                "&prop=imageinfo&iiprop=url|size&iiurlwidth=1200&format=json"
-        ) ?: continue
-        try {
-            val pages = JSONObject(body).optJSONObject("query")?.optJSONObject("pages") ?: continue
-            val keys = pages.keys()
-            while (keys.hasNext()) {
-                val page = pages.getJSONObject(keys.next())
-                val info = page.optJSONArray("imageinfo")?.optJSONObject(0) ?: continue
-                val w = info.optInt("width"); val h = info.optInt("height")
-                if (w < 500 || h < 400) continue
-                if (w.toFloat() / h.coerceAtLeast(1) > 1.6f) continue
-                info.optString("thumburl").takeIf { it.startsWith("http") }?.let { urls += it }
-            }
-        } catch (_: Exception) {}
-        if (urls.size >= 4) break
-    }
-    return urls
-}
-
-/** MusicBrainz acha o artista e os apelidos; Cover Art Archive entra
- *  como ultimo recurso com capa oficial de lancamento. */
-private fun musicBrainzPhotos(artist: String): List<String> {
-    val urls = mutableListOf<String>()
-    var mbid: String? = null
-    for (variant in nameVariants(artist)) {
-        val body = httpGet(
-            "https://musicbrainz.org/ws/2/artist/?query=${enc("artist:\"$variant\"")}&fmt=json&limit=5"
-        ) ?: continue
-        try {
-            val artists = org.json.JSONArray(JSONObject(body).optJSONArray("artists")?.toString() ?: "[]")
-            for (i in 0 until artists.length()) {
-                val item = artists.getJSONObject(i)
-                if (sameArtist(item.optString("name"), artist) || item.optInt("score") >= 95) {
-                    mbid = item.optString("id").takeIf { it.isNotBlank() }
-                    break
-                }
-            }
-        } catch (_: Exception) {}
-        if (mbid != null) break
-    }
-    val id = mbid ?: return urls
-    val body = httpGet(
-        "https://musicbrainz.org/ws/2/release-group/?artist=$id&type=album&fmt=json&limit=3"
-    ) ?: return urls
-    try {
-        val groups = JSONObject(body).optJSONArray("release-groups") ?: return urls
-        for (i in 0 until groups.length()) {
-            val gid = groups.getJSONObject(i).optString("id")
-            if (gid.isNotBlank()) urls += "https://coverartarchive.org/release-group/$gid/front-1200"
-        }
-    } catch (_: Exception) {}
-    return urls
-}
-
 object ArtistArt {
     // No maximo 3 buscas de foto ao mesmo tempo: abrir Artistas disparava
     // dezenas de downloads de fanart inteira de uma vez e travava o aparelho.
@@ -212,7 +149,7 @@ object ArtistArt {
     fun cachedPhotos(context: Context, artist: String): List<File> {
         val memKey = normalize(artist)
         memory[memKey]?.let { if (it.isNotEmpty()) return it }
-        val dir = File(context.filesDir, "artista-v2")
+        val dir = File(context.filesDir, "artista-v3")
         val key = hash(memKey)
         val cached = (0..4).map { File(dir, "$key-$it.jpg") }
             .filter { it.exists() && it.length() > 8000 }
@@ -238,7 +175,7 @@ object ArtistArt {
         val memKey = normalize(artist)
         thumbMemory[memKey]?.let { if (it.exists()) return it }
         memory[memKey]?.firstOrNull()?.let { return it }
-        val dir = File(context.filesDir, "artista-thumb-v2").apply { mkdirs() }
+        val dir = File(context.filesDir, "artista-thumb-v3").apply { mkdirs() }
         val key = hash(memKey)
         val file = File(dir, "$key.jpg")
         if (file.exists() && file.length() > 4000) { thumbMemory[memKey] = file; return file }
@@ -256,10 +193,9 @@ object ArtistArt {
                         for (i in 0 until data.length()) {
                             val item = data.getJSONObject(i)
                             if (sameArtist(item.optString("name"), artist)) { best = item; break }
-                            if (best == null) best = item
                         }
-                        url = best?.optString("picture_big")?.takeIf { it.startsWith("http") }
-                            ?: best?.optString("picture_xl")?.takeIf { it.startsWith("http") }
+                        url = best?.optString("picture_xl")?.takeIf { it.startsWith("http") }
+                            ?: best?.optString("picture_big")?.takeIf { it.startsWith("http") }
                     }
                 } catch (_: Exception) {}
             }
@@ -268,19 +204,23 @@ object ArtistArt {
                     httpGet("https://www.theaudiodb.com/api/v1/json/2/search.php?s=${enc(variant)}")?.let { body ->
                         try {
                             val artists = JSONObject(body).optJSONArray("artists")
-                            if (artists != null && artists.length() > 0) {
-                                url = artists.getJSONObject(0).optString("strArtistThumb")
-                                    .takeIf { it.startsWith("http") }
+                            if (artists != null) {
+                                for (i in 0 until artists.length()) {
+                                    val item = artists.getJSONObject(i)
+                                    if (!sameArtist(item.optString("strArtist"), artist)) continue
+                                    url = item.optString("strArtistThumb").takeIf { it.startsWith("http") }
+                                        ?: item.optString("strArtistFanart").takeIf { it.startsWith("http") }
+                                    break
+                                }
                             }
                         } catch (_: Exception) {}
                     }
                     if (url != null) break
                 }
             }
-            if (url == null) url = wikipediaPhotos(artist).firstOrNull()
-            if (url == null) url = commonsPhotos(artist).firstOrNull()
-            if (url == null) url = musicBrainzPhotos(artist).firstOrNull()
-            val ok = url?.let { downloadTo(it, file) } == true
+            // So fonte oficial: Deezer e TheAudioDB. Wikipedia e Commons
+            // sairam, era de la que vinha foto de fa e paparazzi.
+            val ok = url?.let { downloadPhoto(it, file, 500, 500, 1.6f) } != null
             try { marker.writeText(System.currentTimeMillis().toString()) } catch (_: Exception) {}
             if (ok) { thumbMemory[memKey] = file; return file }
             return null
@@ -290,7 +230,7 @@ object ArtistArt {
     }
 
     private fun photosLocked(context: Context, artist: String): List<File> {
-        val dir = File(context.filesDir, "artista-v2").apply { mkdirs() }
+        val dir = File(context.filesDir, "artista-v3").apply { mkdirs() }
         val key = hash(normalize(artist))
         val marker = File(dir, "$key.ok")
         val cached = (0..4).map { File(dir, "$key-$it.jpg") }.filter { it.exists() && it.length() > 8000 }
@@ -305,14 +245,20 @@ object ArtistArt {
         httpGet("https://www.theaudiodb.com/api/v1/json/2/search.php?s=${enc(variant)}")?.let { body ->
             try {
                 val artists = JSONObject(body).optJSONArray("artists")
-                if (artists != null && artists.length() > 0) {
-                    val a = artists.getJSONObject(0)
-                    for (field in listOf(
-                        "strArtistFanart", "strArtistFanart2", "strArtistFanart3",
-                        "strArtistFanart4", "strArtistWideThumb", "strArtistThumb",
-                        "strArtistClearart"
-                    )) {
-                        a.optString(field).takeIf { it.startsWith("http") }?.let { urls += it }
+                if (artists != null) {
+                    for (i in 0 until artists.length()) {
+                        val a = artists.getJSONObject(i)
+                        if (!sameArtist(a.optString("strArtist"), artist)) continue
+                        // Fanart e thumb oficiais. Wide thumb e baixa e
+                        // larga demais para tela cheia em pe, clearart e
+                        // recorte com transparencia: nenhum dos dois entra.
+                        for (field in listOf(
+                            "strArtistFanart", "strArtistFanart2", "strArtistFanart3",
+                            "strArtistFanart4", "strArtistThumb"
+                        )) {
+                            a.optString(field).takeIf { it.startsWith("http") }?.let { urls += it }
+                        }
+                        break
                     }
                 }
             } catch (_: Exception) {}
@@ -328,22 +274,30 @@ object ArtistArt {
                     for (i in 0 until data.length()) {
                         val item = data.getJSONObject(i)
                         if (sameArtist(item.optString("name"), artist)) { best = item; break }
-                        if (best == null) best = item
                     }
                     best?.optString("picture_xl")?.takeIf { it.startsWith("http") }?.let { urls += it }
                 }
             } catch (_: Exception) {}
         }
 
-        if (urls.size < 3) urls += wikipediaPhotos(artist)
-        if (urls.size < 3) urls += commonsPhotos(artist)
-        if (urls.isEmpty()) urls += musicBrainzPhotos(artist)
-
-        val files = mutableListOf<File>()
-        for ((index, url) in urls.distinct().take(5).withIndex()) {
-            val file = File(dir, "$key-$index.jpg")
-            if (downloadTo(url, file)) files += file
+        // So oficial, sem completar com Wikipedia ou Commons quando ha
+        // poucas: melhor uma foto oficial girando devagar, ou a capa
+        // desfocada, do que foto de fa em tela cheia. Candidatas sao
+        // baixadas, conferidas e ordenadas por proporcao e resolucao.
+        val candidates = mutableListOf<DownloadedPhoto>()
+        for ((index, url) in urls.distinct().take(8).withIndex()) {
+            val file = File(dir, "$key-cand-$index.jpg")
+            downloadPhoto(url, file, 800, 700, 1.9f)?.let { candidates += it }
         }
+        val files = mutableListOf<File>()
+        for ((index, candidate) in candidates.sortedByDescending { it.score }.take(5).withIndex()) {
+            val file = File(dir, "$key-$index.jpg")
+            try {
+                candidate.file.copyTo(file, overwrite = true)
+                if (file.length() > 8000) files += file
+            } catch (_: Exception) {}
+        }
+        candidates.forEach { try { it.file.delete() } catch (_: Exception) {} }
         try { marker.writeText(System.currentTimeMillis().toString()) } catch (_: Exception) {}
         return files.ifEmpty { cached }
     }

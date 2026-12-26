@@ -89,6 +89,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.withFrameMillis
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -1411,7 +1412,7 @@ private fun SettingsScreen(
                         },
                         fontSize = 34.sp, letterSpacing = (-1.19).sp, fontFamily = EmeryFont
                     )
-                    Text("Versão 0.3.9", color = c.muted, fontSize = 13.5.sp, fontWeight = FontWeight.Medium, fontFamily = EmeryFont, modifier = Modifier.padding(top = 10.dp))
+                    Text("Versão 0.3.10", color = c.muted, fontSize = 13.5.sp, fontWeight = FontWeight.Medium, fontFamily = EmeryFont, modifier = Modifier.padding(top = 10.dp))
                 }
             }
         }
@@ -2867,91 +2868,99 @@ private fun PlayerScreen(
 }
 
 /**
- * Transicao do Groove Music: as imagens do artista rodam em tela cheia;
- * a que sai desfoca, cresce um fio e some, a que entra vem do desfoque
- * ate ficar nitida, cruzamento longo de 2,4s, com zoom lento e deriva
- * continua por baixo de tudo. Antes o zoom reiniciava a cada troca e
- * as duas imagens compartilhavam o mesmo valor: a que saia pulava.
+ * Transicao do Groove Music: galeria de imagens oficiais do artista em
+ * tela cheia, girando enquanto a musica toca. Cada imagem tem o seu
+ * proprio movimento, sem compartilhar zoom com a outra: entra devagar
+ * do desfoque ate ficar nitida, fica respirando com zoom e deriva
+ * lentos numa direcao so, e depois desaparece em fade com blur suave
+ * enquanto a proxima entra do mesmo jeito. Nada volta para tras, nada
+ * reinicia no meio da troca, e o cruzamento e longo: comeca a cada
+ * 11s e leva 3,6s, entao a imagem fica nitida por cerca de 7s.
  */
+private data class GrooveLayer(
+    val file: File,
+    val index: Int,
+    val bornAt: Long,
+    val fadeOutStart: Long? = null
+)
+
 @Composable
 private fun GrooveArtistPhoto(photos: List<File>, song: Song) {
-    var current by remember(song.artist) { mutableStateOf<File?>(null) }
-    var previous by remember(song.artist) { mutableStateOf<File?>(null) }
-    val progress = remember(song.artist) { Animatable(1f) }
+    var layers by remember(song.artist) { mutableStateOf<List<GrooveLayer>>(emptyList()) }
+    var now by remember(song.artist) { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(song.artist) {
+        while (true) {
+            withFrameMillis { now = System.currentTimeMillis() }
+        }
+    }
     LaunchedEffect(photos, song.artist) {
         if (photos.isEmpty()) {
-            current = null
-            previous = null
+            layers = emptyList()
             return@LaunchedEffect
         }
-        if (current == null || current !in photos) {
-            previous = null
-            current = photos.first()
-            progress.snapTo(1f)
-        }
-        var index = photos.indexOf(current).coerceAtLeast(0)
+        var index = 0
+        var current = GrooveLayer(photos[0], 0, System.currentTimeMillis())
+        layers = listOf(current)
         while (photos.size > 1) {
-            delay(8000)
+            delay(11000)
             index = (index + 1) % photos.size
-            previous = current
-            current = photos[index]
-            progress.snapTo(0f)
-            progress.animateTo(1f, tween(2400, easing = androidx.compose.animation.core.CubicBezierEasing(0.22f, 0.61f, 0.21f, 1f)))
-            previous = null
+            val outgoing = current.copy(fadeOutStart = System.currentTimeMillis())
+            val incoming = GrooveLayer(photos[index], index, System.currentTimeMillis())
+            current = incoming
+            layers = listOf(outgoing, incoming)
+            launch {
+                delay(3600)
+                if (layers.size == 2 && layers[1].file == incoming.file) {
+                    layers = listOf(incoming)
+                }
+            }
         }
     }
-    // Zoom lento e deriva que nunca reiniciam: o movimento continua
-    // atravessando a troca de imagem, como no Groove.
-    val drift = rememberInfiniteTransition(label = "groove-deriva")
-    val zoom by drift.animateFloat(
-        initialValue = 1.05f, targetValue = 1.13f,
-        animationSpec = infiniteRepeatable(tween(11000, easing = LinearEasing), RepeatMode.Reverse),
-        label = "groove-zoom"
-    )
-    val panX by drift.animateFloat(
-        initialValue = -16f, targetValue = 16f,
-        animationSpec = infiniteRepeatable(tween(15000, easing = LinearEasing), RepeatMode.Reverse),
-        label = "groove-deriva-x"
-    )
-    val p = progress.value
-    val outgoing = previous
-    if (outgoing != null && p < 1f) {
-        SizedImage(
-            outgoing, 1440,
-            Modifier.fillMaxSize()
-                .alpha(1f - p)
-                .blur((p * 20f).dp)
-                .graphicsLayer {
-                    val scale = zoom * (1f + p * 0.025f)
-                    scaleX = scale; scaleY = scale
-                    translationX = panX
-                },
-            song.artist
-        )
-    }
-    val incoming = current
-    if (incoming != null) {
-        SizedImage(
-            incoming, 1440,
-            Modifier.fillMaxSize()
-                .alpha(if (outgoing == null) 1f else p)
-                .blur(((1f - p) * 16f).dp)
-                .graphicsLayer {
-                    val scale = zoom * (0.985f + p * 0.015f)
-                    scaleX = scale; scaleY = scale
-                    translationX = panX * (0.6f + p * 0.4f)
-                },
-            song.artist
-        )
-    } else {
-        // Ultimo recurso enquanto a foto do artista nao chega: capa
-        // desfocada e apagada como fundo, nunca a capa nitida em tela
-        // cheia como se fosse a foto.
+    if (layers.isEmpty()) {
+        // Ultimo recurso enquanto a foto oficial nao chega, ou quando o
+        // artista nao tem nenhuma: capa desfocada e apagada como fundo,
+        // nunca a capa nitida em tela cheia como se fosse a foto.
         SizedImage(
             song.albumArtUri, 720,
             Modifier.fillMaxSize().graphicsLayer { scaleX = 1.24f; scaleY = 1.24f }
                 .blur(52.dp).alpha(0.5f),
             song.album
+        )
+        return
+    }
+    for (layer in layers) {
+        val ageSec = ((now - layer.bornAt).coerceAtLeast(0L)) / 1000f
+        // Entrada: 3,6s do desfoque ate nitida, comecando e terminando
+        // devagar, sem tranco nas pontas.
+        val enterRaw = (ageSec / 3.6f).coerceIn(0f, 1f)
+        val enter = enterRaw * enterRaw * (3f - 2f * enterRaw)
+        // Saida: o mesmo tempo e a mesma curva, desfocando enquanto some.
+        val exitRaw = layer.fadeOutStart?.let {
+            ((now - it).coerceAtLeast(0L) / 3600f).coerceIn(0f, 1f)
+        } ?: 0f
+        val exit = exitRaw * exitRaw * (3f - 2f * exitRaw)
+        val alpha = (enter * (1f - exit)).coerceIn(0f, 1f)
+        if (alpha <= 0.001f && layer.fadeOutStart != null) continue
+        val blurDp = (1f - enter) * 18f + exit * 22f
+        // Zoom e deriva proprios, numa direcao so durante a vida inteira
+        // da imagem, entrada, permanencia e saida. Direcao alterna por
+        // imagem para a galeria nao andar sempre para o mesmo lado.
+        val life = (ageSec / 14.6f).coerceIn(0f, 1f)
+        val scale = 1.045f + life * 0.055f
+        val direction = if (layer.index % 2 == 0) 1f else -1f
+        val panX = direction * (-20f + life * 40f)
+        val panY = if (layer.index % 3 == 0) -8f + life * 16f else 8f - life * 16f
+        SizedImage(
+            layer.file, 1440,
+            Modifier.fillMaxSize()
+                .alpha(alpha)
+                .blur(blurDp.dp)
+                .graphicsLayer {
+                    scaleX = scale; scaleY = scale
+                    translationX = panX
+                    translationY = panY
+                },
+            song.artist
         )
     }
 }
