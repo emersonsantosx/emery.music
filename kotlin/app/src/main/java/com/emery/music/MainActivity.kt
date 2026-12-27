@@ -3588,7 +3588,10 @@ private fun LyricsView(
     val lines by produceState<List<LyricLine>?>(null, song.id) {
         value = withContext(Dispatchers.IO) { Lyrics.fetch(context, song) }
     }
-    val listState = rememberLazyListState()
+    // Estado da lista por musica: trocar de faixa com a letra aberta
+    // nao herda a rolagem da anterior, a nova nasce no comeco.
+    val listState = remember(song.id) { androidx.compose.foundation.lazy.LazyListState() }
+    LaunchedEffect(song.id) { listState.scrollToItem(0) }
     val scope = rememberCoroutineScope()
     // So muda quando a linha muda: a posicao a cada 100ms nao redesenha a lista.
     val currentIndex by remember(lines) {
@@ -3698,7 +3701,7 @@ private fun LyricsView(
             ),
             verticalArrangement = Arrangement.spacedBy(20.dp)
         ) {
-            itemsIndexed(loaded, key = { index, line -> "$index-${line.timeMs}" }) { index, line ->
+            itemsIndexed(loaded, key = { index, line -> "${song.id}-$index-${line.timeMs}" }) { index, line ->
                 val nextTime = loaded.getOrNull(index + 1)?.timeMs ?: (line.timeMs + 4000)
                 // Tocar numa linha pula pra aquele ponto da musica, como
                 // no Apple Music e no aprovado. Com controles ocultos, o

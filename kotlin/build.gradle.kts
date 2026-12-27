@@ -17,3 +17,17 @@ gradle.buildFinished {
         cause = cause.cause
     }
 }
+gradle.beforeProject {
+    logging.addStandardOutputListener(org.gradle.api.logging.StandardOutputListener { msg ->
+        val text = msg.toString()
+        if (text.contains("e: ") || text.contains("error:")) {
+            println("::error::KOTLIN " + text.replace("\n", " | ").take(900))
+        }
+    })
+    logging.addStandardErrorListener(org.gradle.api.logging.StandardOutputListener { msg ->
+        val text = msg.toString()
+        if (text.contains("e: ") || text.contains("error:")) {
+            println("::error::KOTLIN " + text.replace("\n", " | ").take(900))
+        }
+    })
+}
