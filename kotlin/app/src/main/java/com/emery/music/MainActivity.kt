@@ -46,6 +46,7 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -342,7 +343,11 @@ private class PlaybackState {
 /** Imagem sempre com tamanho alvo: capa de 3000px nao e decodificada
  *  inteira para uma linha de 52dp. */
 @Composable
-private fun SizedImage(model: Any?, sizePx: Int, modifier: Modifier = Modifier, description: String? = null) {
+private fun SizedImage(
+    model: Any?, sizePx: Int, modifier: Modifier = Modifier, description: String? = null,
+    contentScale: ContentScale = ContentScale.Crop,
+    alignment: Alignment = Alignment.Center
+) {
     val context = LocalContext.current
     val request = remember(model, sizePx) {
         ImageRequest.Builder(context)
@@ -356,9 +361,72 @@ private fun SizedImage(model: Any?, sizePx: Int, modifier: Modifier = Modifier, 
     AsyncImage(
         model = request,
         contentDescription = description,
-        contentScale = ContentScale.Crop,
+        contentScale = contentScale,
+        alignment = alignment,
         modifier = modifier
     )
+}
+
+/**
+ * Foto de artista enquadrada sem cortar pessoas nas laterais: a imagem
+ * nitida entra pela largura inteira, entao grupo nas bordas aparece
+ * inteiro, e atras dela a mesma foto desfocada sangra a tela e recebe
+ * o desvanecimento das bordas da nitida. Nada de recorte contido com
+ * faixa borrada seca: a transicao e por mascara de alfa, continua.
+ * Foto em pe preenche a tela e o fundo nem aparece.
+ */
+@Composable
+private fun ArtistFramedPhoto(
+    file: File,
+    sizePx: Int,
+    modifier: Modifier = Modifier,
+    description: String? = null,
+    topAnchored: Boolean = false
+) {
+    val aspect = remember(file) {
+        try {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(file.absolutePath, bounds)
+            if (bounds.outHeight > 0) bounds.outWidth.toFloat() / bounds.outHeight else 1f
+        } catch (_: Exception) { 1f }
+    }
+    BoxWithConstraints(modifier = modifier) {
+        val sharpHeight = (maxWidth / aspect.coerceAtLeast(0.2f)).coerceAtMost(maxHeight)
+        SizedImage(
+            file, sizePx,
+            Modifier.fillMaxSize().blur(30.dp).alpha(0.92f),
+            description
+        )
+        Box(
+            modifier = Modifier.fillMaxWidth().height(sharpHeight)
+                .align(if (topAnchored) Alignment.TopCenter else Alignment.Center)
+                .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                .drawWithContent {
+                    drawContent()
+                    val fade = 56.dp.toPx().coerceAtMost(size.height / 3f)
+                    drawRect(
+                        brush = Brush.verticalGradient(
+                            colors = listOf(Color.Transparent, Color.Black),
+                            startY = 0f, endY = fade
+                        ),
+                        blendMode = BlendMode.DstIn
+                    )
+                    drawRect(
+                        brush = Brush.verticalGradient(
+                            colors = listOf(Color.Black, Color.Transparent),
+                            startY = size.height - fade, endY = size.height
+                        ),
+                        blendMode = BlendMode.DstIn
+                    )
+                }
+        ) {
+            SizedImage(
+                file, sizePx, Modifier.fillMaxSize(), description,
+                contentScale = ContentScale.FillWidth,
+                alignment = Alignment.TopCenter
+            )
+        }
+    }
 }
 
 
@@ -2272,29 +2340,12 @@ private fun ArtistScreen(
         item {
             Box(modifier = Modifier.fillMaxWidth().height(540.dp).background(ThemeState.colors.bg)) {
                 if (photos.isNotEmpty()) {
-                    // A foto sangra e desvanece na propria alfa nos
-                    // ultimos 110dp, fundindo no fundo do tema. Antes o
-                    // degradê terminava na cor do fundo sobre a foto:
-                    // no tema claro virava uma faixa branca gigantesca
-                    // atras do nome, a sombra horrivel do print da Adele.
-                    // Referencia de pagina de artista: imagem se
-                    // misturando na pagina, nome sobre veu curto.
-                    SizedImage(
-                        photos.first(), 1080,
-                        Modifier.fillMaxSize()
-                            .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-                            .drawWithContent {
-                                drawContent()
-                                drawRect(
-                                    brush = Brush.verticalGradient(
-                                        colors = listOf(Color.Black, Color.Black, Color.Transparent),
-                                        startY = size.height - 110.dp.toPx(),
-                                        endY = size.height
-                                    ),
-                                    blendMode = BlendMode.DstIn
-                                )
-                            },
-                        name
+                    // Enquadramento sem cortar as laterais: grupo nas
+                    // bordas, como o BLACKPINK do print, aparece inteiro
+                    // pela largura, fundindo no fundo sem faixa branca.
+                    ArtistFramedPhoto(
+                        photos.first(), 1080, Modifier.fillMaxSize(), name,
+                        topAnchored = true
                     )
                 } else {
                     Box(modifier = Modifier.fillMaxSize().background(ThemeState.colors.card))
@@ -3495,11 +3546,11 @@ private fun GrooveArtistPhoto(photos: List<File>, song: Song) {
         // da imagem, entrada, permanencia e saida. Direcao alterna por
         // imagem para a galeria nao andar sempre para o mesmo lado.
         val life = (ageSec / 14.6f).coerceIn(0f, 1f)
-        val scale = 1.045f + life * 0.055f
+        val scale = 1.0f + life * 0.028f
         val direction = if (layer.index % 2 == 0) 1f else -1f
-        val panX = direction * (-20f + life * 40f)
+        val panX = direction * (-6f + life * 12f)
         val panY = if (layer.index % 3 == 0) -8f + life * 16f else 8f - life * 16f
-        SizedImage(
+        ArtistFramedPhoto(
             layer.file, 1440,
             Modifier.fillMaxSize()
                 .alpha(alpha)
