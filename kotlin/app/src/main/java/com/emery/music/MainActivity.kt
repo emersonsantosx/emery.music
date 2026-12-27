@@ -1877,7 +1877,7 @@ private fun SongRow(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp).clip(RoundedCornerShape(16.dp)).tap { onPlay() }.padding(horizontal = 8.dp, vertical = 7.dp).height(52.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        SizedImage(song.albumArtUri, 156, Modifier.size(52.dp).shadow(10.dp, RoundedCornerShape(12.dp)).clip(RoundedCornerShape(12.dp)).background(ThemeState.colors.surface2))
+        SizedImage(song.albumArtUri, 156, Modifier.size(52.dp).clip(RoundedCornerShape(12.dp)).background(ThemeState.colors.surface2))
         Column(modifier = Modifier.weight(1f).padding(horizontal = 13.dp)) {
             val titleColor by animateColorAsState(
                 if (current) TintState.accent else ThemeState.colors.text,
@@ -2047,7 +2047,7 @@ private fun HomeScreen(
                             SizedImage(
                                 song.albumArtUri, 360,
                                 Modifier.fillMaxWidth().aspectRatio(1f)
-                                    .shadow(12.dp, RoundedCornerShape(16.dp))
+                                    
                                     .clip(RoundedCornerShape(16.dp))
                                     .background(ThemeState.colors.surface2),
                                 song.album
@@ -2083,7 +2083,7 @@ private fun HomeScreen(
                                 SizedImage(
                                     song.albumArtUri, 540,
                                     Modifier.fillMaxWidth().aspectRatio(1f)
-                                        .shadow(16.dp, RoundedCornerShape(18.dp))
+                                        
                                         .clip(RoundedCornerShape(18.dp))
                                         .background(ThemeState.colors.surface2),
                                     song.album
@@ -2114,7 +2114,7 @@ private fun HomeScreen(
                                 ArtistPhoto(
                                     artist,
                                     Modifier.fillMaxWidth().aspectRatio(1f)
-                                        .shadow(14.dp, CircleShape).clip(CircleShape)
+                                        .clip(CircleShape)
                                 )
                                 Text(artist, color = ThemeState.colors.text, fontWeight = FontWeight.SemiBold, fontSize = 12.5.sp, lineHeight = 16.sp, fontFamily = EmeryFont, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 9.dp))
                             }
@@ -2144,7 +2144,7 @@ private fun HomeScreen(
                                 if (pl == null) {
                                     Box(
                                         modifier = Modifier.fillMaxWidth().aspectRatio(1.55f)
-                                            .shadow(16.dp, RoundedCornerShape(18.dp))
+                                            
                                             .clip(RoundedCornerShape(18.dp))
                                             .background(Brush.linearGradient(listOf(EmeryDeep, Blue, EmeryLight))),
                                         contentAlignment = Alignment.Center
@@ -2156,7 +2156,7 @@ private fun HomeScreen(
                                         .distinctBy { it.albumKey }.take(4)
                                     Box(
                                         modifier = Modifier.fillMaxWidth().aspectRatio(1.55f)
-                                            .shadow(16.dp, RoundedCornerShape(18.dp))
+                                            
                                             .clip(RoundedCornerShape(18.dp))
                                             .background(ThemeState.colors.surface2),
                                         contentAlignment = Alignment.Center
@@ -2236,7 +2236,7 @@ private fun AlbumsScreen(songs: List<Song>, onAlbum: (String) -> Unit) {
             items(albums, key = { it.first().albumKey }) { albumSongs ->
                 val first = albumSongs.first()
                 Column(modifier = Modifier.tap { onAlbum(first.albumKey) }) {
-                    SizedImage(first.albumArtUri, 540, Modifier.fillMaxWidth().aspectRatio(1f).shadow(16.dp, RoundedCornerShape(18.dp)).clip(RoundedCornerShape(18.dp)).background(ThemeState.colors.surface2), first.album)
+                    SizedImage(first.albumArtUri, 540, Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(18.dp)).background(ThemeState.colors.surface2), first.album)
                     Text(first.album, color = ThemeState.colors.text, fontWeight = FontWeight.Bold, fontSize = 15.sp, letterSpacing = (-0.15).sp, fontFamily = EmeryFont, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 11.dp))
                     Text(
                         "${first.artist} · ${albumSongs.size} músicas",
@@ -2278,7 +2278,7 @@ private fun ArtistsScreen(songs: List<Song>, onArtist: (String) -> Unit) {
                 Column(modifier = Modifier.tap { onArtist(artist) }) {
                     ArtistPhoto(
                         artist,
-                        Modifier.fillMaxWidth().aspectRatio(1f).shadow(16.dp, RoundedCornerShape(18.dp)).clip(RoundedCornerShape(18.dp))
+                        Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(18.dp))
                     )
                     Text(artist, color = ThemeState.colors.text, fontWeight = FontWeight.Bold, fontSize = 15.5.sp, letterSpacing = (-0.19).sp, fontFamily = EmeryFont, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 11.dp))
                     Text(
@@ -2433,7 +2433,7 @@ private fun ArtistScreen(
             ) {
                 rowAlbums.forEach { song ->
                     Column(modifier = Modifier.weight(1f).tap { onAlbum(song.albumKey) }) {
-                        SizedImage(song.albumArtUri, 540, Modifier.fillMaxWidth().aspectRatio(1f).shadow(16.dp, RoundedCornerShape(18.dp)).clip(RoundedCornerShape(18.dp)).background(ThemeState.colors.surface2), song.album)
+                        SizedImage(song.albumArtUri, 540, Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(18.dp)).background(ThemeState.colors.surface2), song.album)
                         Text(song.album, color = ThemeState.colors.text, fontWeight = FontWeight.Bold, fontSize = 15.sp, letterSpacing = (-0.15).sp, fontFamily = EmeryFont, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 11.dp))
                         if (song.year > 0) Text(song.year.toString(), color = ThemeState.colors.muted, fontSize = 13.sp, fontWeight = FontWeight.Medium, fontFamily = EmeryFont, modifier = Modifier.padding(top = 1.dp))
                     }
@@ -2523,7 +2523,7 @@ private fun AlbumScreen(
                     Text("Voltar", color = ThemeState.colors.muted, fontSize = 14.5.sp, fontWeight = FontWeight.Bold, fontFamily = EmeryFont)
                 }
                 Spacer(Modifier.height(10.dp))
-                SizedImage(first.albumArtUri, 900, Modifier.size(300.dp).shadow(26.dp, RoundedCornerShape(22.dp)).clip(RoundedCornerShape(22.dp)).background(ThemeState.colors.surface2), first.album)
+                SizedImage(first.albumArtUri, 900, Modifier.size(300.dp).clip(RoundedCornerShape(22.dp)).background(ThemeState.colors.surface2), first.album)
                 Text(first.album, color = ThemeState.colors.text, fontSize = 32.sp, lineHeight = 39.sp, letterSpacing = (-0.9).sp, fontWeight = FontWeight.Light, fontFamily = EmeryFont, modifier = Modifier.padding(top = 20.dp))
                 Row(
                     modifier = Modifier.padding(top = 14.dp).clip(RoundedCornerShape(999.dp))
@@ -3248,7 +3248,7 @@ private fun PlayerScreen(
                             .tap(enabled = controlsVisible) { userTouched(); onArtist() }.padding(start = 2.dp, end = 10.dp, top = 4.dp, bottom = 4.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        SizedImage(song.albumArtUri, 150, Modifier.size(40.dp).shadow(8.dp, RoundedCornerShape(10.dp)).clip(RoundedCornerShape(10.dp)).background(ThemeState.colors.surface2))
+                        SizedImage(song.albumArtUri, 150, Modifier.size(40.dp).clip(RoundedCornerShape(10.dp)).background(ThemeState.colors.surface2))
                         Column(modifier = Modifier.padding(start = 12.dp)) {
                             Text(song.title, color = Color.White, fontSize = 14.5.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.15).sp, fontFamily = EmeryFont, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(song.artist, color = Color.White.copy(alpha = 0.66f), fontSize = 13.sp, fontWeight = FontWeight.Medium, fontFamily = EmeryFont, maxLines = 1, overflow = TextOverflow.Ellipsis)
