@@ -42,7 +42,7 @@ jobs:
 
       - name: Compilar o APK Kotlin
         working-directory: kotlin
-        run: gradle :app:assembleDebug --stacktrace
+        run: gradle :app:assembleRelease --stacktrace
 
       - name: Assinar o APK com a chave fixa
         id: assinatura
@@ -50,7 +50,7 @@ jobs:
           CHAVE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           CHAVE_SENHA: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
         run: |
-          APK=$(find kotlin/app/build/outputs/apk/debug -name '*.apk' | head -1)
+          APK=$(find kotlin/app/build/outputs/apk/release -name '*.apk' | head -1)
           cp "$APK" emery-music-v0.3.0.apk
           bash kotlin/tools/assinar-apk.sh emery-music-v0.3.0.apk
 
