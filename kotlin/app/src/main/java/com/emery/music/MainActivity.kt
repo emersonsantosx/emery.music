@@ -3059,29 +3059,29 @@ private fun MiniPlayer(
     // Velocidade fora do estado: nao precisa redesenhar nada.
     val velocity = remember { FloatArray(2) }
     val lastTime = remember { LongArray(1) }
-    val velocityX get() = velocity[0]
-    val velocityY get() = velocity[1]
+    fun velocityX() = velocity[0]
+    fun velocityY() = velocity[1]
     fun settle() {
         val width = cardWidth.toFloat().coerceAtLeast(320f)
         scope.launch {
             when {
-                offsetY > 110f || velocityY > 1400f -> {
-                    animate(offsetY, 340f, velocityY.coerceAtLeast(0f),
+                offsetY > 110f || velocityY() > 1400f -> {
+                    animate(offsetY, 340f, velocityY().coerceAtLeast(0f),
                         spring(dampingRatio = 0.9f, stiffness = 320f)) { v, _ -> offsetY = v }
                     onDismiss()
                 }
-                offsetX < -84f || velocityX < -1100f -> {
+                offsetX < -84f || velocityX() < -1100f -> {
                     // Sai seguindo o dedo, troca a faixa fora de cena e
                     // a nova entra do outro lado, sem salto visivel.
-                    animate(offsetX, -width * 0.62f, velocityX,
+                    animate(offsetX, -width * 0.62f, velocityX(),
                         spring(dampingRatio = 0.92f, stiffness = 380f)) { v, _ -> offsetX = v }
                     onNext()
                     offsetX = width * 0.42f
                     animate(offsetX, 0f, 0f,
                         spring(dampingRatio = 0.82f, stiffness = 360f)) { v, _ -> offsetX = v }
                 }
-                offsetX > 84f || velocityX > 1100f -> {
-                    animate(offsetX, width * 0.62f, velocityX,
+                offsetX > 84f || velocityX() > 1100f -> {
+                    animate(offsetX, width * 0.62f, velocityX(),
                         spring(dampingRatio = 0.92f, stiffness = 380f)) { v, _ -> offsetX = v }
                     onPrevious()
                     offsetX = -width * 0.42f
@@ -3090,10 +3090,10 @@ private fun MiniPlayer(
                 }
                 else -> {
                     launch {
-                        animate(offsetY, 0f, velocityY,
+                        animate(offsetY, 0f, velocityY(),
                             spring(dampingRatio = 0.74f, stiffness = 380f)) { v, _ -> offsetY = v }
                     }
-                    animate(offsetX, 0f, velocityX,
+                    animate(offsetX, 0f, velocityX(),
                         spring(dampingRatio = 0.74f, stiffness = 380f)) { v, _ -> offsetX = v }
                 }
             }
