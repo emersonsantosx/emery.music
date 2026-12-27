@@ -211,7 +211,41 @@ object Library {
         // albumId = 0 deixava a biblioteca da pasta inteira sem capa.
         val coverDir = CacheStore.dir(context, "capas-pasta")
         val covers = mutableMapOf<String, Uri?>()
+        // Cache das tags: reler todas com MediaMetadataRetriever a
+        // cada abertura era o custo do modo pasta. Vale enquanto o
+        // arquivo nao muda de tamanho nem de data; mudou, relê so ele.
+        val tagsFile = File(CacheStore.dir(context, "pasta-tags"), "tags-v1.json")
+        val tagsCache = try {
+            if (tagsFile.exists()) JSONObject(tagsFile.readText()) else JSONObject()
+        } catch (_: Exception) { JSONObject() }
+        var tagsDirty = false
         for ((index, file) in files.withIndex()) {
+            val stableId = stableFolderId(file.uri)
+            oldToNew[-(index + 1).toLong()] = stableId
+            val cacheKey = shortHash(file.uri.toString())
+            val hit = tagsCache.optJSONObject(cacheKey)?.takeIf {
+                it.optLong("tam") == file.length() &&
+                    it.optLong("data") == file.lastModified()
+            }
+            if (hit != null) {
+                val coverName = hit.optString("capa")
+                val coverFile = if (coverName.isNotBlank()) File(coverDir, coverName) else null
+                songs += Song(
+                    id = stableId,
+                    title = hit.optString("titulo", "Sem título"),
+                    artist = hit.optString("artista", "Artista desconhecido"),
+                    album = hit.optString("album", "Álbum desconhecido"),
+                    albumId = 0,
+                    genre = hit.optString("genero", "Gênero desconhecido"),
+                    year = hit.optInt("ano"),
+                    track = hit.optInt("faixa"),
+                    durationMs = hit.optLong("duracao"),
+                    uri = file.uri,
+                    artworkUri = coverFile?.takeIf { it.exists() && it.length() > 0 }
+                        ?.let { CacheStore.touch(it); Uri.fromFile(it) },
+                )
+                continue
+            }
             val retriever = MediaMetadataRetriever()
             try {
                 retriever.setDataSource(context, file.uri)
@@ -241,9 +275,7 @@ object Library {
                     covers[coverKey] = uri
                     uri
                 }
-                val stableId = stableFolderId(file.uri)
-                oldToNew[-(index + 1).toLong()] = stableId
-                songs += Song(
+                val song = Song(
                     id = stableId,
                     title = cleanTitle(rawTitle, artist),
                     artist = artist,
@@ -260,10 +292,27 @@ object Library {
                     uri = file.uri,
                     artworkUri = artworkUri,
                 )
+                songs += song
+                tagsCache.put(cacheKey, JSONObject().apply {
+                    put("tam", file.length())
+                    put("data", file.lastModified())
+                    put("titulo", song.title)
+                    put("artista", song.artist)
+                    put("album", song.album)
+                    put("genero", song.genre)
+                    put("ano", song.year)
+                    put("faixa", song.track)
+                    put("duracao", song.durationMs)
+                    put("capa", artworkUri?.path?.substringAfterLast('/') ?: "")
+                })
+                tagsDirty = true
             } catch (_: Exception) {
             } finally {
                 try { retriever.release() } catch (_: Exception) {}
             }
+        }
+        if (tagsDirty) {
+            try { tagsFile.writeText(tagsCache.toString()) } catch (_: Exception) {}
         }
         migrateFolderIds(context, oldToNew)
         CacheStore.prune(context)

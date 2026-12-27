@@ -1097,7 +1097,10 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
         if (c.currentMediaItem != null) return@LaunchedEffect
         val queueIds = prefs.getString("retomar-fila", "")?.split(",")
             ?.mapNotNull { it.toLongOrNull() } ?: emptyList()
-        val queue = queueIds.mapNotNull { id -> songs.firstOrNull { it.id == id } }
+        // Indice por id: varrer a biblioteca inteira para cada id da
+        // fila, dos recentes e das playlists era quadratico.
+        val songsById = songs.associateBy { it.id }
+        val queue = queueIds.mapNotNull { id -> songsById[id] }
         val startId = prefs.getLong("retomar-musica", Long.MIN_VALUE)
         val start = queue.firstOrNull { it.id == startId } ?: return@LaunchedEffect
         val items = withContext(Dispatchers.Default) { queue.map { song ->
@@ -1137,7 +1140,8 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
     // Tocadas recentemente sao gravadas no servico, em
     // onMediaItemTransition, inclusive com a tela apagada.
     val recentSongs = remember(songs, recents) {
-        recents.mapNotNull { id -> songs.firstOrNull { it.id == id } }
+        val songsById = songs.associateBy { it.id }
+        recents.mapNotNull { id -> songsById[id] }
     }
     // Fechar o card limpa o destaque: sem mini player, nenhuma musica
     // fica iluminada como se ainda estivesse reproduzindo.
@@ -2027,7 +2031,7 @@ private fun SettingsScreen(
                         },
                         fontSize = 34.sp, letterSpacing = (-1.19).sp, fontFamily = EmeryFont
                     )
-                    Text("Versão 0.3.36", color = c.muted, fontSize = 13.5.sp, fontWeight = FontWeight.Medium, fontFamily = EmeryFont, modifier = Modifier.padding(top = 10.dp))
+                    Text("Versão 0.3.37", color = c.muted, fontSize = 13.5.sp, fontWeight = FontWeight.Medium, fontFamily = EmeryFont, modifier = Modifier.padding(top = 10.dp))
                 }
             }
         }
@@ -2817,6 +2821,7 @@ private fun HomeScreen(
     onNewPlaylist: () -> Unit = {},
     onMore: ((Song) -> Unit)? = null
 ) {
+    val songsById = remember(songs) { songs.associateBy { it.id } }
     // Inicio aprovado: saudacao fina, secoes de 30dp, Musicas em lista,
     // Albuns em grade de 2, Artistas em grade de 4 com foto redonda e
     // Playlists em grade de 2. Nada de fileira horizontal generica.
@@ -2955,7 +2960,7 @@ private fun HomeScreen(
                                     Text("Favoritas", color = ThemeState.colors.text, fontWeight = FontWeight.Bold, fontSize = 15.sp, letterSpacing = (-0.15).sp, fontFamily = EmeryFont, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 10.dp))
                                     Text(if (favorites.size == 1) "1 música" else "${favorites.size} músicas", color = ThemeState.colors.muted, fontSize = 13.sp, fontWeight = FontWeight.Medium, fontFamily = EmeryFont, modifier = Modifier.padding(top = 1.dp))
                                 } else {
-                                    val covers = pl.songIds.mapNotNull { id -> songs.firstOrNull { it.id == id } }
+                                    val covers = pl.songIds.mapNotNull { id -> songsById[id] }
                                         .distinctBy { it.albumKey }.take(4)
                                     Box(
                                         modifier = Modifier.fillMaxWidth().aspectRatio(1.55f)
@@ -3162,14 +3167,12 @@ private fun ArtistScreen(
     }
     val identity = remember(songs, name) { artistIdentity(name, songs) }
     // Foto e biografia nunca derrubam a pagina: erro vira ausencia.
-    val photos by produceState<List<File>>(
-        try { ArtistArt.cachedPhotos(context, name) } catch (_: Exception) { emptyList() },
-        name, identity
-    ) {
-        value = try { ArtistArt.cachedPhotos(context, name) } catch (_: Exception) { emptyList() }
-        value = try {
-            withContext(Dispatchers.IO) { ArtistArt.photos(context, name, identity) }
-        } catch (_: Exception) { value }
+    // A pagina usa so a foto principal (thumb): baixar a galeria
+    // inteira do reprodutor aqui gastava rede e bateria sem uso.
+    // O cache ja guardado entra como reserva imediata, lido uma vez
+    // por artista, nao a cada recomposicao na thread principal.
+    val cachedPhotos = remember(name) {
+        try { ArtistArt.cachedPhotos(context, name) } catch (_: Exception) { emptyList() }
     }
     val mainPhoto by produceState<File?>(null, name, identity) {
         value = null
@@ -3177,7 +3180,7 @@ private fun ArtistScreen(
             withContext(Dispatchers.IO) { ArtistArt.thumb(context, name, identity) }
         } catch (_: Exception) { null }
     }
-    val hero = mainPhoto ?: photos.firstOrNull()
+    val hero = mainPhoto ?: cachedPhotos.firstOrNull()
     // Enquadramento ajustado da previa aprovada: a foto entra inteira
     // na largura e a altura acompanha a proporcao dela, quadrada na
     // foto oficial da Deezer. Antes a caixa era mais alta que a foto,
@@ -3625,7 +3628,8 @@ private fun PlaylistScreen(
     onDelete: () -> Unit
 ) {
     val playlistSongs = remember(songs, playlist.songIds) {
-        playlist.songIds.mapNotNull { id -> songs.firstOrNull { it.id == id } }
+        val songsById = songs.associateBy { it.id }
+        playlist.songIds.mapNotNull { id -> songsById[id] }
     }
     val topVeilState = rememberLazyListState()
     ReportTopVeil(topVeilState)
@@ -4165,16 +4169,22 @@ private fun PlayerScreen(
     // marca, lista de outro artista nunca entra: vale o cache do
     // artista novo, ou vazio com a capa desfocada, e a foto nova
     // entra junto com a musica nova.
+    // Cache lido uma vez por artista: o valor inicial do produceState
+    // e avaliado a cada recomposicao, e cachedPhotos mexe em arquivo
+    // na thread principal.
+    val cachedPhotos = remember(song.artist, showPhotos) {
+        if (showPhotos) ArtistArt.cachedPhotos(context, song.artist) else emptyList()
+    }
     val photoState by produceState<Pair<String, List<File>>>(
-        song.artist to if (showPhotos) ArtistArt.cachedPhotos(context, song.artist) else emptyList(),
+        song.artist to cachedPhotos,
         song.artist, showPhotos, identity
     ) {
-        value = song.artist to if (showPhotos) ArtistArt.cachedPhotos(context, song.artist) else emptyList()
+        value = song.artist to cachedPhotos
         value = song.artist to if (showPhotos) withContext(Dispatchers.IO) { ArtistArt.photos(context, song.artist, identity) }
         else emptyList()
     }
     val photos = if (photoState.first == song.artist) photoState.second
-        else if (showPhotos) ArtistArt.cachedPhotos(context, song.artist) else emptyList()
+        else cachedPhotos
     var interfaceVisible by remember(song.id) { mutableStateOf(true) }
     // Controles da letra: somem depois de 3s sem toque, voltam com
     // qualquer toque, e o primeiro toque com eles ocultos so mostra,
@@ -4328,7 +4338,7 @@ private fun PlayerScreen(
         // Com a letra aberta a foto sai de cena: fundo e a capa do
         // album bem desfocada, sem a foto competindo com o texto.
         Box(modifier = Modifier.fillMaxSize().alpha(1f - lyricsBgAlpha)) {
-            GrooveArtistPhoto(allPhotos = photos, song = song, state = grooveState)
+            GrooveArtistPhoto(allPhotos = photos, song = song, state = grooveState, active = pb.playing && !lyricsOpen)
         }
         if (lyricsBgAlpha > 0.01f) {
             Box(modifier = Modifier.fillMaxSize().alpha(lyricsBgAlpha)) {
@@ -4743,7 +4753,7 @@ private fun grooveGeometry(widthPx: Float, heightPx: Float, aspect: Float): Groo
 }
 
 @Composable
-private fun GrooveArtistPhoto(allPhotos: List<File>, song: Song, state: GrooveGalleryState) {
+private fun GrooveArtistPhoto(allPhotos: List<File>, song: Song, state: GrooveGalleryState, active: Boolean) {
     val context = LocalContext.current
     val photos = remember(allPhotos.map { "${it.absolutePath}|${it.length()}|${it.lastModified()}" }) {
         photosForRotation(allPhotos)
@@ -4838,7 +4848,12 @@ private fun GrooveArtistPhoto(allPhotos: List<File>, song: Song, state: GrooveGa
         // O tick da previa: um relogio so avanca todas as camadas e
         // o fade com o mesmo dt, limitado a 0,05s. Quadro atrasado
         // nao faz a foto saltar para compensar o tempo perdido.
-        LaunchedEffect(song.artist) {
+        // Relogio so com a musica tocando e a foto em cena: pausado
+        // ou com a letra aberta, nenhum quadro e pedido e a foto
+        // congela no ponto exato, continuando de onde estava ao
+        // voltar, sem salto de tempo (dt recomeca em zero).
+        LaunchedEffect(song.artist, active) {
+            if (!active) return@LaunchedEffect
             var lastNow = -1L
             var lastAxisX: Boolean? = null
             while (true) {
@@ -4929,12 +4944,35 @@ private fun GrooveArtistPhoto(allPhotos: List<File>, song: Song, state: GrooveGa
             // quando o artista nao tem nenhuma: capa desfocada e
             // apagada como fundo, nunca a capa nitida em tela cheia
             // como se fosse a foto.
-            SizedImage(
-                song.albumArtUri, 720,
-                Modifier.fillMaxSize().graphicsLayer { scaleX = 1.24f; scaleY = 1.24f }
-                    .blur(52.dp).alpha(0.85f),
-                song.album
-            )
+            if (Build.VERSION.SDK_INT >= 31) {
+                SizedImage(
+                    song.albumArtUri, 720,
+                    Modifier.fillMaxSize().graphicsLayer { scaleX = 1.24f; scaleY = 1.24f }
+                        .blur(52.dp).alpha(0.85f),
+                    song.album
+                )
+            } else {
+                // Abaixo do Android 12 o Modifier.blur nao existe e a
+                // capa apareceria nitida em tela cheia. A versao
+                // desfocada gerada uma vez, a mesma do fundo da
+                // letra, preenche a tela sem arte legivel.
+                val cover by produceState<ImageBitmap?>(
+                    synchronized(lyricsCoverCache) { lyricsCoverCache[song.albumKey] },
+                    song.albumKey
+                ) {
+                    value = withContext(Dispatchers.IO) { blurredLyricsCover(context, song) }
+                }
+                val bmp = cover
+                if (bmp != null) {
+                    Image(
+                        bitmap = bmp,
+                        contentDescription = song.album,
+                        contentScale = ContentScale.Crop,
+                        filterQuality = FilterQuality.High,
+                        modifier = Modifier.fillMaxSize().alpha(0.85f)
+                    )
+                }
+            }
             return@BoxWithConstraints
         }
         for (layer in state.layers) {
@@ -5590,7 +5628,8 @@ private fun LyricsView(
                                 // seguinte, segunda e longe.
                                 val radiusKey = (blurAnim.value * 2f).roundToInt().coerceIn(0, 8)
                                 val radiusDp = radiusKey / 2f
-                                renderEffect = if (radiusKey == 0) null
+                                renderEffect = if (radiusKey == 0 ||
+                                    Build.VERSION.SDK_INT < 31) null
                                 else blurEffects.getOrPut(radiusKey) {
                                     BlurEffect(
                                         radiusDp * density,
@@ -5836,7 +5875,8 @@ private fun LyricLineText(
                 modifier = Modifier.padding(top = 6.dp).graphicsLayer {
                     alpha = 0.78f + 0.22f * callProgress
                     val radiusDp = ((1.8f * (1f - callProgress)) * 2f).roundToInt() / 2f
-                    renderEffect = if (radiusDp <= 0f) null else BlurEffect(
+                    renderEffect = if (radiusDp <= 0f ||
+                        Build.VERSION.SDK_INT < 31) null else BlurEffect(
                         radiusDp * density,
                         radiusDp * density,
                         TileMode.Decal

@@ -19,7 +19,7 @@ import java.security.MessageDigest
 private class HttpResult(val body: String?, val responded: Boolean)
 
 private fun httpGet(
-    url: String, userAgent: String = "emery-music/0.3.36 (Android)"
+    url: String, userAgent: String = "emery-music/0.3.37 (Android)"
 ): HttpResult = try {
     val conn = URL(url).openConnection() as HttpURLConnection
     conn.connectTimeout = 10000
@@ -195,7 +195,7 @@ private fun downloadPhoto(
     val conn = URL(url).openConnection() as HttpURLConnection
     conn.connectTimeout = 10000
     conn.readTimeout = 20000
-    conn.setRequestProperty("User-Agent", "emery-music/0.3.36 (Android)")
+    conn.setRequestProperty("User-Agent", "emery-music/0.3.37 (Android)")
     val tmp = File(file.parentFile, file.name + ".tmp")
     conn.inputStream.use { input -> tmp.outputStream().use { input.copyTo(it) } }
     if (tmp.length() <= 8000) { tmp.delete(); return null }
@@ -425,6 +425,11 @@ object ArtistArt {
     // Reprodutor tem fila propria: a foto da tela cheia nao espera os
     // downloads da grade de artistas terminarem.
     private val playerGate = Semaphore(1)
+    // Artista da busca mais recente do reprodutor: pular varias
+    // faixas fazia a foto atual esperar todas as buscas anteriores
+    // na fila de um por vez. Quem ficou para tras desiste da fila e
+    // aborta entre as fontes, sem gravar marcador nem galeria.
+    @Volatile private var latestPlayerArtist: String = ""
     private val memory = ConcurrentHashMap<String, List<File>>()
     private val thumbMemory = ConcurrentHashMap<String, File>()
 
@@ -907,9 +912,17 @@ object ArtistArt {
     fun photos(context: Context, artist: String, identity: ArtistIdentity): List<File> {
         val memKey = normalize(artist)
         memory[memKey]?.let { if (it.isNotEmpty() && it.all { f -> f.exists() }) return it }
-        playerGate.acquire()
+        latestPlayerArtist = memKey
+        // Espera em fatias curtas: se outra faixa pediu foto depois,
+        // esta busca esta velha e sai da fila sem baixar nada.
+        while (!playerGate.tryAcquire(120, java.util.concurrent.TimeUnit.MILLISECONDS)) {
+            if (latestPlayerArtist != memKey) return cachedPhotos(context, artist)
+        }
         try {
-            val result = photosLocked(context, artist, identity)
+            if (latestPlayerArtist != memKey) return cachedPhotos(context, artist)
+            val result = photosLocked(context, artist, identity) {
+                latestPlayerArtist == memKey
+            }
             if (result.isNotEmpty()) memory[memKey] = result
             return result
         } finally {
@@ -973,7 +986,7 @@ object ArtistArt {
         }
     }
 
-    private fun photosLocked(context: Context, artist: String, identity: ArtistIdentity): List<File> {
+    private fun photosLocked(context: Context, artist: String, identity: ArtistIdentity, stillWanted: () -> Boolean = { true }): List<File> {
         val dir = CacheStore.dir(context, "artista-v14")
         val key = hash(normalize(artist))
         val marker = File(dir, "$key.ok")
@@ -999,7 +1012,9 @@ object ArtistArt {
         // cadastrada do artista, caso do G-IDLE. Homonimo nao
         // confirmado nao entra, mesmo que outra fonte confirme.
         val (deezer, deezerResponded) = deezerPick(artist, identity)
+        if (!stillWanted()) return cached
         val (apple, appleResponded) = applePick(artist, identity)
+        if (!stillWanted()) return cached
         val (audioDb, audioDbResponded) = audioDbPick(
             artist, identity,
             crossConfirmed = deezer != null && apple != null
@@ -1018,6 +1033,7 @@ object ArtistArt {
         var candidateIndex = 0
         fun downloadCandidates(newUrls: List<String>) {
             for (url in newUrls.distinct().take(12)) {
+                if (!stillWanted()) return
                 val file = File(dir, "$key-cand-${candidateIndex++}.jpg")
                 downloadPhoto(url, file, 700, 500, 2.4f)?.let {
                     candidates += it.copy(
@@ -1045,6 +1061,10 @@ object ArtistArt {
                     acc
                 }
         downloadCandidates(urls)
+        if (!stillWanted()) {
+            candidates.forEach { try { it.file.delete() } catch (_: Exception) {} }
+            return cached
+        }
         var distinct = distinctPhotos()
         // Cascata: faltando foto distinta para girar, chama a
         // proxima fonte, o canal Topic do YouTube, em vez de
