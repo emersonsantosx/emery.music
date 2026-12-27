@@ -2398,12 +2398,20 @@ private fun ArtistScreen(
                 Box(
                     modifier = Modifier.align(Alignment.TopStart)
                         .statusBarsPadding().padding(start = 16.dp, top = 14.dp)
-                        .size(42.dp).clip(CircleShape)
-                        .background(Color(0xFF0A0C10).copy(alpha = 0.36f))
-                        .border(1.dp, Color.White.copy(alpha = 0.17f), CircleShape)
+                        .size(48.dp)
                         .tap { onBack() },
                     contentAlignment = Alignment.Center
-                ) { LineIcon(LineIcons.chevronLeft, Color.White, Modifier.size(20.dp), 2f) }
+                ) {
+                    // Limpo e solto: nenhuma bolinha atras, so a seta
+                    // branca com uma sombra suave para ler sobre a foto.
+                    Box(contentAlignment = Alignment.Center) {
+                        LineIcon(
+                            LineIcons.chevronLeft, Color.Black.copy(alpha = 0.38f),
+                            Modifier.size(25.dp).offset(y = 1.dp), 2.1f
+                        )
+                        LineIcon(LineIcons.chevronLeft, Color.White, Modifier.size(25.dp), 2.1f)
+                    }
+                }
                 Column(modifier = Modifier.align(Alignment.BottomStart).padding(start = 20.dp, end = 20.dp, bottom = 52.dp)) {
                     Text(name, color = Color.White, fontSize = 52.sp, lineHeight = 57.sp, letterSpacing = (-1.82).sp, fontWeight = FontWeight.Bold, fontFamily = EmeryFont)
                     Text(
@@ -3429,9 +3437,10 @@ private fun PlayerScreen(
                 val progress = seeking ?: if (durationMs > 0) {
                     (pb.positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
                 } else 0f
-                // Barra fina aprovada: trilho de 2dp, preenchido branco e
-                // bolinha de 9dp. Um gesto so para toque e arrasto: antes
-                // eram dois detectores brigando na mesma barra.
+                // Barra do Groove: o preenchido pega a cor dominante da
+                // capa, translucido sobre a foto, bolinha da mesma cor
+                // com anel branco fino, crescendo ao arrastar. Um gesto
+                // so para toque e arrasto.
                 Box(
                     modifier = Modifier.fillMaxWidth().height(26.dp)
                         .pointerInput(durationMs, controlsVisible) {
@@ -3461,13 +3470,21 @@ private fun PlayerScreen(
                         },
                     contentAlignment = Alignment.CenterStart
                 ) {
-                    Box(modifier = Modifier.fillMaxWidth().height(2.dp).clip(RoundedCornerShape(999.dp)).background(Color.White.copy(alpha = 0.30f)))
-                    Box(modifier = Modifier.fillMaxWidth(progress).height(2.dp).clip(RoundedCornerShape(999.dp)).background(Color.White.copy(alpha = 0.95f)))
+                    Box(modifier = Modifier.fillMaxWidth().height(3.dp).clip(RoundedCornerShape(999.dp)).background(Color.White.copy(alpha = 0.28f)))
+                    Box(modifier = Modifier.fillMaxWidth(progress).height(3.dp).clip(RoundedCornerShape(999.dp)).background(TintState.accent.copy(alpha = 0.92f)))
                     Box(
-                        modifier = Modifier.fillMaxWidth(progress).height(9.dp),
+                        modifier = Modifier.fillMaxWidth(progress).height(16.dp),
                         contentAlignment = Alignment.CenterEnd
                     ) {
-                        Box(modifier = Modifier.size(9.dp).clip(CircleShape).background(Color.White))
+                        val thumb by animateDpAsState(
+                            if (seeking != null) 16.dp else 12.dp,
+                            spring(dampingRatio = 0.8f, stiffness = 420f), label = "bolinha-groove"
+                        )
+                        Box(
+                            modifier = Modifier.size(thumb).clip(CircleShape)
+                                .background(TintState.accent)
+                                .border(2.dp, Color.White.copy(alpha = 0.92f), CircleShape)
+                        )
                     }
                 }
                 Row(modifier = Modifier.fillMaxWidth()) {
