@@ -51,6 +51,8 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -1120,7 +1122,7 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
         // ate a barra, sem faixa vazia onde o card ficava.
         val topPad by animateDpAsState(
             targetValue = when {
-                detail is Detail.Artist -> 0.dp
+                detail is Detail.Artist || detail is Detail.Album -> 0.dp
                 searchOpen -> 168.dp
                 else -> 104.dp
             },
@@ -1264,7 +1266,7 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                 }
             }
         }
-        if (detail !is Detail.Artist) {
+        if (detail !is Detail.Artist && detail !is Detail.Album) {
             // Veu unico do topo, nos dois temas: quase opaco so na zona
             // da marca e desvanecendo logo abaixo do cabecalho. A cauda
             // longa anterior descia 72dp alem do respiro e apagava o
@@ -1811,7 +1813,7 @@ private fun SettingsScreen(
                         },
                         fontSize = 34.sp, letterSpacing = (-1.19).sp, fontFamily = EmeryFont
                     )
-                    Text("Versão 0.3.22", color = c.muted, fontSize = 13.5.sp, fontWeight = FontWeight.Medium, fontFamily = EmeryFont, modifier = Modifier.padding(top = 10.dp))
+                    Text("Versão 0.3.23", color = c.muted, fontSize = 13.5.sp, fontWeight = FontWeight.Medium, fontFamily = EmeryFont, modifier = Modifier.padding(top = 10.dp))
                 }
             }
         }
@@ -2762,23 +2764,50 @@ private fun AlbumScreen(
         songs.filter { it.albumKey == albumKey }.sortedBy { it.track }
     }
     val first = albumSongs.firstOrNull() ?: return
+    // Pagina reformulada da previa aprovada: sem o cabecalho global,
+    // fundo tingido pela cor da capa derretendo para o fundo da pagina,
+    // como na pagina do artista, e so o voltar discreto por cima.
+    val context = LocalContext.current
+    val c = ThemeState.colors
+    val light = ThemeState.light
+    val coverColor by produceState<Color?>(null, albumKey) {
+        value = null
+        value = try {
+            withContext(Dispatchers.IO) { extractAlbumColor(context, first) }
+        } catch (_: Exception) { null }
+    }
+    val tintTarget = coverColor?.let {
+        lerp(c.bg, adjustedTint(it, light, deep = true), if (light) 0.34f else 0.52f)
+    } ?: c.bg
+    val tintSoftTarget = coverColor?.let {
+        lerp(c.bg, adjustedTint(it, light, deep = true), if (light) 0.16f else 0.26f)
+    } ?: c.bg
+    val tint by animateColorAsState(tintTarget, tween(650), label = "fundo-album")
+    val tintSoft by animateColorAsState(tintSoftTarget, tween(650), label = "fundo-album-suave")
+    // Respiro abaixo da barra de status: o voltar da previa ficava
+    // muito em cima, colado no topo. Aqui ele desce com respiro
+    // confortavel e a capa sobe para o espaco do cabecalho sem
+    // encostar no botao.
+    val statusTop = with(LocalDensity.current) { WindowInsets.statusBars.getTop(this).toDp() }
+    Box(modifier = Modifier.fillMaxSize().background(c.bg)) {
+        Box(
+            modifier = Modifier.fillMaxWidth().height(560.dp).background(
+                Brush.verticalGradient(
+                    0f to tint,
+                    0.55f to tintSoft,
+                    1f to Color.Transparent
+                )
+            )
+        )
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(top = LayoutState.topPad, bottom = LayoutState.bottomPad + 18.dp)
+        contentPadding = PaddingValues(top = statusTop + 84.dp, bottom = LayoutState.bottomPad + 18.dp)
     ) {
         item {
             Column(
-                modifier = Modifier.fillMaxWidth().padding(20.dp),
+                modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, bottom = 20.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                Row(
-                    modifier = Modifier.align(Alignment.Start).clip(RoundedCornerShape(999.dp)).tap { onBack() }.padding(horizontal = 6.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    LineIcon(LineIcons.chevronLeft, ThemeState.colors.muted, Modifier.size(19.dp), 2f)
-                    Text("Voltar", color = ThemeState.colors.muted, fontSize = 14.5.sp, fontWeight = FontWeight.Bold, fontFamily = EmeryFont)
-                }
-                Spacer(Modifier.height(10.dp))
                 SizedImage(first.albumArtUri, 900, Modifier.size(300.dp).clip(RoundedCornerShape(22.dp)).background(ThemeState.colors.surface2), first.album)
                 Text(first.album, color = ThemeState.colors.text, fontSize = 32.sp, lineHeight = 39.sp, letterSpacing = (-0.9).sp, fontWeight = FontWeight.Light, fontFamily = EmeryFont, modifier = Modifier.padding(top = 20.dp))
                 Row(
@@ -2869,6 +2898,20 @@ private fun AlbumScreen(
                 }
             }
             Spacer(Modifier.height(20.dp))
+        }
+    }
+        // Voltar discreto em botao de vidro sobre o fundo tingido,
+        // abaixo da barra de status com respiro, sem colar no topo.
+        Box(
+            modifier = Modifier.align(Alignment.TopStart)
+                .statusBarsPadding()
+                .padding(start = 16.dp, top = 24.dp)
+                .size(44.dp).clip(CircleShape)
+                .background(Color.Black.copy(alpha = 0.34f))
+                .tap { onBack() },
+            contentAlignment = Alignment.Center
+        ) {
+            LineIcon(LineIcons.chevronLeft, Color.White, Modifier.size(23.dp), 2.1f)
         }
     }
 }
