@@ -75,7 +75,6 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.LazyListState
@@ -265,6 +264,15 @@ private fun ReportTopVeil(state: LazyGridState) {
     LaunchedEffect(fade) { LayoutState.topVeil = fade }
     DisposableEffect(Unit) { onDispose { LayoutState.topVeil = 0f } }
 }
+
+/** Titulo da aba e contagem fixos no cabecalho, acima do veu: ao
+ *  rolar eles ficam legiveis e os cartoes derretem por baixo deles,
+ *  sem sumir como na 0.3.26, em que moravam dentro da rolagem.
+ *  A altura do bloco e o respiro reservado no topo de cada lista,
+ *  para a primeira fileira nascer inteira, como na previa aprovada. */
+private val FixedTitleBlock = 92.dp
+private val FixedGreetingBlock = 49.dp
+private data class FixedTabTitle(val title: String, val subtitle: String?, val greeting: Boolean = false)
 
 private object ThemeState {
     var colors by mutableStateOf(DarkColors)
@@ -1127,6 +1135,32 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
         else buildSearch(songs, query)
     }
     val totalDuration = remember(songs) { formatTotalDuration(songs.sumOf { it.durationMs }) }
+    // Titulo e contagem fixos de cada aba, desenhados no cabecalho
+    // acima do veu. Busca, configuracoes e detalhes com voltar
+    // proprio nao tem titulo fixo: o comportamento deles nao muda.
+    val albumCount = remember(songs) { songs.distinctBy { it.albumKey }.size }
+    val artistCount = remember(songs) { songs.distinctBy { it.artist }.size }
+    val genreCount = remember(songs) { songs.distinctBy { it.genre }.size }
+    val fixedTitle: FixedTabTitle? = when {
+        loading || songs.isEmpty() || searchOpen -> null
+        detail is Detail.Favorites ->
+            FixedTabTitle("Favoritas", "${favorites.size} músicas")
+        detail != null -> null
+        else -> when (tab) {
+            Tab.Inicio -> FixedTabTitle(
+                when (Calendar.getInstance().get(Calendar.HOUR_OF_DAY)) {
+                    in 0..5 -> "Boa madrugada"
+                    in 6..11 -> "Bom dia"
+                    in 12..17 -> "Boa tarde"
+                    else -> "Boa noite"
+                }, null, greeting = true
+            )
+            Tab.Musicas -> FixedTabTitle("Músicas", "${songs.size} músicas · $totalDuration")
+            Tab.Albuns -> FixedTabTitle("Álbuns", "$albumCount álbuns")
+            Tab.Artistas -> FixedTabTitle("Artistas", "$artistCount artistas")
+            Tab.Generos -> FixedTabTitle("Gêneros", "$genreCount gêneros · ${songs.size} músicas")
+        }
+    }
 
     Box(modifier = Modifier.fillMaxSize().background(ThemeState.colors.bg)) {
         // Brilho tingido no topo, como na previa aprovada. Uma camada so:
@@ -1348,19 +1382,31 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
             // Em repouso nao existe, a primeira fileira nasce inteira.
             if (LayoutState.topVeil > 0f) {
                 val veilAlpha = LayoutState.topVeil
+                // Com titulo fixo, o veu fica opaco ate abaixo da
+                // contagem e derrete nos 120dp seguintes, para o
+                // titulo ficar legivel e o cartao nao passar legivel
+                // atras dele nem cortar seco. Sem titulo fixo, o veu
+                // de 250dp da previa aprovada fica como estava.
+                val veilHeight = if (fixedTitle != null) 320.dp else 250.dp
+                val veilStops = if (fixedTitle != null) arrayOf(
+                    0f to scrimBase.copy(alpha = veilAlpha),
+                    0.55f to scrimBase.copy(alpha = 0.98f * veilAlpha),
+                    0.625f to scrimBase.copy(alpha = 0.95f * veilAlpha),
+                    0.75f to scrimBase.copy(alpha = 0.68f * veilAlpha),
+                    0.875f to scrimBase.copy(alpha = 0.32f * veilAlpha),
+                    1f to Color.Transparent
+                ) else arrayOf(
+                    0f to scrimBase.copy(alpha = veilAlpha),
+                    0.52f to scrimBase.copy(alpha = 0.98f * veilAlpha),
+                    0.64f to scrimBase.copy(alpha = 0.88f * veilAlpha),
+                    0.77f to scrimBase.copy(alpha = 0.58f * veilAlpha),
+                    0.89f to scrimBase.copy(alpha = 0.28f * veilAlpha),
+                    1f to Color.Transparent
+                )
                 Box(
                     modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth()
-                        .height(250.dp)
-                        .background(
-                            Brush.verticalGradient(
-                                0f to scrimBase.copy(alpha = veilAlpha),
-                                0.52f to scrimBase.copy(alpha = 0.98f * veilAlpha),
-                                0.64f to scrimBase.copy(alpha = 0.88f * veilAlpha),
-                                0.77f to scrimBase.copy(alpha = 0.58f * veilAlpha),
-                                0.89f to scrimBase.copy(alpha = 0.28f * veilAlpha),
-                                1f to Color.Transparent
-                            )
-                        )
+                        .height(veilHeight)
+                        .background(Brush.verticalGradient(*veilStops))
                 )
             }
             Column(
@@ -1416,6 +1462,44 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                                 contentAlignment = Alignment.Center
                             ) { LineIcon(LineIcons.close, ThemeState.colors.muted, Modifier.size(16.dp), 2.2f) }
                         }
+                    }
+                }
+                // Titulo da aba e contagem fixos, acima do veu: ficam
+                // ao rolar, os cartoes derretem por baixo. Largura so
+                // do texto e toque consumido nele, para nao abrir o
+                // cartao escondido atras do titulo; arrastar fora do
+                // texto continua rolando a lista por baixo.
+                AnimatedVisibility(
+                    visible = fixedTitle != null,
+                    enter = fadeIn(spring(dampingRatio = 0.9f, stiffness = 320f)) +
+                        slideInVertically(spring(dampingRatio = 0.86f, stiffness = 320f)) { -it / 3 },
+                    exit = fadeOut(tween(200)) + slideOutVertically(tween(200)) { -it / 3 }
+                ) {
+                    val ft = fixedTitle
+                    if (ft != null) Column(
+                        modifier = Modifier
+                            .padding(
+                                start = 20.dp, end = 20.dp,
+                                top = if (ft.greeting) 10.dp else 12.dp,
+                                bottom = if (ft.greeting) 0.dp else 6.dp
+                            )
+                            .pointerInput(Unit) { detectTapGestures { } }
+                    ) {
+                        Text(
+                            ft.title, color = ThemeState.colors.text,
+                            fontSize = if (ft.greeting) 32.sp else 38.sp,
+                            lineHeight = if (ft.greeting) 39.sp else 46.sp,
+                            letterSpacing = if (ft.greeting) (-0.96).sp else (-1.14).sp,
+                            fontWeight = FontWeight.ExtraLight, fontFamily = EmeryFont,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis
+                        )
+                        if (ft.subtitle != null) Text(
+                            ft.subtitle, color = ThemeState.colors.muted,
+                            fontSize = 14.sp, lineHeight = 20.sp,
+                            fontWeight = FontWeight.Medium, fontFamily = EmeryFont,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(top = 8.dp)
+                        )
                     }
                 }
             }
@@ -1889,7 +1973,7 @@ private fun SettingsScreen(
                         },
                         fontSize = 34.sp, letterSpacing = (-1.19).sp, fontFamily = EmeryFont
                     )
-                    Text("Versão 0.3.26", color = c.muted, fontSize = 13.5.sp, fontWeight = FontWeight.Medium, fontFamily = EmeryFont, modifier = Modifier.padding(top = 10.dp))
+                    Text("Versão 0.3.27", color = c.muted, fontSize = 13.5.sp, fontWeight = FontWeight.Medium, fontFamily = EmeryFont, modifier = Modifier.padding(top = 10.dp))
                 }
             }
         }
@@ -2190,13 +2274,11 @@ private fun SongList(
     LazyColumn(
         state = topVeilState,
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(top = LayoutState.topPad, bottom = LayoutState.bottomPad + 18.dp)
+        // Titulo e contagem fixos no cabecalho, respiro reservado;
+        // Tocar e Aleatorio rolam e derretem no veu como o resto.
+        contentPadding = PaddingValues(top = LayoutState.topPad + FixedTitleBlock, bottom = LayoutState.bottomPad + 18.dp)
     ) {
         item {
-            Column(modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 8.dp)) {
-                Text(title, color = ThemeState.colors.text, fontSize = 38.sp, lineHeight = 46.sp, letterSpacing = (-1.1).sp, fontWeight = FontWeight.ExtraLight, fontFamily = EmeryFont)
-                if (subtitle != null) Text(subtitle, color = ThemeState.colors.muted, modifier = Modifier.padding(top = 4.dp))
-            }
             if (onPlayAll != null && onShuffle != null && songs.isNotEmpty()) {
                 PlayButtons(onPlayAll, onShuffle)
             }
@@ -2483,13 +2565,6 @@ private fun HomeScreen(
     // Inicio aprovado: saudacao fina, secoes de 30dp, Musicas em lista,
     // Albuns em grade de 2, Artistas em grade de 4 com foto redonda e
     // Playlists em grade de 2. Nada de fileira horizontal generica.
-    val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
-    val greeting = when {
-        hour < 6 -> "Boa madrugada"
-        hour < 12 -> "Bom dia"
-        hour < 18 -> "Boa tarde"
-        else -> "Boa noite"
-    }
     val albums = remember(songs) { songs.distinctBy { it.albumKey }.take(4) }
     val artists = remember(songs) {
         songs.distinctBy { it.artist }.sortedBy { it.artistKey }.map { it.artist }.take(8)
@@ -2499,16 +2574,10 @@ private fun HomeScreen(
     LazyColumn(
         state = topVeilState,
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(top = LayoutState.topPad, bottom = LayoutState.bottomPad + 18.dp)
+        // Saudacao fixa no cabecalho, respiro dela reservado aqui.
+        contentPadding = PaddingValues(top = LayoutState.topPad + FixedGreetingBlock, bottom = LayoutState.bottomPad + 18.dp)
     ) {
         item {
-            Text(
-                greeting,
-                color = ThemeState.colors.text,
-                fontSize = 32.sp, lineHeight = 39.sp, letterSpacing = (-0.96).sp,
-                fontWeight = FontWeight.ExtraLight, fontFamily = EmeryFont,
-                modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 10.dp)
-            )
             // Tocadas recentemente do aprovado: grade de 4 capas que
             // cabe na largura, sem rolagem lateral, so quando ha
             // recentes de verdade guardados.
@@ -2695,35 +2764,20 @@ private fun AlbumsScreen(songs: List<Song>, onAlbum: (String) -> Unit) {
         songs.groupBy { it.albumKey }.values
             .sortedBy { it.first().albumKey }
     }
-    // Grade em tela cheia rolando por baixo do cabecalho, titulo
-    // dentro da rolagem: antes a grade morava numa caixa abaixo do
-    // titulo fixo e a primeira fileira cortava seca na borda dela.
-    // Agora nasce inteira com respiro e derrete no veu longo ao rolar.
+    // Grade em tela cheia rolando por baixo do cabecalho e do titulo
+    // fixo: a primeira fileira nasce inteira com respiro abaixo da
+    // contagem e derrete no veu longo ao rolar, sem corte seco e
+    // sem o nome da aba sumir.
     val gridState = rememberLazyGridState()
     ReportTopVeil(gridState)
     LazyVerticalGrid(
         state = gridState,
         columns = GridCells.Fixed(2),
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = LayoutState.topPad, bottom = LayoutState.bottomPad + 20.dp),
+        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = LayoutState.topPad + FixedTitleBlock + 22.dp, bottom = LayoutState.bottomPad + 20.dp),
         horizontalArrangement = Arrangement.spacedBy(16.dp),
         verticalArrangement = Arrangement.spacedBy(22.dp)
     ) {
-        item(span = { GridItemSpan(maxLineSpan) }) {
-            Column(modifier = Modifier.padding(top = 14.dp, bottom = 8.dp)) {
-                Text(
-                    "Álbuns",
-                    color = ThemeState.colors.text,
-                    fontSize = 38.sp, lineHeight = 46.sp,
-                    fontWeight = FontWeight.ExtraLight, letterSpacing = (-1.14).sp, fontFamily = EmeryFont
-                )
-                Text(
-                    "${albums.size} álbuns", color = ThemeState.colors.muted, fontSize = 14.sp,
-                    fontWeight = FontWeight.Medium, fontFamily = EmeryFont,
-                    modifier = Modifier.padding(top = 8.dp)
-                )
-            }
-        }
         items(albums, key = { it.first().albumKey }) { albumSongs ->
             val first = albumSongs.first()
             Column(modifier = Modifier.tap { onAlbum(first.albumKey) }) {
@@ -2745,33 +2799,19 @@ private fun ArtistsScreen(songs: List<Song>, onArtist: (String) -> Unit) {
             .map { (artist, list) -> Triple(artist, list.size, list.distinctBy { it.albumKey }.size) }
             .sortedBy { normalize(it.first) }
     }
-    // Mesmo cuidado da aba Albuns: grade em tela cheia, titulo na
-    // rolagem, primeira fileira inteira e veu longo ao rolar.
+    // Mesmo cuidado da aba Albuns: grade em tela cheia, titulo e
+    // contagem fixos no cabecalho, primeira fileira inteira com
+    // respiro e veu longo derretendo os cartoes ao rolar.
     val gridState = rememberLazyGridState()
     ReportTopVeil(gridState)
     LazyVerticalGrid(
         state = gridState,
         columns = GridCells.Fixed(2),
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = LayoutState.topPad, bottom = LayoutState.bottomPad + 20.dp),
+        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = LayoutState.topPad + FixedTitleBlock + 22.dp, bottom = LayoutState.bottomPad + 20.dp),
         horizontalArrangement = Arrangement.spacedBy(16.dp),
         verticalArrangement = Arrangement.spacedBy(22.dp)
     ) {
-        item(span = { GridItemSpan(maxLineSpan) }) {
-            Column(modifier = Modifier.padding(top = 14.dp, bottom = 2.dp)) {
-                Text(
-                    "Artistas",
-                    color = ThemeState.colors.text,
-                    fontSize = 38.sp, lineHeight = 46.sp,
-                    fontWeight = FontWeight.ExtraLight, letterSpacing = (-1.14).sp, fontFamily = EmeryFont
-                )
-                Text(
-                    "${artists.size} artistas", color = ThemeState.colors.muted, fontSize = 14.sp,
-                    fontWeight = FontWeight.Medium, fontFamily = EmeryFont,
-                    modifier = Modifier.padding(top = 8.dp)
-                )
-            }
-        }
         items(artists, key = { it.first }) { (artist, songCount, albumCount) ->
             Column(modifier = Modifier.tap { onArtist(artist) }) {
                 ArtistPhoto(
@@ -2799,14 +2839,9 @@ private fun GenresScreen(songs: List<Song>, onGenre: (String) -> Unit) {
     LazyColumn(
         state = topVeilState,
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(top = LayoutState.topPad, bottom = LayoutState.bottomPad + 18.dp)
+        // Titulo e contagem fixos no cabecalho, respiro reservado.
+        contentPadding = PaddingValues(top = LayoutState.topPad + FixedTitleBlock, bottom = LayoutState.bottomPad + 18.dp)
     ) {
-        item {
-            Column(modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)) {
-                Text("Gêneros", color = ThemeState.colors.text, fontSize = 38.sp, lineHeight = 46.sp, letterSpacing = (-1.1).sp, fontWeight = FontWeight.ExtraLight, fontFamily = EmeryFont)
-                Text("${genres.size} gêneros · ${songs.size} músicas", color = ThemeState.colors.muted)
-            }
-        }
         items(genres, key = { it.key }) { (genre, genreSongs) ->
             Row(
                 modifier = Modifier.fillMaxWidth().tap { onGenre(genre) }
