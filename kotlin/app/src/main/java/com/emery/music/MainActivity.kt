@@ -2934,8 +2934,12 @@ private fun MiniPlayer(
                 val shrink = 1f - (dragY.value / 900f).coerceIn(0f, 0.04f)
                 scaleX = shrink; scaleY = shrink
                 alpha = 1f - (dragY.value / 420f).coerceIn(0f, 0.75f)
+                // Sombra na mesma camada do gesto: acompanha o arrasto
+                // e desvanece junto, sem sumir cortada na barra.
+                shadowElevation = 20.dp.toPx() * alpha
+                shape = RoundedCornerShape(20.dp)
+                clip = true
             }
-            .shadow(20.dp, RoundedCornerShape(20.dp))
             .clip(RoundedCornerShape(20.dp))
             .background(TintState.deep.copy(alpha = 0.42f))
             .background(ThemeState.colors.glass.copy(alpha = 0.72f))
