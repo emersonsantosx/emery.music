@@ -135,6 +135,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.input.pointer.changedToUp
+import androidx.compose.ui.input.pointer.changedToUpOrCanceled
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -1804,7 +1805,7 @@ private fun SettingsScreen(
                         },
                         fontSize = 34.sp, letterSpacing = (-1.19).sp, fontFamily = EmeryFont
                     )
-                    Text("Versão 0.3.16", color = c.muted, fontSize = 13.5.sp, fontWeight = FontWeight.Medium, fontFamily = EmeryFont, modifier = Modifier.padding(top = 10.dp))
+                    Text("Versão 0.3.17", color = c.muted, fontSize = 13.5.sp, fontWeight = FontWeight.Medium, fontFamily = EmeryFont, modifier = Modifier.padding(top = 10.dp))
                 }
             }
         }
@@ -3193,7 +3194,7 @@ private fun MiniPlayer(
         scope.launch {
             try {
                 when {
-                    offsetY > 110f || velocityY > 1400f -> {
+                    offsetY > 84f || velocityY > 1200f -> {
                         animate(offsetY, 340f, velocityY.coerceAtLeast(0f),
                             spring(dampingRatio = 0.9f, stiffness = 320f)) { v, _ -> offsetY = v }
                         dismissAction()
@@ -3283,12 +3284,24 @@ private fun MiniPlayer(
                         val change = event.changes.firstOrNull { it.id == down.id }
                             ?: break
                         tracker.addPosition(change.uptimeMillis, change.position)
-                        if (change.changedToUp()) {
+                        if (change.changedToUpOrCanceled()) {
                             released = true
                             if (axis != 0) {
                                 change.consume()
                                 val velocity = tracker.calculateVelocity()
                                 settle(velocity.x, velocity.y)
+                            } else if (change.changedToUp()) {
+                                // Toque curto sem arrasto abre o
+                                // reprodutor, tratado aqui dentro do
+                                // gesto. Antes um clickable depois do
+                                // pointerInput consumia o toque na
+                                // descida e a checagem de consumido
+                                // abortava todo arrasto: o card nao
+                                // avancava, nao voltava e nem descia
+                                // para remover. So os botoes, filhos
+                                // do card, consomem a descida agora.
+                                change.consume()
+                                openAction()
                             }
                             break
                         }
@@ -3311,7 +3324,6 @@ private fun MiniPlayer(
                     }
                 }
             }
-            .tap { openAction() }
     ) {
         MiniPlayerProgress(pb)
         Row(
@@ -3884,7 +3896,10 @@ private data class GrooveLayer(
 @Composable
 private fun GrooveArtistPhoto(allPhotos: List<File>, song: Song) {
     val context = LocalContext.current
-    val photos = remember(allPhotos) { photosForRotation(allPhotos) }
+    // Chave pelos caminhos: a busca devolve uma lista nova com os
+    // mesmos arquivos depois do cache, e isso reiniciava o relogio
+    // de 15s e voltava para a primeira foto, atrasando a transicao.
+    val photos = remember(allPhotos.map { it.absolutePath }) { photosForRotation(allPhotos) }
     var layers by remember(song.artist) { mutableStateOf<List<GrooveLayer>>(emptyList()) }
     // Rostos da galeria detectados em segundo plano, um por vez, para
     // cada foto ja entrar enquadrada quando chegar a vez dela.
@@ -4012,8 +4027,17 @@ private fun androidx.compose.foundation.layout.BoxScope.GrooveLayerPhoto(
                 infiniteRepeatable(tween(15000, easing = LinearEasing), RepeatMode.Reverse)
             )
         } else {
-            progressAnim.animateTo(1f, tween(15000, easing = LinearEasing))
+            // 15s ate a proxima entrar, mais os 2,8s do cruzamento:
+            // a foto continua se movendo enquanto sai, sem parar no
+            // fim esperando a transicao acontecer.
+            progressAnim.animateTo(1f, tween(17800, easing = LinearEasing))
         }
+    }
+    // Entrada separada do movimento: alfa e blur nao dependem do
+    // progresso do deslize.
+    val enterAnim = remember(layer.bornAt) { Animatable(0f) }
+    LaunchedEffect(layer.bornAt) {
+        enterAnim.animateTo(1f, tween(2800, easing = LinearEasing))
     }
     val exitAnim = remember(layer.bornAt) { Animatable(0f) }
     LaunchedEffect(layer.fadeOutStart) {
@@ -4035,8 +4059,7 @@ private fun androidx.compose.foundation.layout.BoxScope.GrooveLayerPhoto(
     // nao passa da tela mesmo com a foto maior que ela por dentro.
     Box(
         modifier = Modifier.fillMaxSize().graphicsLayer {
-            val ageSec = progressAnim.value * 15f
-            val enterRaw = (ageSec / 2.8f).coerceIn(0f, 1f)
+            val enterRaw = enterAnim.value.coerceIn(0f, 1f)
             val enter = enterRaw * enterRaw * (3f - 2f * enterRaw)
             val exitRaw = exitAnim.value
             val exit = exitRaw * exitRaw * (3f - 2f * exitRaw)
@@ -4061,18 +4084,22 @@ private fun androidx.compose.foundation.layout.BoxScope.GrooveLayerPhoto(
                 .align(Alignment.Center)
                 .graphicsLayer {
                     // Zoom de 1.0 a 1.12 e deslocamento horizontal
-                    // percorrendo a parte cortada em 15s, centrado no
-                    // enquadramento dos rostos. Percurso um pouco
-                    // menor que antes, 78% da metade cortada, para o
-                    // deslize lateral ficar mais lento e calmo.
+                    // percorrendo a parte cortada, centrado no
+                    // enquadramento dos rostos. Percurso de 42% da
+                    // metade cortada em 17,8s: bem mais lento que os
+                    // 78% em 15s de antes, deslize calmo de verdade.
                     val raw = progressAnim.value.coerceIn(0f, 1f)
-                    val progress = raw * raw * (3f - 2f * raw)
+                    // Linear na rotacao: o smoothstep acelerava no
+                    // meio, parecia rapido, e morria no fim, com a
+                    // foto parada esperando a transicao. Foto unica
+                    // mantem a curva para virar suave na borda.
+                    val progress = if (singlePhoto) raw * raw * (3f - 2f * raw) else raw
                     val zoom = 1.0f + progress * 0.12f
                     val maxTx = ((displayW * zoom - widthPx) / 2f).coerceAtLeast(0f)
                     val maxTy = ((displayH * zoom - heightPx) / 2f).coerceAtLeast(0f)
                     val faceTx = (displayW * zoom * (0.5f - focusX.value)).coerceIn(-maxTx, maxTx)
                     val faceTy = (displayH * zoom * (0.5f - focusY.value)).coerceIn(-maxTy, maxTy)
-                    val halfTravel = maxTx * 0.78f
+                    val halfTravel = maxTx * 0.42f
                     val travelCenter = faceTx.coerceIn(
                         -(maxTx - halfTravel), maxTx - halfTravel
                     )
