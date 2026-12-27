@@ -3110,7 +3110,10 @@ private fun PlayerScreen(
                 }
                 while (job.isActive) { onDragChange(dragY.value); delay(16) }
                 onDragChange(0f)
-                if (lyricsOpen) onLyrics() else onClose()
+                // Minimizar fecha o reprodutor inteiro, com letra
+                // aberta ou nao. Fechar so a letra e outro gesto: o
+                // arrasto alem do topo dentro da propria letra.
+                onClose()
                 dragY.snapTo(0f)
             } else {
                 val job = launch {
