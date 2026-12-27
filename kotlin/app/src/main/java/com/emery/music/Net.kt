@@ -134,7 +134,12 @@ private fun nameVariants(artist: String): List<String> {
 }
 
 private fun sameArtist(a: String, b: String): Boolean {
+    // Nome exato conferido, sem aceitar parecido: Jonas Blue nunca
+    // vira Jonas Brothers, nem por primeiro resultado, nem por
+    // pedaco do nome. So o nome inteiro normalizado ou alias
+    // conhecido do artista pedido, como (G)I-DLE para G-IDLE.
     fun key(x: String) = normalize(x).replace(Regex("[^a-z0-9]"), "")
+    if (key(a).isEmpty() || key(b).isEmpty()) return false
     return key(a) == key(b) || nameVariants(b).any { key(it) == key(a) }
 }
 
@@ -153,7 +158,7 @@ object ArtistArt {
     fun cachedPhotos(context: Context, artist: String): List<File> {
         val memKey = normalize(artist)
         memory[memKey]?.let { if (it.isNotEmpty()) return it }
-        val dir = File(context.filesDir, "artista-v5")
+        val dir = File(context.filesDir, "artista-v6")
         val key = hash(memKey)
         val cached = (0..11).map { File(dir, "$key-$it.jpg") }
             .filter { it.exists() && it.length() > 8000 }
@@ -179,7 +184,7 @@ object ArtistArt {
         val memKey = normalize(artist)
         thumbMemory[memKey]?.let { if (it.exists()) return it }
         memory[memKey]?.firstOrNull()?.let { return it }
-        val dir = File(context.filesDir, "artista-thumb-v5").apply { mkdirs() }
+        val dir = File(context.filesDir, "artista-thumb-v6").apply { mkdirs() }
         val key = hash(memKey)
         val file = File(dir, "$key.jpg")
         // Imagem unica e atualizada da pagina do artista, como no
@@ -241,7 +246,7 @@ object ArtistArt {
     }
 
     private fun photosLocked(context: Context, artist: String): List<File> {
-        val dir = File(context.filesDir, "artista-v5").apply { mkdirs() }
+        val dir = File(context.filesDir, "artista-v6").apply { mkdirs() }
         val key = hash(normalize(artist))
         val marker = File(dir, "$key.ok")
         val cached = (0..11).map { File(dir, "$key-$it.jpg") }.filter { it.exists() && it.length() > 8000 }
