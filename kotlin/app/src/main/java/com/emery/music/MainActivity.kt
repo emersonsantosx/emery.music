@@ -3891,3 +3891,5 @@ private fun LyricLineText(
         fontFamily = EmeryFont
     )
 }
+
+// 0.3.11
