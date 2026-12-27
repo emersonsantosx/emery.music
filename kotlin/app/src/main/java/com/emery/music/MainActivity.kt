@@ -46,6 +46,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -98,7 +100,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.withFrameMillis
+import androidx.compose.runtime.key
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -113,6 +115,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.BlurEffect
+import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.drawscope.Stroke as DrawStroke
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.vector.PathParser
@@ -129,6 +133,8 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.input.pointer.changedToUp
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -381,11 +387,19 @@ private fun SizedImage(
 }
 
 
-private fun photoAspect(file: File): Float = try {
-    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    BitmapFactory.decodeFile(file.absolutePath, bounds)
-    if (bounds.outHeight > 0) bounds.outWidth.toFloat() / bounds.outHeight else 1f
-} catch (_: Exception) { 1f }
+private val photoAspectCache = mutableMapOf<String, Float>()
+
+private fun photoAspect(file: File): Float {
+    val cacheKey = file.absolutePath + "@" + file.length()
+    synchronized(photoAspectCache) { photoAspectCache[cacheKey]?.let { return it } }
+    val aspect = try {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.absolutePath, bounds)
+        if (bounds.outHeight > 0) bounds.outWidth.toFloat() / bounds.outHeight else 1f
+    } catch (_: Exception) { 1f }
+    synchronized(photoAspectCache) { photoAspectCache[cacheKey] = aspect }
+    return aspect
+}
 
 /** Galeria do reprodutor: fotos horizontais e quadradas nas duas
  *  orientacoes, sem separar por retrato e paisagem. Foto em pe so
@@ -1790,7 +1804,7 @@ private fun SettingsScreen(
                         },
                         fontSize = 34.sp, letterSpacing = (-1.19).sp, fontFamily = EmeryFont
                     )
-                    Text("Versão 0.3.15", color = c.muted, fontSize = 13.5.sp, fontWeight = FontWeight.Medium, fontFamily = EmeryFont, modifier = Modifier.padding(top = 10.dp))
+                    Text("Versão 0.3.16", color = c.muted, fontSize = 13.5.sp, fontWeight = FontWeight.Medium, fontFamily = EmeryFont, modifier = Modifier.padding(top = 10.dp))
                 }
             }
         }
@@ -3151,11 +3165,12 @@ private fun MiniPlayer(
     onOpen: () -> Unit,
     onDismiss: () -> Unit = {}
 ) {
-    // Deslocamento em estado direto, atualizado no proprio gesto:
-    // antes cada movimento lancava uma coroutine para snapTo e elas
-    // disputavam a ordem, o card tremia e a troca de faixa pulava.
-    // Agora o dedo manda na hora, e a animacao so entra ao soltar,
-    // com a velocidade que o gesto tinha.
+    // Deslocamento em estado direto, lido so na camada grafica: o
+    // dedo manda na hora e nenhuma recomposicao entra no caminho.
+    // Antes a posicao da musica era lida no corpo do card e cada
+    // atualizacao redesenhava o mini inteiro no meio do gesto, a
+    // troca acontecia antes de a faixa nova chegar e o card antigo
+    // voltava deslizando para so depois trocar de musica.
     var offsetX by remember { mutableFloatStateOf(0f) }
     var offsetY by remember { mutableFloatStateOf(0f) }
     var cardWidth by remember { mutableIntStateOf(0) }
@@ -3164,46 +3179,65 @@ private fun MiniPlayer(
         enterY.animateTo(0f, spring(dampingRatio = 0.78f, stiffness = 340f))
     }
     val scope = rememberCoroutineScope()
-    // Velocidade fora do estado: nao precisa redesenhar nada.
-    val velocity = remember { FloatArray(2) }
-    val lastTime = remember { LongArray(1) }
-    fun velocityX() = velocity[0]
-    fun velocityY() = velocity[1]
-    fun settle() {
+    val currentSongId by rememberUpdatedState(song.id)
+    val nextAction by rememberUpdatedState(onNext)
+    val previousAction by rememberUpdatedState(onPrevious)
+    val dismissAction by rememberUpdatedState(onDismiss)
+    val openAction by rememberUpdatedState(onOpen)
+    var settling by remember { mutableStateOf(false) }
+
+    fun settle(velocityX: Float, velocityY: Float) {
+        if (settling) return
+        settling = true
         val width = cardWidth.toFloat().coerceAtLeast(320f)
         scope.launch {
-            when {
-                offsetY > 110f || velocityY() > 1400f -> {
-                    animate(offsetY, 340f, velocityY().coerceAtLeast(0f),
-                        spring(dampingRatio = 0.9f, stiffness = 320f)) { v, _ -> offsetY = v }
-                    onDismiss()
-                }
-                offsetX < -84f || velocityX() < -1100f -> {
-                    // Sai seguindo o dedo, troca a faixa fora de cena e
-                    // a nova entra do outro lado, sem salto visivel.
-                    animate(offsetX, -width * 0.62f, velocityX(),
-                        spring(dampingRatio = 0.92f, stiffness = 380f)) { v, _ -> offsetX = v }
-                    onNext()
-                    offsetX = width * 0.42f
-                    animate(offsetX, 0f, 0f,
-                        spring(dampingRatio = 0.82f, stiffness = 360f)) { v, _ -> offsetX = v }
-                }
-                offsetX > 84f || velocityX() > 1100f -> {
-                    animate(offsetX, width * 0.62f, velocityX(),
-                        spring(dampingRatio = 0.92f, stiffness = 380f)) { v, _ -> offsetX = v }
-                    onPrevious()
-                    offsetX = -width * 0.42f
-                    animate(offsetX, 0f, 0f,
-                        spring(dampingRatio = 0.82f, stiffness = 360f)) { v, _ -> offsetX = v }
-                }
-                else -> {
-                    launch {
-                        animate(offsetY, 0f, velocityY(),
-                            spring(dampingRatio = 0.74f, stiffness = 380f)) { v, _ -> offsetY = v }
+            try {
+                when {
+                    offsetY > 110f || velocityY > 1400f -> {
+                        animate(offsetY, 340f, velocityY.coerceAtLeast(0f),
+                            spring(dampingRatio = 0.9f, stiffness = 320f)) { v, _ -> offsetY = v }
+                        dismissAction()
                     }
-                    animate(offsetX, 0f, velocityX(),
-                        spring(dampingRatio = 0.74f, stiffness = 380f)) { v, _ -> offsetX = v }
+                    offsetX < -84f || velocityX < -1100f -> {
+                        val oldId = currentSongId
+                        // Sai inteiro de cena seguindo o dedo, troca a
+                        // faixa e so entra de volta quando a musica
+                        // nova chegou, sem o card antigo reaparecer.
+                        animate(offsetX, -width * 1.04f, velocityX,
+                            spring(dampingRatio = 0.94f, stiffness = 330f)) { v, _ -> offsetX = v }
+                        nextAction()
+                        var waited = 0
+                        while (currentSongId == oldId && waited < 400) {
+                            delay(16); waited += 16
+                        }
+                        offsetX = width * 1.04f
+                        animate(offsetX, 0f, -velocityX.coerceIn(0f, 900f),
+                            spring(dampingRatio = 0.86f, stiffness = 300f)) { v, _ -> offsetX = v }
+                    }
+                    offsetX > 84f || velocityX > 1100f -> {
+                        val oldId = currentSongId
+                        animate(offsetX, width * 1.04f, velocityX,
+                            spring(dampingRatio = 0.94f, stiffness = 330f)) { v, _ -> offsetX = v }
+                        previousAction()
+                        var waited = 0
+                        while (currentSongId == oldId && waited < 400) {
+                            delay(16); waited += 16
+                        }
+                        offsetX = -width * 1.04f
+                        animate(offsetX, 0f, -velocityX.coerceIn(-900f, 0f),
+                            spring(dampingRatio = 0.86f, stiffness = 300f)) { v, _ -> offsetX = v }
+                    }
+                    else -> {
+                        launch {
+                            animate(offsetY, 0f, velocityY,
+                                spring(dampingRatio = 0.78f, stiffness = 330f)) { v, _ -> offsetY = v }
+                        }
+                        animate(offsetX, 0f, velocityX,
+                            spring(dampingRatio = 0.78f, stiffness = 330f)) { v, _ -> offsetX = v }
+                    }
                 }
+            } finally {
+                settling = false
             }
         }
     }
@@ -3215,8 +3249,9 @@ private fun MiniPlayer(
                 translationX = offsetX
                 val shrink = 1f - (offsetY / 900f).coerceIn(0f, 0.04f)
                 scaleX = shrink; scaleY = shrink
+                val width = cardWidth.toFloat().coerceAtLeast(320f)
                 alpha = (1f - (offsetY / 420f).coerceIn(0f, 0.75f)) *
-                    (1f - (kotlin.math.abs(offsetX) / 640f).coerceIn(0f, 0.55f))
+                    (1f - (kotlin.math.abs(offsetX) / (width * 0.92f)).coerceIn(0f, 0.88f))
                 // Sombra na mesma camada do gesto: acompanha o arrasto
                 // e desvanece junto, sem sumir cortada na barra.
                 shadowElevation = 20.dp.toPx() * alpha
@@ -3228,46 +3263,57 @@ private fun MiniPlayer(
             .background(ThemeState.colors.glass.copy(alpha = 0.72f))
             .border(1.dp, if (TintState.active) TintState.accent.copy(alpha = 0.28f) else ThemeState.colors.line, RoundedCornerShape(20.dp))
             .pointerInput(Unit) {
-                // Um gesto so, eixo travado pelo primeiro movimento
-                // claro: baixo para parar, esquerda proxima, direita
-                // anterior, seguindo o dedo sem coroutine no caminho.
-                var axis = 0
-                detectDragGestures(
-                    onDragStart = {
-                        axis = 0
-                        velocity[0] = 0f; velocity[1] = 0f; lastTime[0] = 0L
-                    },
-                    onDrag = { change, amount ->
-                        change.consume()
-                        if (axis == 0 && (kotlin.math.abs(amount.x) > 2f || kotlin.math.abs(amount.y) > 2f)) {
-                            axis = if (kotlin.math.abs(amount.x) > kotlin.math.abs(amount.y)) 1 else 2
+                // Gesto proprio medindo o deslocamento total desde o
+                // toque: o eixo trava pelo movimento dominante e o
+                // card acompanha o dedo sem o salto do limiar, que
+                // antes engolia o comeco do arrasto e soltava de uma
+                // vez. Velocidade medida pelo rastreador do sistema.
+                val slop = viewConfiguration.touchSlop
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    if (down.isConsumed || settling) return@awaitEachGesture
+                    val tracker = VelocityTracker()
+                    tracker.addPosition(down.uptimeMillis, down.position)
+                    var axis = 0
+                    var totalX = 0f
+                    var totalY = 0f
+                    var released = false
+                    while (!released) {
+                        val event = awaitPointerEvent()
+                        val change = event.changes.firstOrNull { it.id == down.id }
+                            ?: break
+                        tracker.addPosition(change.uptimeMillis, change.position)
+                        if (change.changedToUp()) {
+                            released = true
+                            if (axis != 0) {
+                                change.consume()
+                                val velocity = tracker.calculateVelocity()
+                                settle(velocity.x, velocity.y)
+                            }
+                            break
                         }
-                        val now = change.uptimeMillis
-                        if (lastTime[0] > 0L && now > lastTime[0]) {
-                            val dt = (now - lastTime[0]).toFloat()
-                            velocity[0] = velocity[0] * 0.6f + amount.x / dt * 1000f * 0.4f
-                            velocity[1] = velocity[1] * 0.6f + amount.y / dt * 1000f * 0.4f
+                        totalX = change.position.x - down.position.x
+                        totalY = change.position.y - down.position.y
+                        if (axis == 0 &&
+                            (kotlin.math.abs(totalX) > slop || kotlin.math.abs(totalY) > slop)
+                        ) {
+                            axis = if (kotlin.math.abs(totalX) >= kotlin.math.abs(totalY)) 1 else 2
                         }
-                        lastTime[0] = now
                         if (axis == 1) {
-                            val limit = cardWidth.toFloat().coerceAtLeast(320f) * 0.72f
-                            offsetX = (offsetX + amount.x).coerceIn(-limit, limit)
+                            change.consume()
+                            val limit = cardWidth.toFloat().coerceAtLeast(320f) * 0.96f
+                            val moved = totalX - slop * if (totalX > 0f) 1f else -1f
+                            offsetX = moved.coerceIn(-limit, limit)
                         } else if (axis == 2) {
-                            offsetY = (offsetY + amount.y).coerceAtLeast(0f)
+                            change.consume()
+                            offsetY = (totalY - slop).coerceAtLeast(0f)
                         }
-                    },
-                    onDragEnd = { settle() },
-                    onDragCancel = { settle() }
-                )
+                    }
+                }
             }
-            .tap { onOpen() }
+            .tap { openAction() }
     ) {
-        // So este trecho le a posicao; o resto do mini player nao redesenha.
-        val progress = if (pb.durationMs > 0) (pb.positionMs.toFloat() / pb.durationMs).coerceIn(0f, 1f) else 0f
-        Box(
-            modifier = Modifier.fillMaxWidth(progress).height(2.5.dp)
-                .align(Alignment.TopStart).background(TintState.accent, RoundedCornerShape(999.dp))
-        )
+        MiniPlayerProgress(pb)
         Row(
             modifier = Modifier.fillMaxWidth().padding(start = 9.dp, end = 10.dp, top = 9.dp, bottom = 9.dp),
             verticalAlignment = Alignment.CenterVertically
@@ -3285,6 +3331,16 @@ private fun MiniPlayer(
             }
         }
     }
+}
+
+/** So este trecho le a posicao; o resto do mini player nao redesenha. */
+@Composable
+private fun androidx.compose.foundation.layout.BoxScope.MiniPlayerProgress(pb: PlaybackState) {
+    val progress = if (pb.durationMs > 0) (pb.positionMs.toFloat() / pb.durationMs).coerceIn(0f, 1f) else 0f
+    Box(
+        modifier = Modifier.fillMaxWidth(progress).height(2.5.dp)
+            .align(Alignment.TopStart).background(TintState.accent, RoundedCornerShape(999.dp))
+    )
 }
 
 @Composable
@@ -3830,12 +3886,6 @@ private fun GrooveArtistPhoto(allPhotos: List<File>, song: Song) {
     val context = LocalContext.current
     val photos = remember(allPhotos) { photosForRotation(allPhotos) }
     var layers by remember(song.artist) { mutableStateOf<List<GrooveLayer>>(emptyList()) }
-    var now by remember(song.artist) { mutableLongStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(song.artist) {
-        while (true) {
-            withFrameMillis { now = System.currentTimeMillis() }
-        }
-    }
     // Rostos da galeria detectados em segundo plano, um por vez, para
     // cada foto ja entrar enquadrada quando chegar a vez dela.
     LaunchedEffect(photos) {
@@ -3852,9 +3902,25 @@ private fun GrooveArtistPhoto(allPhotos: List<File>, song: Song) {
             layers = emptyList()
             return@LaunchedEffect
         }
+        // Decodifica a proxima foto antes da troca: entrar decodificando
+        // em tela cheia travava o quadro e o movimento saltava para
+        // compensar o tempo perdido.
+        fun prefetch(file: File) {
+            try {
+                Coil.imageLoader(context).enqueue(
+                    ImageRequest.Builder(context)
+                        .data(file)
+                        .size(1920, 1920)
+                        .memoryCacheKey("$file@1920")
+                        .diskCacheKey("$file@1920")
+                        .build()
+                )
+            } catch (_: Exception) {}
+        }
         var index = 0
         var current = GrooveLayer(photos[0], 0, System.currentTimeMillis(), initial = true)
         layers = listOf(current)
+        if (photos.size > 1) prefetch(photos[1])
         while (photos.size > 1) {
             delay(15000)
             index = (index + 1) % photos.size
@@ -3862,6 +3928,7 @@ private fun GrooveArtistPhoto(allPhotos: List<File>, song: Song) {
             val incoming = GrooveLayer(photos[index], index, System.currentTimeMillis())
             current = incoming
             layers = listOf(outgoing, incoming)
+            prefetch(photos[(index + 1) % photos.size])
             launch {
                 delay(2800)
                 if (layers.size == 2 && layers[1].bornAt == incoming.bornAt) {
@@ -3887,14 +3954,17 @@ private fun GrooveArtistPhoto(allPhotos: List<File>, song: Song) {
             return@BoxWithConstraints
         }
         for (layer in layers) {
-            GrooveLayerPhoto(
-                layer = layer,
-                now = now,
-                singlePhoto = photos.size == 1,
-                widthPx = widthPx,
-                heightPx = heightPx,
-                description = song.artist
-            )
+            // Identidade pela camada, nao pela posicao na lista: quando
+            // a que sai some, a que entrou nao renasce do zero.
+            key(layer.bornAt) {
+                GrooveLayerPhoto(
+                    layer = layer,
+                    singlePhoto = photos.size == 1,
+                    widthPx = widthPx,
+                    heightPx = heightPx,
+                    description = song.artist
+                )
+            }
         }
     }
 }
@@ -3902,7 +3972,6 @@ private fun GrooveArtistPhoto(allPhotos: List<File>, song: Song) {
 @Composable
 private fun androidx.compose.foundation.layout.BoxScope.GrooveLayerPhoto(
     layer: GrooveLayer,
-    now: Long,
     singlePhoto: Boolean,
     widthPx: Float,
     heightPx: Float,
@@ -3921,37 +3990,35 @@ private fun androidx.compose.foundation.layout.BoxScope.GrooveLayerPhoto(
             }
         }
     }
-    val focusX by animateFloatAsState(focus.x, tween(900), label = "rosto-x")
-    val focusY by animateFloatAsState(focus.y, tween(900), label = "rosto-y")
+    val focusX = remember(layer.file) { Animatable((cachedFocus ?: FaceFocus.Default).x) }
+    val focusY = remember(layer.file) { Animatable((cachedFocus ?: FaceFocus.Default).y) }
+    LaunchedEffect(focus) {
+        launch { focusX.animateTo(focus.x, tween(900)) }
+        launch { focusY.animateTo(focus.y, tween(900)) }
+    }
 
-    val ageSec = ((now - layer.bornAt).coerceAtLeast(0L)) / 1000f
-    // Entrada: 2,8s do desfoque ate nitida, comecando e terminando
-    // devagar, sem tranco nas pontas.
-    val enterRaw = (ageSec / 2.8f).coerceIn(0f, 1f)
-    val enter = enterRaw * enterRaw * (3f - 2f * enterRaw)
-    // Saida: o mesmo tempo e a mesma curva, desfocando enquanto some.
-    val exitRaw = layer.fadeOutStart?.let {
-        ((now - it).coerceAtLeast(0L) / 2800f).coerceIn(0f, 1f)
-    } ?: 0f
-    val exit = exitRaw * exitRaw * (3f - 2f * exitRaw)
-    // A primeira imagem nasce visivel, desfocada nas cores dela:
-    // antes ela entrava do transparente sobre o fundo claro e o
-    // blur de abertura era branco em toda musica.
-    val alpha = if (layer.initial) (1f - exit).coerceIn(0f, 1f)
-        else (enter * (1f - exit)).coerceIn(0f, 1f)
-    if (alpha <= 0.001f && layer.fadeOutStart != null) return
-    val blurDp = (1f - enter) * 15f + exit * 18f
-
-    // Movimento dos 15s da imagem: zoom de 1.0 a 1.12 e deslocamento
-    // horizontal percorrendo a parte cortada. Com uma foto so, o
-    // movimento vai e volta em ciclos de 15s em vez de parar na borda.
-    val cycleSec = if (singlePhoto) {
-        val t = ageSec % 30f
-        if (t <= 15f) t else 30f - t
-    } else ageSec
-    val progressRaw = (cycleSec / 15f).coerceIn(0f, 1f)
-    val progress = progressRaw * progressRaw * (3f - 2f * progressRaw)
-    val zoom = 1.0f + progress * 0.12f
+    // Movimento dirigido por Animatable e lido so dentro das camadas
+    // graficas. Antes um relogio de parede atualizado a cada quadro
+    // recompunha a foto inteira, com blur de tela cheia, 60 a 120
+    // vezes por segundo: o quadro atrasava, o relogio nao, e a foto
+    // saltava para compensar. Era a tremida do comeco e da troca.
+    val progressAnim = remember(layer.bornAt) { Animatable(0f) }
+    LaunchedEffect(layer.bornAt, singlePhoto) {
+        if (singlePhoto) {
+            // Uma foto so: vai e volta em ciclos de 15s em vez de
+            // parar na borda.
+            progressAnim.animateTo(
+                1f,
+                infiniteRepeatable(tween(15000, easing = LinearEasing), RepeatMode.Reverse)
+            )
+        } else {
+            progressAnim.animateTo(1f, tween(15000, easing = LinearEasing))
+        }
+    }
+    val exitAnim = remember(layer.bornAt) { Animatable(0f) }
+    LaunchedEffect(layer.fadeOutStart) {
+        if (layer.fadeOutStart != null) exitAnim.animateTo(1f, tween(2800, easing = LinearEasing))
+    }
 
     // Tamanho da foto em Crop: cobre a tela inteira, sobrando corte
     // num dos eixos. A imagem e desenhada nesse tamanho, maior que a
@@ -3959,31 +4026,30 @@ private fun androidx.compose.foundation.layout.BoxScope.GrooveLayerPhoto(
     // cortada de verdade em vez de arrastar um recorte ja clipado.
     val displayW = maxOf(widthPx, heightPx * aspect)
     val displayH = maxOf(heightPx, widthPx / aspect)
-    // Quanto a foto pode andar sem descobrir a borda da tela.
-    val maxTx = ((displayW * zoom - widthPx) / 2f).coerceAtLeast(0f)
-    val maxTy = ((displayH * zoom - heightPx) / 2f).coerceAtLeast(0f)
-    // Deslocamento que centra o conjunto de rostos na tela.
-    val faceTx = (displayW * zoom * (0.5f - focusX)).coerceIn(-maxTx, maxTx)
-    val faceTy = (displayH * zoom * (0.5f - focusY)).coerceIn(-maxTy, maxTy)
-    // Percurso horizontal: 92% da parte cortada, centrado no
-    // enquadramento dos rostos, entao no meio do caminho os rostos
-    // estao no centro e as bordas do grupo aparecem no caminho.
-    // Direcao alterna por imagem para a galeria nao andar sempre
-    // para o mesmo lado.
-    val halfTravel = maxTx * 0.92f
-    val travelCenter = faceTx.coerceIn(
-        -(maxTx - halfTravel), maxTx - halfTravel
-    )
-    val direction = if (layer.index % 2 == 0) 1f else -1f
-    val panX = travelCenter + direction * (1f - 2f * progress) * halfTravel
-
     val density = LocalDensity.current
+    val blurPxPerDp = with(density) { 1.dp.toPx() }
+    val direction = if (layer.index % 2 == 0) 1f else -1f
+    val initial = layer.initial
+
     // Alfa e blur numa caixa do tamanho da tela: a camada desfocada
     // nao passa da tela mesmo com a foto maior que ela por dentro.
     Box(
-        modifier = Modifier.fillMaxSize()
-            .alpha(alpha)
-            .blur(blurDp.dp)
+        modifier = Modifier.fillMaxSize().graphicsLayer {
+            val ageSec = progressAnim.value * 15f
+            val enterRaw = (ageSec / 2.8f).coerceIn(0f, 1f)
+            val enter = enterRaw * enterRaw * (3f - 2f * enterRaw)
+            val exitRaw = exitAnim.value
+            val exit = exitRaw * exitRaw * (3f - 2f * exitRaw)
+            // A primeira imagem nasce visivel, desfocada nas cores
+            // dela, nunca transparente sobre o fundo claro.
+            alpha = if (initial) (1f - exit).coerceIn(0f, 1f)
+                else (enter * (1f - exit)).coerceIn(0f, 1f)
+            val blurDp = (1f - enter) * 15f + exit * 18f
+            renderEffect = if (blurDp > 0.15f && Build.VERSION.SDK_INT >= 31) {
+                val radius = blurDp * blurPxPerDp
+                BlurEffect(radius, radius, TileMode.Clamp)
+            } else null
+        }
     ) {
         SizedImage(
             layer.file, 1920,
@@ -3994,8 +4060,24 @@ private fun androidx.compose.foundation.layout.BoxScope.GrooveLayerPhoto(
                 )
                 .align(Alignment.Center)
                 .graphicsLayer {
+                    // Zoom de 1.0 a 1.12 e deslocamento horizontal
+                    // percorrendo a parte cortada em 15s, centrado no
+                    // enquadramento dos rostos. Percurso um pouco
+                    // menor que antes, 78% da metade cortada, para o
+                    // deslize lateral ficar mais lento e calmo.
+                    val raw = progressAnim.value.coerceIn(0f, 1f)
+                    val progress = raw * raw * (3f - 2f * raw)
+                    val zoom = 1.0f + progress * 0.12f
+                    val maxTx = ((displayW * zoom - widthPx) / 2f).coerceAtLeast(0f)
+                    val maxTy = ((displayH * zoom - heightPx) / 2f).coerceAtLeast(0f)
+                    val faceTx = (displayW * zoom * (0.5f - focusX.value)).coerceIn(-maxTx, maxTx)
+                    val faceTy = (displayH * zoom * (0.5f - focusY.value)).coerceIn(-maxTy, maxTy)
+                    val halfTravel = maxTx * 0.78f
+                    val travelCenter = faceTx.coerceIn(
+                        -(maxTx - halfTravel), maxTx - halfTravel
+                    )
                     scaleX = zoom; scaleY = zoom
-                    translationX = panX
+                    translationX = travelCenter + direction * (1f - 2f * progress) * halfTravel
                     translationY = faceTy
                 },
             description,
@@ -4335,4 +4417,4 @@ private fun LyricLineText(
     )
 }
 
-// 0.3.15
+// 0.3.16
