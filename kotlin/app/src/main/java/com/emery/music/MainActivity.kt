@@ -2784,11 +2784,20 @@ private fun AlbumScreen(
     } ?: c.bg
     val tint by animateColorAsState(tintTarget, tween(650), label = "fundo-album")
     val tintSoft by animateColorAsState(tintSoftTarget, tween(650), label = "fundo-album-suave")
-    // Respiro abaixo da barra de status: o voltar da previa ficava
-    // muito em cima, colado no topo. Aqui ele desce com respiro
-    // confortavel e a capa sobe para o espaco do cabecalho sem
-    // encostar no botao.
+    // Voltar acima da capa, fora dela, como na previa confirmada:
+    // respiro de 24dp abaixo da barra de status, botao de 44dp e
+    // mais 24dp de espaco ate o topo da capa. Ele fica fixo fora
+    // da lista; ao rolar, um veu na cor do fundo tingido surge
+    // atras dele para capa e faixas passarem por baixo sem ficar
+    // legiveis atras do botao nem escondidas atras dele.
     val statusTop = with(LocalDensity.current) { WindowInsets.statusBars.getTop(this).toDp() }
+    val listState = rememberLazyListState()
+    val scrolled by remember {
+        derivedStateOf {
+            listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 8
+        }
+    }
+    val veilAlpha by animateFloatAsState(if (scrolled) 1f else 0f, tween(220), label = "veu-album")
     Box(modifier = Modifier.fillMaxSize().background(c.bg)) {
         Box(
             modifier = Modifier.fillMaxWidth().height(560.dp).background(
@@ -2800,8 +2809,9 @@ private fun AlbumScreen(
             )
         )
     LazyColumn(
+        state = listState,
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(top = statusTop + 84.dp, bottom = LayoutState.bottomPad + 18.dp)
+        contentPadding = PaddingValues(top = statusTop + 92.dp, bottom = LayoutState.bottomPad + 18.dp)
     ) {
         item {
             Column(
@@ -2900,8 +2910,27 @@ private fun AlbumScreen(
             Spacer(Modifier.height(20.dp))
         }
     }
+        // Veu fixo atras do voltar, so ao rolar: opaco ate o fim do
+        // botao e desvanecendo nos 24dp abaixo dele, na mesma cor do
+        // topo tingido. Em repouso ele some e a pagina fica igual a
+        // previa, sem faixa de cor sobre a capa.
+        if (veilAlpha > 0f) {
+            val veilHeight = statusTop + 92.dp
+            val opaqueUntil = (statusTop + 68.dp) / veilHeight
+            Box(
+                modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth()
+                    .height(veilHeight)
+                    .background(
+                        Brush.verticalGradient(
+                            0f to tint.copy(alpha = veilAlpha),
+                            opaqueUntil to tint.copy(alpha = veilAlpha),
+                            1f to Color.Transparent
+                        )
+                    )
+            )
+        }
         // Voltar discreto em botao de vidro sobre o fundo tingido,
-        // abaixo da barra de status com respiro, sem colar no topo.
+        // acima da capa e fora dela, fixo enquanto a pagina rola.
         Box(
             modifier = Modifier.align(Alignment.TopStart)
                 .statusBarsPadding()
