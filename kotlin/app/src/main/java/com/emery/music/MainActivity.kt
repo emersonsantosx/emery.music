@@ -35,6 +35,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.InfiniteTransition
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.LinearEasing
@@ -2003,7 +2004,7 @@ private fun SettingsScreen(
                         },
                         fontSize = 34.sp, letterSpacing = (-1.19).sp, fontFamily = EmeryFont
                     )
-                    Text("Versão 0.3.30", color = c.muted, fontSize = 13.5.sp, fontWeight = FontWeight.Medium, fontFamily = EmeryFont, modifier = Modifier.padding(top = 10.dp))
+                    Text("Versão 0.3.31", color = c.muted, fontSize = 13.5.sp, fontWeight = FontWeight.Medium, fontFamily = EmeryFont, modifier = Modifier.padding(top = 10.dp))
                 }
             }
         }
@@ -4910,9 +4911,9 @@ private fun extractLyricsPalette(context: Context, song: Song): List<Color> {
     }
     // Base: azul emery e variacoes, ate a capa responder.
     var palette = listOf(
-        shiftedHue(EmeryLight, -24f, 0.72f, 0.62f),
-        shiftedHue(EmeryLight, 38f, 0.68f, 0.55f),
-        EmeryLight
+        shiftedHue(EmeryLight, -24f, 0.72f, 0.66f),
+        shiftedHue(EmeryLight, 38f, 0.68f, 0.60f),
+        shiftedHue(EmeryLight, 0f, 0.70f, 0.62f)
     )
     try {
         val bytes: ByteArray? = song.albumArtUri?.let { uri ->
@@ -4984,14 +4985,22 @@ private fun extractLyricsPalette(context: Context, song: Song): List<Color> {
                     // Valor com teto: mancha nunca vira branco, a letra
                     // branca continua legivel mesmo com capa clara.
                     fun blob(c: Color?, shift: Float): Color {
-                        val base = c ?: shiftedHue(dominant, shift, 0.62f, 0.52f)
+                        val base = c ?: shiftedHue(dominant, shift, 0.62f, 0.62f)
                         val h = FloatArray(3)
                         android.graphics.Color.RGBToHSV(
                             (base.red * 255).toInt(), (base.green * 255).toInt(),
                             (base.blue * 255).toInt(), h
                         )
-                        h[1] = h[1].coerceIn(0.42f, 0.88f)
-                        h[2] = h[2].coerceIn(0.34f, 0.72f)
+                        // Pisos da previa aprovada: com valor em
+                        // 0,34 e saturacao em 0,42 as tres zonas da
+                        // capa escura do print saiam no mesmo marrom
+                        // e o fundo parecia parado. Valor a partir
+                        // de 0,58 e saturacao a partir de 0,55 dao
+                        // contraste de verdade sobre a base escura,
+                        // com teto para a letra branca continuar
+                        // legivel mesmo com capa clara.
+                        h[1] = h[1].coerceIn(0.55f, 0.90f)
+                        h[2] = h[2].coerceIn(0.58f, 0.80f)
                         return Color(android.graphics.Color.HSVToColor(h))
                     }
                     palette = listOf(blob(found[0], -32f), blob(found[1], 36f), blob(found[2], 64f))
@@ -5019,19 +5028,33 @@ private fun LyricsBlob(
             .size(size)
             .graphicsLayer {
                 translationX = xs.value * ampPx
-                translationY = ys.value * ampPx * 0.75f
+                translationY = ys.value * ampPx * 0.80f
                 val s = breathe.value * scaleMul
                 scaleX = s; scaleY = s
             }
             .background(
                 Brush.radialGradient(
                     0f to color.copy(alpha = alpha),
-                    0.62f to color.copy(alpha = alpha * 0.45f),
-                    1f to Color.Transparent
+                    0.68f to Color.Transparent
                 )
             )
     )
 }
+
+
+/** Deriva de uma mancha do fundo: ciclo completo no periodo dado,
+ *  ida e volta com respiro nas pontas, como o seno da previa. */
+@Composable
+private fun InfiniteTransition.lyricsDrift(
+    periodMs: Int, from: Float, to: Float, label: String
+): State<Float> = animateFloat(
+    from, to,
+    infiniteRepeatable(
+        tween(periodMs / 2, easing = CubicBezierEasing(0.42f, 0f, 0.58f, 1f)),
+        RepeatMode.Reverse
+    ),
+    label = label
+)
 
 /**
  * Fundo da letra estilo Apple Music, como na previa aprovada: manchas
@@ -5052,75 +5075,71 @@ private fun LyricsColorBackground(song: Song, contrast: Boolean) {
         value = withContext(Dispatchers.IO) { extractLyricsPalette(context, song) }
     }
     val fallback = listOf(
-        shiftedHue(EmeryLight, -24f, 0.72f, 0.62f),
-        shiftedHue(EmeryLight, 38f, 0.68f, 0.55f),
-        EmeryLight
+        shiftedHue(EmeryLight, -24f, 0.72f, 0.66f),
+        shiftedHue(EmeryLight, 38f, 0.68f, 0.60f),
+        shiftedHue(EmeryLight, 0f, 0.70f, 0.62f)
     )
     val target = palette ?: fallback
     // Troca de musica: as cores atravessam em fade, sem corte seco.
     val blob1 by animateColorAsState(target[0], tween(900), label = "letra-cor-1")
     val blob2 by animateColorAsState(target[1], tween(900), label = "letra-cor-2")
     val blob3 by animateColorAsState(target[2], tween(900), label = "letra-cor-3")
+    // Quarta mancha derivada da base, como na previa aprovada, para
+    // as cores se misturarem em mais de um ponto da tela.
+    val blob4 by animateColorAsState(
+        shiftedHue(target[2], 52f, 0.60f, 0.64f), tween(900), label = "letra-cor-4"
+    )
     val base by animateColorAsState(
-        shiftedHue(target[1], 0f, 0.55f, if (contrast) 0.10f else 0.16f),
+        shiftedHue(target[1], 0f, 0.55f, if (contrast) 0.10f else 0.14f),
         tween(900), label = "letra-cor-base"
     )
-    // Deriva lenta com respiro nas pontas, periodos diferentes para as
-    // manchas nunca andarem juntas como bloco. Estado lido so dentro
-    // da camada grafica: anima sem recompor a tela nem a letra.
+    // Deriva com respiro nas pontas e periodos da previa aprovada,
+    // 11 a 16s por ciclo completo. Antes o tween de 16 a 26s em
+    // ida e volta virava ciclo de 32 a 52s e o movimento nao se
+    // via. Periodos diferentes para as manchas nunca andarem
+    // juntas como bloco. Estado lido so dentro da camada grafica:
+    // anima sem recompor a tela nem a letra.
     val drift = rememberInfiniteTransition(label = "letra-cores")
-    val ease = CubicBezierEasing(0.42f, 0f, 0.58f, 1f)
-    val x1 = drift.animateFloat(
-        -1f, 1f,
-        infiniteRepeatable(tween(16000, easing = ease), RepeatMode.Reverse),
-        label = "letra-cor-x1"
-    )
-    val y1 = drift.animateFloat(
-        0.7f, -0.7f,
-        infiniteRepeatable(tween(21000, easing = ease), RepeatMode.Reverse),
-        label = "letra-cor-y1"
-    )
-    val x2 = drift.animateFloat(
-        0.8f, -0.9f,
-        infiniteRepeatable(tween(23000, easing = ease), RepeatMode.Reverse),
-        label = "letra-cor-x2"
-    )
-    val y2 = drift.animateFloat(
-        -0.6f, 0.8f,
-        infiniteRepeatable(tween(18000, easing = ease), RepeatMode.Reverse),
-        label = "letra-cor-y2"
-    )
-    val x3 = drift.animateFloat(
-        -0.7f, 0.8f,
-        infiniteRepeatable(tween(26000, easing = ease), RepeatMode.Reverse),
-        label = "letra-cor-x3"
-    )
-    val breathe = drift.animateFloat(
-        1f, 1.16f,
-        infiniteRepeatable(tween(19000, easing = ease), RepeatMode.Reverse),
-        label = "letra-cor-escala"
-    )
-    val ampPx = with(LocalDensity.current) { 72.dp.toPx() }
+    val x1 = drift.lyricsDrift(11000, -1f, 1f, "letra-cor-x1")
+    val y1 = drift.lyricsDrift(14400, 0.8f, -0.8f, "letra-cor-y1")
+    val s1 = drift.lyricsDrift(9100, 0.93f, 1.07f, "letra-cor-s1")
+    val x2 = drift.lyricsDrift(14000, 0.9f, -0.9f, "letra-cor-x2")
+    val y2 = drift.lyricsDrift(18300, -0.8f, 0.8f, "letra-cor-y2")
+    val s2 = drift.lyricsDrift(11600, 1.07f, 0.93f, "letra-cor-s2")
+    val x3 = drift.lyricsDrift(16000, -0.9f, 0.9f, "letra-cor-x3")
+    val y3 = drift.lyricsDrift(21000, 0.8f, -0.8f, "letra-cor-y3")
+    val s3 = drift.lyricsDrift(13300, 0.93f, 1.07f, "letra-cor-s3")
+    val x4 = drift.lyricsDrift(12000, 0.9f, -0.9f, "letra-cor-x4")
+    val y4 = drift.lyricsDrift(15700, -0.8f, 0.8f, "letra-cor-y4")
+    val s4 = drift.lyricsDrift(10000, 1.07f, 0.93f, "letra-cor-s4")
     BoxWithConstraints(modifier = Modifier.fillMaxSize().background(base)) {
-        val blobSize = maxOf(maxWidth, maxHeight) * 1.30f
-        // Posicoes da previa: 15% 0%, 90% 25%, 50% 110%.
-        LyricsBlob(blob1, if (contrast) 0.42f else 0.55f,
-            maxWidth * 0.15f - blobSize / 2, maxHeight * 0.0f - blobSize / 2,
-            blobSize, x1, y1, breathe, 1f, ampPx)
-        LyricsBlob(blob2, if (contrast) 0.46f else 0.60f,
-            maxWidth * 0.90f - blobSize / 2, maxHeight * 0.25f - blobSize / 2,
-            blobSize, x2, y2, breathe, 0.92f, ampPx)
-        LyricsBlob(blob3, if (contrast) 0.38f else 0.50f,
-            maxWidth * 0.50f - blobSize / 2, maxHeight * 1.10f - blobSize / 2,
-            blobSize, x3, y1, breathe, 1.08f, ampPx)
+        // Manchas menores e mais definidas que as da 0.3.30, que
+        // tinham 1,30 vez a maior dimensao da tela e viravam uma
+        // massa uniforme. Tamanhos e posicoes da previa aprovada.
+        val blobBase = maxOf(maxWidth, maxHeight) * 0.72f
+        // Amplitude da previa: 30% da largura, o dobro da deriva
+        // antiga, para o movimento ser visivel de verdade.
+        val ampPx = with(LocalDensity.current) { (maxWidth * 0.30f).toPx() }
+        LyricsBlob(blob1, if (contrast) 0.55f else 0.82f,
+            maxWidth * 0.12f - blobBase * 0.95f / 2, maxHeight * 0.0f - blobBase * 0.95f / 2,
+            blobBase * 0.95f, x1, y1, s1, 1f, ampPx)
+        LyricsBlob(blob2, if (contrast) 0.52f else 0.78f,
+            maxWidth * 0.94f - blobBase / 2, maxHeight * 0.30f - blobBase / 2,
+            blobBase, x2, y2, s2, 1f, ampPx)
+        LyricsBlob(blob3, if (contrast) 0.50f else 0.74f,
+            maxWidth * 0.42f - blobBase * 1.15f / 2, maxHeight * 1.08f - blobBase * 1.15f / 2,
+            blobBase * 1.15f, x3, y3, s3, 1f, ampPx)
+        LyricsBlob(blob4, if (contrast) 0.42f else 0.62f,
+            maxWidth * 0.02f - blobBase * 0.85f / 2, maxHeight * 0.82f - blobBase * 0.85f / 2,
+            blobBase * 0.85f, x4, y4, s4, 1f, ampPx)
         // Veu so nas bordas, para leitura, sem lavar o meio.
         Box(
             modifier = Modifier.fillMaxSize().background(
                 Brush.verticalGradient(
-                    0f to Color.Black.copy(alpha = if (contrast) 0.40f else 0.24f),
-                    0.30f to Color.Transparent,
-                    0.68f to Color.Transparent,
-                    1f to Color.Black.copy(alpha = if (contrast) 0.60f else 0.46f)
+                    0f to Color.Black.copy(alpha = if (contrast) 0.40f else 0.30f),
+                    0.26f to Color.Transparent,
+                    0.72f to Color.Transparent,
+                    1f to Color.Black.copy(alpha = if (contrast) 0.60f else 0.42f)
                 )
             )
         )
@@ -5271,7 +5290,15 @@ private fun LyricsView(
         while (frames++ < 240) {
             if (manual && !force) break
             item = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == index }
-                ?: break
+            if (item == null) {
+                // Item ainda fora da lista visivel, abertura da letra
+                // ja no fim da musica ou busca longe: assenta direto
+                // no ponto e tenta de novo no quadro seguinte, sem
+                // desistir com a coluna embaixo, como no print.
+                listState.scrollToItem(index, 0)
+                withFrameNanos { }
+                continue
+            }
             // O deslocamento do item e medido a partir do fim do
             // respiro de cima, que ja e a ancora: alvo zero, nao a
             // ancora de novo. Era a soma dupla do print.
@@ -5439,7 +5466,7 @@ private fun LyricsView(
                         signed == 2 -> 0.40f
                         signed > 2 -> maxOf(0.12f, 0.40f - (signed - 2) * 0.09f)
                         signed == -1 -> 0.34f
-                        else -> maxOf(0f, 0.34f + (signed + 1) * 0.12f)
+                        else -> maxOf(0.08f, 0.34f + (signed + 1) * 0.10f)
                     }.let { if (contrast && signed != 0) minOf(1f, it + 0.18f) else it }
                     // Raios modestos e com teto: acima de 5dp a linha
                     // distante ja esta ilegivel do mesmo jeito, e
