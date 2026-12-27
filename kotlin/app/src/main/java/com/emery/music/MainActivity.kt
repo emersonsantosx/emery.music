@@ -1804,7 +1804,7 @@ private fun SettingsScreen(
                         },
                         fontSize = 34.sp, letterSpacing = (-1.19).sp, fontFamily = EmeryFont
                     )
-                    Text("Versão 0.3.18", color = c.muted, fontSize = 13.5.sp, fontWeight = FontWeight.Medium, fontFamily = EmeryFont, modifier = Modifier.padding(top = 10.dp))
+                    Text("Versão 0.3.19", color = c.muted, fontSize = 13.5.sp, fontWeight = FontWeight.Medium, fontFamily = EmeryFont, modifier = Modifier.padding(top = 10.dp))
                 }
             }
         }
@@ -3888,16 +3888,21 @@ private fun PlayerScreen(
 /**
  * Transicao do Groove Music: galeria de imagens oficiais horizontais
  * e quadradas do artista em alta qualidade, girando enquanto a
- * musica toca, nas duas
- * orientacoes. Toda foto preenche a tela inteira com ContentScale.Crop,
- * sem fundo desfocado e sem faixas. Cada imagem fica 15s: zoom lento
- * de 1.0 a 1.12 e deslocamento horizontal que percorre a parte
- * cortada, com o enquadramento centrado nos rostos detectados no
- * aparelho pelo ML Kit (resultado em cache, ver FaceFocus.kt). Aos
- * 15s a imagem chega no limite do percurso e a troca comeca na hora,
- * fade com blur de 1,8s, a que sai continuando no mesmo sentido
- * enquanto desfoca e a que entra vindo do desfoque ja se movendo,
- * sem espera, sem retorno e sem reiniciar o movimento no meio.
+ * musica toca, nas duas orientacoes. Toda foto preenche a tela
+ * inteira com ContentScale.Crop, sem fundo desfocado e sem faixas.
+ * Cada imagem tem ciclo de 15s com velocidade constante do comeco
+ * ao fim: zoom linear de 1.0 a 1.12 e deslocamento linear no eixo
+ * cortado, com percurso calculado uma unica vez no nascimento da
+ * camada (nunca a partir do zoom do instante, que fazia a velocidade
+ * crescer no retrato e quase parar no paisagem). Aos 15s a imagem
+ * chega no limite do percurso e a troca comeca na hora, fade com
+ * blur de 1,8s, a que sai continuando na mesma velocidade enquanto
+ * desfoca e a que entra vindo do desfoque ja se movendo na mesma
+ * velocidade, sem espera, sem retorno e sem reiniciar no meio.
+ * Enquadramento centrado nos rostos detectados no aparelho pelo
+ * ML Kit (resultado em cache, ver FaceFocus.kt), fotografado no
+ * nascimento da camada: foco que chega depois vale para o proximo
+ * ciclo, sem deslizar o enquadramento no meio da foto.
  */
 private data class GrooveLayer(
     val file: File,
@@ -3926,7 +3931,15 @@ private fun GrooveArtistPhoto(allPhotos: List<File>, song: Song) {
             }
         }
     }
-    LaunchedEffect(photos, song.artist) {
+    // A lista pode crescer quando a busca termina (cache parcial
+    // virando galeria completa). O relogio do ciclo nao pode
+    // reiniciar por isso: antes o efeito era chaveado pela lista e
+    // a foto atual voltava para a primeira com o ciclo zerado, o
+    // que parecia espera no fim da imagem. O efeito so reinicia
+    // quando o artista muda ou a galeria esvazia de vez; a lista
+    // nova entra na proxima troca, lida pelo estado atualizado.
+    val latestPhotos by rememberUpdatedState(photos)
+    LaunchedEffect(song.artist, photos.isEmpty()) {
         if (photos.isEmpty()) {
             layers = emptyList()
             return@LaunchedEffect
@@ -3946,18 +3959,33 @@ private fun GrooveArtistPhoto(allPhotos: List<File>, song: Song) {
                 )
             } catch (_: Exception) {}
         }
-        var index = 0
+        var cycle = 0
         var current = GrooveLayer(photos[0], 0, System.currentTimeMillis(), initial = true)
         layers = listOf(current)
-        if (photos.size > 1) prefetch(photos[1])
-        while (photos.size > 1) {
+        prefetch(photos[1 % photos.size])
+        while (true) {
+            // Ciclo de 15s cravado: o movimento chega no limite do
+            // percurso exatamente aqui e a transicao comeca na hora,
+            // sem a imagem ficar parada esperando.
             delay(15000)
-            index = (index + 1) % photos.size
+            val list = latestPhotos
+            if (list.isEmpty()) {
+                layers = emptyList()
+                return@LaunchedEffect
+            }
+            cycle += 1
+            // Proxima foto a partir da atual na lista mais recente;
+            // com uma foto so, ela transita para si mesma no sentido
+            // contrario, em vez de ir e voltar parando nas bordas.
+            val currentIndex = list.indexOfFirst {
+                it.absolutePath == current.file.absolutePath
+            }
+            val nextIndex = if (currentIndex >= 0) (currentIndex + 1) % list.size else 0
             val outgoing = current.copy(fadeOutStart = System.currentTimeMillis())
-            val incoming = GrooveLayer(photos[index], index, System.currentTimeMillis())
+            val incoming = GrooveLayer(list[nextIndex], cycle, System.currentTimeMillis())
             current = incoming
             layers = listOf(outgoing, incoming)
-            prefetch(photos[(index + 1) % photos.size])
+            prefetch(list[(nextIndex + 1) % list.size])
             launch {
                 delay(1800)
                 if (layers.size == 2 && layers[1].bornAt == incoming.bornAt) {
@@ -3988,7 +4016,6 @@ private fun GrooveArtistPhoto(allPhotos: List<File>, song: Song) {
             key(layer.bornAt) {
                 GrooveLayerPhoto(
                     layer = layer,
-                    singlePhoto = photos.size == 1,
                     widthPx = widthPx,
                     heightPx = heightPx,
                     description = song.artist
@@ -4001,29 +4028,20 @@ private fun GrooveArtistPhoto(allPhotos: List<File>, song: Song) {
 @Composable
 private fun androidx.compose.foundation.layout.BoxScope.GrooveLayerPhoto(
     layer: GrooveLayer,
-    singlePhoto: Boolean,
     widthPx: Float,
     heightPx: Float,
     description: String
 ) {
     val context = LocalContext.current
     val aspect = remember(layer.file) { photoAspect(layer.file).coerceAtLeast(0.2f) }
-    // Foco conhecido entra direto; o detectado depois desliza suave
-    // ate o rosto em vez de pular o enquadramento de uma vez.
-    val cachedFocus = remember(layer.file) { FaceFocusCache.cached(context, layer.file) }
-    val focus by produceState(cachedFocus ?: FaceFocus.Default, layer.file) {
-        if (cachedFocus == null) {
-            value = withContext(Dispatchers.IO) {
-                try { FaceFocusCache.focus(context, layer.file) }
-                catch (_: Exception) { FaceFocus.Default }
-            }
-        }
-    }
-    val focusX = remember(layer.file) { Animatable((cachedFocus ?: FaceFocus.Default).x) }
-    val focusY = remember(layer.file) { Animatable((cachedFocus ?: FaceFocus.Default).y) }
-    LaunchedEffect(focus) {
-        launch { focusX.animateTo(focus.x, tween(900)) }
-        launch { focusY.animateTo(focus.y, tween(900)) }
+    // Foco fotografado no nascimento da camada, so do cache. Antes o
+    // foco detectado depois deslizava o enquadramento em 900ms com
+    // curva de aceleracao e desaceleracao no meio da foto: era o
+    // "vai rapido, desacelera, volta ao normal". A deteccao da
+    // galeria roda em segundo plano e o resultado vale para o
+    // proximo ciclo desta foto, sem mexer na velocidade deste.
+    val focus = remember(layer.bornAt) {
+        FaceFocusCache.cached(context, layer.file) ?: FaceFocus.Default
     }
 
     // Movimento dirigido por Animatable e lido so dentro das camadas
@@ -4031,22 +4049,12 @@ private fun androidx.compose.foundation.layout.BoxScope.GrooveLayerPhoto(
     // recompunha a foto inteira, com blur de tela cheia, 60 a 120
     // vezes por segundo: o quadro atrasava, o relogio nao, e a foto
     // saltava para compensar. Era a tremida do comeco e da troca.
+    // Linear do comeco ao fim da vida da camada: 15s de ciclo ate o
+    // limite do percurso mais os 1,8s do cruzamento na mesma
+    // velocidade, sem parar no limite e sem voltar.
     val progressAnim = remember(layer.bornAt) { Animatable(0f) }
-    LaunchedEffect(layer.bornAt, singlePhoto) {
-        if (singlePhoto) {
-            // Uma foto so: vai e volta em ciclos de 15s em vez de
-            // parar na borda.
-            progressAnim.animateTo(
-                1f,
-                infiniteRepeatable(tween(15000, easing = LinearEasing), RepeatMode.Reverse)
-            )
-        } else {
-            // 15s ate chegar no limite e a proxima entrar, mais os
-            // 1,8s do cruzamento: a foto continua no mesmo sentido
-            // enquanto sai, sem parar esperando e sem voltar um
-            // pouco no fim, que era a sensacao no paisagem.
-            progressAnim.animateTo(1f, tween(16800, easing = LinearEasing))
-        }
+    LaunchedEffect(layer.bornAt) {
+        progressAnim.animateTo(1f, tween(16800, easing = LinearEasing))
     }
     // Entrada separada do movimento: alfa e blur nao dependem do
     // progresso do deslize.
@@ -4071,27 +4079,62 @@ private fun androidx.compose.foundation.layout.BoxScope.GrooveLayerPhoto(
     val initial = layer.initial
     // Pan no eixo que esta cortado: em pe com foto horizontal o
     // corte e lateral; deitado com foto quadrada ou 16:9 o corte e
-    // vertical, e era ai que a imagem parecia voltar um pouco em
-    // vez de percorrer a parte cortada ate o limite. Decidido pelo
-    // zoom final para o eixo nao virar no meio do movimento.
-    val verticalPan = (displayH * 1.12f - heightPx) > (displayW * 1.12f - widthPx)
+    // vertical. Eixo decidido uma vez, pelo corte sem zoom.
+    val excessX0 = ((displayW - widthPx) / 2f).coerceAtLeast(0f)
+    val excessY0 = ((displayH - heightPx) / 2f).coerceAtLeast(0f)
+    val verticalPan = excessY0 > excessX0
+    // Percurso FIXO, calculado uma vez: e aqui que a velocidade
+    // variava. Antes o percurso e o centro eram recalculados a cada
+    // quadro a partir do zoom do instante, entao o deslocamento era
+    // produto de duas coisas crescendo: no retrato a velocidade
+    // subia de 67 para 89 px/s e caia no cruzamento, e no paisagem
+    // 16:9 o centro crescia contra o pan e a imagem quase parava
+    // no comeco (0,9 px/s) para acelerar depois. Agora centro e
+    // metade do percurso sao constantes e o deslocamento e funcao
+    // linear do tempo: velocidade constante do comeco ao fim.
+    //
+    // Tamanho do percurso equilibrado entre orientacoes e
+    // proporcoes: teto de 42% do lado menor da tela em 15s, a
+    // mesma velocidade calma da foto quadrada, sem a foto 16:9 no
+    // retrato atravessar a tela correndo nem a 16:9 no paisagem
+    // ficar parada. Quando o corte disponivel e menor que o teto,
+    // usa quase todo o corte, chegando no limite justo aos 15s.
+    val excess0 = if (verticalPan) excessY0 else excessX0
+    val displayAxis = if (verticalPan) displayH else displayW
+    val screenAxis = if (verticalPan) heightPx else widthPx
+    // Corte no fim da vida da camada (zoom 1,1344 apos o
+    // cruzamento): o deslocamento continua na mesma velocidade
+    // durante o fade e precisa caber nesse limite sem travar na
+    // borda, que era a parada no fim com rosto fora do centro.
+    val excessEnd = ((displayAxis * 1.1344f - screenAxis) / 2f).coerceAtLeast(0f)
+    val travelCap = minOf(widthPx, heightPx) * 0.42f
+    val halfTravel = minOf(travelCap / 2f, excess0 * 0.92f)
+    // Centro do percurso no enquadramento dos rostos, preso para o
+    // inicio caber no corte sem zoom e o fim do cruzamento caber
+    // no corte com zoom, sem nunca encostar na trava da borda.
+    val focusAxis = if (verticalPan) focus.y else focus.x
+    val centerLimit = minOf(
+        (excess0 - halfTravel).coerceAtLeast(0f),
+        (excessEnd - halfTravel * 1.24f).coerceAtLeast(0f)
+    )
+    val center = (displayAxis * (0.5f - focusAxis)).coerceIn(-centerLimit, centerLimit)
 
     // Alfa e blur numa caixa do tamanho da tela: a camada desfocada
     // nao passa da tela mesmo com a foto maior que ela por dentro.
     Box(
         modifier = Modifier.fillMaxSize().graphicsLayer {
             val enterRaw = enterAnim.value.coerceIn(0f, 1f)
-            val enter = enterRaw * enterRaw * (3f - 2f * enterRaw)
-            val exitRaw = exitAnim.value
-            val exit = exitRaw * exitRaw * (3f - 2f * exitRaw)
-            // A primeira imagem nasce visivel, desfocada nas cores
+            val exitRaw = exitAnim.value.coerceIn(0f, 1f)
+            // Alfa e blur lineares, sem curva: a curva no blur fazia
+            // a transicao demorar a aparecer, comecando quase sem
+            // mudanca. A camada que sai nao perde alfa: ela fica
+            // opaca desfocando por baixo enquanto a que entra cobre
+            // em alfa linear, entao a mistura avanca em velocidade
+            // constante sem mergulho de opacidade no meio. A
+            // primeira imagem nasce visivel, desfocada nas cores
             // dela, nunca transparente sobre o fundo claro.
-            // Alfa linear: o smoothstep no alfa fazia a transicao
-            // demorar a aparecer, comecando quase invisivel. O blur
-            // continua suave pelas curvas enter e exit acima.
-            alpha = if (initial) (1f - exitRaw).coerceIn(0f, 1f)
-                else (enterRaw * (1f - exitRaw)).coerceIn(0f, 1f)
-            val blurDp = (1f - enter) * 15f + exit * 18f
+            alpha = if (initial) 1f else enterRaw
+            val blurDp = (1f - enterRaw) * 15f + exitRaw * 18f
             renderEffect = if (blurDp > 0.15f && Build.VERSION.SDK_INT >= 31) {
                 val radius = blurDp * blurPxPerDp
                 BlurEffect(radius, radius, TileMode.Clamp)
@@ -4107,41 +4150,25 @@ private fun androidx.compose.foundation.layout.BoxScope.GrooveLayerPhoto(
                 )
                 .align(Alignment.Center)
                 .graphicsLayer {
-                    // Zoom de 1.0 a 1.12 e deslocamento percorrendo
-                    // a parte cortada no eixo do corte, centrado no
-                    // enquadramento dos rostos, deslize calmo.
-                    val raw = progressAnim.value.coerceIn(0f, 1f)
-                    // Linear na rotacao, sincronizado com os 15s:
-                    // progress vale 1,0 exatamente quando a transicao
-                    // comeca e segue ate 1,12 durante o cruzamento de
-                    // 1,8s, mesmo sentido e mesma velocidade, sem
-                    // espera no limite e sem retorno. Foto unica
-                    // mantem a curva para virar suave na borda.
-                    val progress = if (singlePhoto) raw * raw * (3f - 2f * raw)
-                        else raw * (16800f / 15000f)
-                    val zoom = 1.0f + progress.coerceAtMost(1f) * 0.12f
-                    val maxTx = ((displayW * zoom - widthPx) / 2f).coerceAtLeast(0f)
-                    val maxTy = ((displayH * zoom - heightPx) / 2f).coerceAtLeast(0f)
-                    val faceTx = (displayW * zoom * (0.5f - focusX.value)).coerceIn(-maxTx, maxTx)
-                    val faceTy = (displayH * zoom * (0.5f - focusY.value)).coerceIn(-maxTy, maxTy)
-                    // Percurso calmo, mesma velocidade de antes,
-                    // chegando no limite do percurso aos 15s.
-                    val halfTravelX = maxTx * 0.34f
-                    val halfTravelY = maxTy * 0.34f
-                    val centerX = faceTx.coerceIn(
-                        -(maxTx - halfTravelX), maxTx - halfTravelX
-                    )
-                    val centerY = faceTy.coerceIn(
-                        -(maxTy - halfTravelY), maxTy - halfTravelY
-                    )
+                    // Velocidade constante de verdade: progress e
+                    // linear no tempo, vale 1,0 exatamente aos 15s
+                    // quando a transicao comeca, e segue ate 1,12
+                    // durante o cruzamento de 1,8s. Zoom e
+                    // deslocamento sao funcoes lineares de progress
+                    // com coeficientes fixos, entao a derivada nao
+                    // muda: sem acelerar, sem desacelerar, sem parar
+                    // no limite e sem retorno. O zoom nao trava em
+                    // 1,12 aos 15s, continua na mesma taxa durante o
+                    // fade, que era outra mudanca de velocidade.
+                    val progress = progressAnim.value.coerceIn(0f, 1f) * (16800f / 15000f)
+                    val zoom = 1.0f + progress * 0.12f
+                    val offset = center + direction * (1f - 2f * progress) * halfTravel
                     scaleX = zoom; scaleY = zoom
-                    translationX = if (verticalPan) faceTx else
-                        (centerX + direction * (1f - 2f * progress) * halfTravelX)
-                            .coerceIn(-maxTx, maxTx)
-                    translationY = if (verticalPan)
-                        (centerY + direction * (1f - 2f * progress) * halfTravelY)
-                            .coerceIn(-maxTy, maxTy)
-                    else faceTy
+                    // Eixo sem corte fica em zero fixo: antes ele era
+                    // preso ao corte que o zoom criava e deslizava
+                    // ate parar no cruzamento.
+                    translationX = if (verticalPan) 0f else offset
+                    translationY = if (verticalPan) offset else 0f
                 },
             description,
             contentScale = ContentScale.Crop,
