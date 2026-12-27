@@ -471,7 +471,20 @@ private fun photoAspect(file: File): Float {
 private fun photosForRotation(photos: List<File>): List<File> {
     if (photos.isEmpty()) return photos
     val eligible = photos.filter { photoAspect(it) >= 0.62f }
-    return eligible.ifEmpty { photos }
+    val base = eligible.ifEmpty { photos }
+    // Mesma imagem em arquivos diferentes nao gira duas vezes:
+    // galeria guardada antes da deduplicacao das fontes tambem
+    // entra limpa na rotacao. Sobrando uma foto de verdade, o
+    // movimento de ida e volta suave continua, sem fade dela
+    // para ela mesma.
+    return base.fold(mutableListOf<File>()) { acc, file ->
+        val repeated = acc.any { kept ->
+            kept.absolutePath == file.absolutePath ||
+                samePhotoFingerprint(photoFingerprint(kept), photoFingerprint(file))
+        }
+        if (!repeated) acc += file
+        acc
+    }
 }
 
 
@@ -705,6 +718,10 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
     var searchOpen by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
     var playerOpen by remember { mutableStateOf(false) }
+    // Estado da galeria do reprodutor mora fora dele: minimizar e
+    // voltar pelo mini na mesma musica continua a foto que estava
+    // rolando, no mesmo ponto do movimento, sem voltar a primeira.
+    val grooveGalleryState = remember { GrooveGalleryState() }
     var miniClosed by remember { mutableStateOf(false) }
     var playerDrag by remember { mutableStateOf(0f) }
     var lyricsOpen by remember { mutableStateOf(false) }
@@ -1604,6 +1621,7 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                 contrast = config.contrast,
                 favorite = currentSong.id in favorites,
                 lyricsOpen = lyricsOpen,
+                grooveState = grooveGalleryState,
                 onClose = { playerOpen = false; lyricsOpen = false; playerDrag = 0f },
                 onToggle = { togglePlay() },
                 onNext = { controller?.seekToNextMediaItem() },
@@ -4113,6 +4131,7 @@ private fun PlayerScreen(
     contrast: Boolean,
     favorite: Boolean,
     lyricsOpen: Boolean,
+    grooveState: GrooveGalleryState,
     onClose: () -> Unit,
     onToggle: () -> Unit,
     onNext: () -> Unit,
@@ -4309,7 +4328,7 @@ private fun PlayerScreen(
         // Com a letra aberta a foto sai de cena: fundo e a capa do
         // album bem desfocada, sem a foto competindo com o texto.
         Box(modifier = Modifier.fillMaxSize().alpha(1f - lyricsBgAlpha)) {
-            GrooveArtistPhoto(allPhotos = photos, song = song)
+            GrooveArtistPhoto(allPhotos = photos, song = song, state = grooveState)
         }
         if (lyricsBgAlpha > 0.01f) {
             Box(modifier = Modifier.fillMaxSize().alpha(lyricsBgAlpha)) {
@@ -4679,6 +4698,22 @@ private class GrooveLayer(
     var directionSign by mutableFloatStateOf(1f)
     // Tempo do fade de entrada; a primeira foto ja nasce visivel.
     var fadeT by mutableFloatStateOf(if (initial) 1.8f else 0f)
+    // Impressao da imagem que esta na tela, guardada no nascimento
+    // da camada: se a lista atualizar e reordenar os arquivos, a
+    // proxima foto continua sendo outra imagem de verdade, nunca
+    // a mesma repetida na transicao.
+    val fingerprint: LongArray? = photoFingerprint(file)
+}
+
+/** Galeria guardada fora do reprodutor: minimizar e voltar pelo
+ *  mini na mesma musica restaura foto atual, ciclo, fade e ponto
+ *  do movimento. Troca de musica, mesmo minimizado, comeca limpa
+ *  com o artista novo. */
+private class GrooveGalleryState {
+    var artist: String = ""
+    var layers by mutableStateOf<List<GrooveLayer>>(emptyList())
+    var cycle by mutableStateOf(0)
+    var fading by mutableStateOf(false)
 }
 
 private data class GrooveGeometry(
@@ -4708,21 +4743,48 @@ private fun grooveGeometry(widthPx: Float, heightPx: Float, aspect: Float): Groo
 }
 
 @Composable
-private fun GrooveArtistPhoto(allPhotos: List<File>, song: Song) {
+private fun GrooveArtistPhoto(allPhotos: List<File>, song: Song, state: GrooveGalleryState) {
     val context = LocalContext.current
-    val photos = remember(allPhotos.map { it.absolutePath }) { photosForRotation(allPhotos) }
-    // Primeira camada ja nasce na composicao, com a foto do artista
-    // da faixa atual: esperar o efeito deixava um quadro de capa
-    // desfocada na troca, e nascer de lista velha vazava a foto do
-    // artista anterior para a musica seguinte.
-    var layers by remember(song.artist) {
-        mutableStateOf<List<GrooveLayer>>(
-            if (photos.isEmpty()) emptyList()
-            else listOf(GrooveLayer(photos[0], 0, System.currentTimeMillis(), initial = true, startS = 0.1f))
-        )
+    val photos = remember(allPhotos.map { "${it.absolutePath}|${it.length()}|${it.lastModified()}" }) {
+        photosForRotation(allPhotos)
     }
-    var cycle by remember(song.artist) { mutableStateOf(0) }
-    var fading by remember(song.artist) { mutableStateOf(false) }
+    // Estado guardado fora do reprodutor: minimizar e voltar pelo
+    // mini na mesma musica restaura foto atual, ciclo, fade e o
+    // ponto exato do movimento, sem voltar a primeira imagem.
+    // Troca de musica comeca limpa, com a primeira camada ja na
+    // composicao e a foto do artista novo, sem vazar a anterior.
+    remember(song.artist) {
+        // Mesmo artista, mesma galeria continua, inclusive troca de
+        // faixa dele e reabertura pelo mini. Artista novo comeca
+        // limpo, sem vazar a foto anterior.
+        val restored = state.artist == song.artist &&
+            state.layers.isNotEmpty() && state.layers.all { it.file.exists() }
+        if (!restored) {
+            state.artist = song.artist
+            state.cycle = 0
+            state.fading = false
+            state.layers = if (photos.isEmpty()) emptyList()
+                else listOf(GrooveLayer(photos[0], 0, System.currentTimeMillis(), initial = true, startS = 0.1f))
+        }
+        true
+    }
+    // Proxima foto de verdade diferente da que esta na tela:
+    // varre a lista a partir da atual, inclusive na virada do
+    // ciclo, pulando arquivo igual e imagem igual de outra fonte.
+    // Lista atualizada e reordenada no meio da musica nao faz a
+    // transicao voltar para a mesma imagem.
+    fun nextPhotoIndex(list: List<File>, current: GrooveLayer): Int? {
+        if (list.isEmpty()) return null
+        val currentIndex = list.indexOfFirst { it.absolutePath == current.file.absolutePath }
+        for (offset in 1..list.size) {
+            val index = (currentIndex + offset).mod(list.size)
+            val candidate = list[index]
+            if (candidate.absolutePath != current.file.absolutePath &&
+                !samePhotoFingerprint(photoFingerprint(candidate), current.fingerprint)
+            ) return index
+        }
+        return null
+    }
     // A lista pode crescer quando a busca termina (cache parcial
     // virando galeria completa) sem reiniciar a foto atual: a lista
     // nova entra na proxima troca, lida pelo estado atualizado.
@@ -4739,27 +4801,34 @@ private fun GrooveArtistPhoto(allPhotos: List<File>, song: Song) {
             )
         } catch (_: Exception) {}
     }
+    // Proxima diferente calculada so quando lista ou camada muda,
+    // nunca a cada quadro do movimento.
+    val currentLayer = state.layers.lastOrNull()
+    val nextIndex = remember(
+        photos.map { "${it.absolutePath}|${it.length()}|${it.lastModified()}" },
+        currentLayer?.file?.absolutePath,
+        currentLayer?.fingerprint
+    ) { currentLayer?.let { nextPhotoIndex(photos, it) } }
+    val latestNextIndex by rememberUpdatedState(nextIndex)
     LaunchedEffect(song.artist, photos.isEmpty()) {
         if (photos.isEmpty()) {
-            layers = emptyList()
-            fading = false
+            state.layers = emptyList()
+            state.fading = false
             return@LaunchedEffect
         }
-        if (layers.isEmpty()) {
+        if (state.layers.isEmpty()) {
             // Primeira foto ja no inicio do percurso, sem fade,
             // como na previa (s = 0,1, sentido -1).
-            cycle = 0
-            fading = false
-            layers = listOf(
+            state.cycle = 0
+            state.fading = false
+            state.layers = listOf(
                 GrooveLayer(photos[0], 0, System.currentTimeMillis(), initial = true, startS = 0.1f)
             )
         }
-        // Proxima foto decodificada antes da troca, inclusive quando
-        // a primeira camada ja nasceu na composicao.
-        val currentIndex = photos.indexOfFirst {
-            it.absolutePath == layers.lastOrNull()?.file?.absolutePath
-        }
-        prefetch(photos[if (currentIndex >= 0) (currentIndex + 1) % photos.size else 0])
+        // Proxima foto diferente decodificada antes da troca,
+        // inclusive quando a primeira camada ja nasceu na composicao
+        // ou foi restaurada ao reabrir pelo mini.
+        nextIndex?.let { prefetch(photos[it]) }
     }
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val widthPx = with(LocalDensity.current) { maxWidth.toPx() }
@@ -4779,21 +4848,24 @@ private fun GrooveArtistPhoto(allPhotos: List<File>, song: Song) {
                     lastNow = now
                     val w = latestWidth
                     val h = latestHeight
-                    if (w <= 0f || h <= 0f || layers.isEmpty()) return@withFrameNanos
+                    if (w <= 0f || h <= 0f || state.layers.isEmpty()) return@withFrameNanos
                     val axisX = h >= w
-                    if (lastAxisX != null && lastAxisX != axisX && fading) {
+                    if (lastAxisX != null && lastAxisX != axisX && state.fading) {
                         // Girar no meio do fade cancela a troca, como
                         // na previa: sai a que estava saindo e a que
                         // entrava segue do ponto em que esta.
-                        val incoming = layers.last()
+                        val incoming = state.layers.last()
                         incoming.s = maxOf(0f, incoming.s)
                         incoming.fadeT = 1.8f
-                        layers = listOf(incoming)
-                        fading = false
+                        state.layers = listOf(incoming)
+                        state.fading = false
                     }
                     lastAxisX = axisX
-                    val single = latestPhotos.size == 1 && layers.size == 1
-                    for (layer in layers) {
+                    // Uma foto de verdade so, ou nenhuma outra
+                    // diferente na lista atualizada: ida e volta
+                    // suave na mesma camada, sem fade dela para ela.
+                    val single = state.layers.size == 1 && latestNextIndex == null
+                    for (layer in state.layers) {
                         val g = grooveGeometry(
                             w, h, photoAspect(layer.file).coerceAtLeast(0.2f)
                         )
@@ -4821,40 +4893,38 @@ private fun GrooveArtistPhoto(allPhotos: List<File>, song: Song) {
                         }
                         if (layer.fadeT < 1.8f) layer.fadeT += dt
                     }
-                    if (fading) {
-                        if (layers.last().fadeT >= 1.8f) {
-                            layers = listOf(layers.last())
-                            fading = false
+                    if (state.fading) {
+                        if (state.layers.last().fadeT >= 1.8f) {
+                            state.layers = listOf(state.layers.last())
+                            state.fading = false
                         }
-                    } else if (latestPhotos.size > 1 && layers.last().s >= 1f) {
-                        // Encostou no limite: a proxima entra na hora,
-                        // independente dos segundos que o percurso levou.
-                        val current = layers.last()
+                    } else if (state.layers.last().s >= 1f) {
+                        // Encostou no limite: a proxima diferente
+                        // entra na hora, independente dos segundos
+                        // que o percurso levou, inclusive virando o
+                        // ciclo e com a lista atualizada no meio.
+                        val current = state.layers.last()
                         val list = latestPhotos
-                        if (list.isNotEmpty()) {
-                            val currentIndex = list.indexOfFirst {
-                                it.absolutePath == current.file.absolutePath
-                            }
-                            val nextIndex =
-                                if (currentIndex >= 0) (currentIndex + 1) % list.size else 0
-                            cycle += 1
+                        val nextIndex = latestNextIndex
+                        if (nextIndex != null && nextIndex in list.indices) {
+                            state.cycle += 1
                             val nextFile = list[nextIndex]
                             val g = grooveGeometry(
                                 w, h, photoAspect(nextFile).coerceAtLeast(0.2f)
                             )
                             val incoming = GrooveLayer(
-                                nextFile, cycle, System.currentTimeMillis(),
+                                nextFile, state.cycle, System.currentTimeMillis(),
                                 initial = false, startS = -g.fadeDist / g.travel
                             )
-                            layers = listOf(current, incoming)
-                            fading = true
-                            prefetch(list[(nextIndex + 1) % list.size])
+                            state.layers = listOf(current, incoming)
+                            state.fading = true
+                            nextPhotoIndex(list, incoming)?.let { prefetch(list[it]) }
                         }
                     }
                 }
             }
         }
-        if (layers.isEmpty()) {
+        if (state.layers.isEmpty()) {
             // Ultimo recurso enquanto a foto oficial nao chega, ou
             // quando o artista nao tem nenhuma: capa desfocada e
             // apagada como fundo, nunca a capa nitida em tela cheia
@@ -4867,7 +4937,7 @@ private fun GrooveArtistPhoto(allPhotos: List<File>, song: Song) {
             )
             return@BoxWithConstraints
         }
-        for (layer in layers) {
+        for (layer in state.layers) {
             // Identidade pela camada, nao pela posicao na lista: quando
             // a que sai some, a que entrou nao renasce do zero.
             key(song.artist, layer.index, layer.file.absolutePath) {
@@ -5455,16 +5525,21 @@ private fun LyricsView(
                         signed == -1 -> 0.34f
                         else -> maxOf(0.08f, 0.34f + (signed + 1) * 0.10f)
                     }.let { if (contrast && signed != 0) minOf(1f, it + 0.18f) else it }
-                    // Raios modestos e com teto: acima de 5dp a linha
-                    // distante ja esta ilegivel do mesmo jeito, e
-                    // raio maior so pesa na GPU.
+                    // Raios pelo desenho do Apple Music no video de
+                    // referencia, um pouco menores que os de antes a
+                    // pedido do Emerson: atual nitida, seguinte
+                    // moderadamente desfocada e legivel com esforco
+                    // 1,7dp, segunda bem borrada 3,4dp, seguintes
+                    // quase ilegiveis 4dp, anterior saindo 2,3dp.
+                    // Profundidade por distancia mantida, com menos
+                    // peso na GPU e sem travar na troca de linha.
                     val targetBlur = when {
                         signed == 0 -> 0f
-                        signed == 1 -> 2.2f
-                        signed == 2 -> 5f
-                        signed > 2 -> 5f
-                        signed == -1 -> 3f
-                        else -> 5f
+                        signed == 1 -> 1.7f
+                        signed == 2 -> 3.4f
+                        signed > 2 -> 4f
+                        signed == -1 -> 2.3f
+                        else -> 4f
                     }
                     val smooth = CubicBezierEasing(0.42f, 0f, 0.58f, 1f)
                     val opacityAnim = animateFloatAsState(
@@ -5509,9 +5584,14 @@ private fun LyricsView(
                                 // linha, efeito de renderizacao na
                                 // GPU sobre a camada ja desenhada.
                                 alpha = opacityAnim.value
-                                val radiusDp = blurAnim.value.roundToInt().coerceIn(0, 5)
-                                renderEffect = if (radiusDp == 0) null
-                                else blurEffects.getOrPut(radiusDp) {
+                                // Passos de meio dp: raio inteiro
+                                // arredondava o desenho de volta para
+                                // cima e apagava a diferenca entre
+                                // seguinte, segunda e longe.
+                                val radiusKey = (blurAnim.value * 2f).roundToInt().coerceIn(0, 8)
+                                val radiusDp = radiusKey / 2f
+                                renderEffect = if (radiusKey == 0) null
+                                else blurEffects.getOrPut(radiusKey) {
                                     BlurEffect(
                                         radiusDp * density,
                                         radiusDp * density,
@@ -5755,7 +5835,7 @@ private fun LyricLineText(
             Box(
                 modifier = Modifier.padding(top = 6.dp).graphicsLayer {
                     alpha = 0.78f + 0.22f * callProgress
-                    val radiusDp = ((2.4f * (1f - callProgress)) * 2f).roundToInt() / 2f
+                    val radiusDp = ((1.8f * (1f - callProgress)) * 2f).roundToInt() / 2f
                     renderEffect = if (radiusDp <= 0f) null else BlurEffect(
                         radiusDp * density,
                         radiusDp * density,

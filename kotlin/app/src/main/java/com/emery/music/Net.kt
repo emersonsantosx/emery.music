@@ -37,6 +37,7 @@ private fun httpGet(url: String): HttpResult = try {
 private data class DownloadedPhoto(
     val file: File, val width: Int, val height: Int,
     val fromDeezer: Boolean = false, val fromApple: Boolean = false,
+    val fingerprint: LongArray? = null,
     // Faixa vazia da composicao: fundo liso sobrando na borda da
     // foto, como os 20% de baixo da quadrada dos Paralamas na
     // Deezer, onde os corpos terminam e sobra fundo. Na vertical
@@ -122,6 +123,67 @@ private fun emptyBandScore(file: File): Float {
     }
 }
 
+/** Impressao visual da foto: hash de gradiente 16x15 do recorte
+ *  central quadrado. A mesma foto oficial chega por fontes diferentes com
+ *  tamanho, arquivo e ate recorte diferentes, Deezer quadrada,
+ *  editorial da Apple e fanart do TheAudioDB, e a deduplicacao por
+ *  tamanho de arquivo nao via que era a mesma imagem: a galeria
+ *  transitava para ela mesma, como o Emerson viu na Taylor Swift
+ *  e nos Beatles. Com a impressao, foto repetida sai da selecao e
+ *  da rotacao, inclusive na virada do ciclo e quando a lista
+ *  atualiza no meio da musica. */
+private val fingerprintCache = ConcurrentHashMap<String, LongArray>()
+
+internal fun photoFingerprint(file: File): LongArray? {
+    val cacheKey = file.absolutePath + "|" + file.length() + "|" + file.lastModified()
+    fingerprintCache[cacheKey]?.let { return it }
+    val result = try {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.absolutePath, bounds)
+        var sample = 1
+        while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= 64) sample *= 2
+        val bitmap = BitmapFactory.decodeFile(
+            file.absolutePath,
+            BitmapFactory.Options().apply { inSampleSize = sample }
+        ) ?: return null
+        val side = minOf(bitmap.width, bitmap.height)
+        val cropped = Bitmap.createBitmap(
+            bitmap, (bitmap.width - side) / 2, (bitmap.height - side) / 2, side, side
+        )
+        val scaled = Bitmap.createScaledBitmap(cropped, 17, 16, true)
+        val pixels = IntArray(17 * 16)
+        scaled.getPixels(pixels, 0, 17, 0, 0, 17, 16)
+        if (scaled !== cropped) scaled.recycle()
+        if (cropped !== bitmap) cropped.recycle()
+        bitmap.recycle()
+        fun gray(pixel: Int): Double =
+            ((pixel shr 16) and 0xFF) * 0.299 + ((pixel shr 8) and 0xFF) * 0.587 +
+                (pixel and 0xFF) * 0.114
+        val bits = LongArray(4)
+        var bit = 0
+        for (y in 0 until 16) {
+            for (x in 0 until 16) {
+                if (gray(pixels[y * 17 + x]) > gray(pixels[y * 17 + x + 1])) {
+                    bits[bit / 64] = bits[bit / 64] or (1L shl (bit % 64))
+                }
+                bit++
+            }
+        }
+        bits
+    } catch (_: Exception) {
+        null
+    }
+    if (result != null) fingerprintCache[cacheKey] = result
+    return result
+}
+
+internal fun samePhotoFingerprint(a: LongArray?, b: LongArray?): Boolean {
+    if (a == null || b == null || a.size != b.size) return false
+    var distance = 0
+    for (i in a.indices) distance += java.lang.Long.bitCount(a[i] xor b[i])
+    return distance <= 24
+}
+
 /** Baixa ja conferindo qualidade e proporcao na origem. Foto pequena,
  *  estreita demais ou paisagem extrema nem entra no cache: era assim
  *  que imagem de fa e paparazzi acabava em tela cheia. */
@@ -144,7 +206,9 @@ private fun downloadPhoto(
     }
     downscale(tmp, file, 2560)
     tmp.delete()
-    if (file.length() > 8000) DownloadedPhoto(file, w, h, emptyBand = emptyBandScore(file)) else null
+    if (file.length() > 8000) DownloadedPhoto(
+        file, w, h, emptyBand = emptyBandScore(file), fingerprint = photoFingerprint(file)
+    ) else null
 } catch (_: Exception) {
     file.delete()
     null
@@ -705,13 +769,13 @@ object ArtistArt {
     }
 
     /** Fotos ja em cache, sem rede: o reprodutor abre com foto na hora
-     *  em vez de mostrar a capa enquanto carrega. Cache artista-v12:
+     *  em vez de mostrar a capa enquanto carrega. Cache artista-v13:
      *  so foto de candidato confirmado pela discografia local, as
      *  erradas ja baixadas nas versoes anteriores ficam para tras. */
     fun cachedPhotos(context: Context, artist: String): List<File> {
         val memKey = normalize(artist)
         memory[memKey]?.let { if (it.isNotEmpty() && it.all { f -> f.exists() }) return it }
-        val dir = CacheStore.dir(context, "artista-v12")
+        val dir = CacheStore.dir(context, "artista-v13")
         val key = hash(memKey)
         val cached = (0..5).map { File(dir, "$key-$it.jpg") }
             .filter { it.exists() && it.length() > 8000 }
@@ -792,7 +856,7 @@ object ArtistArt {
     }
 
     private fun photosLocked(context: Context, artist: String, identity: ArtistIdentity): List<File> {
-        val dir = CacheStore.dir(context, "artista-v12")
+        val dir = CacheStore.dir(context, "artista-v13")
         val key = hash(normalize(artist))
         val marker = File(dir, "$key.ok")
         val cached = (0..5).map { File(dir, "$key-$it.jpg") }.filter { it.exists() && it.length() > 8000 }
@@ -836,12 +900,24 @@ object ArtistArt {
                 )
             }
         }
-        val distinct = candidates.distinctBy { it.file.length() to it.width to it.height }
+        // Mesma foto por fontes diferentes sai aqui, ficando a de
+        // melhor pontuacao: sem isso a galeria transitava para a
+        // mesma imagem, Taylor Swift e Beatles no relato dele.
+        val distinct = candidates.sortedByDescending { it.rotationScore }
+            .fold(mutableListOf<DownloadedPhoto>()) { acc, candidate ->
+                val repeated = acc.any { kept ->
+                    (kept.file.length() == candidate.file.length() &&
+                        kept.width == candidate.width && kept.height == candidate.height) ||
+                        samePhotoFingerprint(kept.fingerprint, candidate.fingerprint)
+                }
+                if (!repeated) acc += candidate
+                acc
+            }
         // Uma galeria so, horizontal e quadrada, para as duas
         // orientacoes: a foto preenche a tela com Crop e o
         // deslocamento percorre a parte cortada. Cache novo
-        // artista-v12 descarta as fotos guardadas antes do filtro
-        // de identidade, inclusive a pessoa errada ja baixada. Havendo pelo menos tres em alta
+        // artista-v13 descarta a galeria guardada com a mesma foto
+        // repetida de fontes diferentes. Havendo pelo menos tres em alta
         // qualidade, so elas giram: menos foto, mas nitida em tela
         // cheia. Sem nenhuma horizontal ou quadrada oficial, guarda
         // as melhores que houver para o reprodutor nao ficar sem foto.
