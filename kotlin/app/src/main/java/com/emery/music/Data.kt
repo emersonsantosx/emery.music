@@ -207,7 +207,7 @@ object Library {
         val oldToNew = mutableMapOf<Long, Long>()
         // Capa embutida uma vez por album, em cache de arquivo: antes
         // albumId = 0 deixava a biblioteca da pasta inteira sem capa.
-        val coverDir = File(context.filesDir, "capas-pasta").apply { mkdirs() }
+        val coverDir = CacheStore.dir(context, "capas-pasta")
         val covers = mutableMapOf<String, Uri?>()
         for ((index, file) in files.withIndex()) {
             val retriever = MediaMetadataRetriever()
@@ -232,6 +232,7 @@ object Library {
                             }
                         }
                         if (coverFile.exists() && coverFile.length() > 0) {
+                            CacheStore.touch(coverFile)
                             Uri.fromFile(coverFile)
                         } else null
                     } catch (_: Exception) { null }
@@ -263,6 +264,7 @@ object Library {
             }
         }
         migrateFolderIds(context, oldToNew)
+        CacheStore.prune(context)
         return songs.sortedWith(compareBy({ normalize(it.artist) }, { normalize(it.album) }, { it.track }))
     }
 }

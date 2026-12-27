@@ -22,7 +22,7 @@ private fun httpGet(url: String): HttpResult = try {
     val conn = URL(url).openConnection() as HttpURLConnection
     conn.connectTimeout = 10000
     conn.readTimeout = 15000
-    conn.setRequestProperty("User-Agent", "emery-music/0.3.14 (Android)")
+    conn.setRequestProperty("User-Agent", "emery-music/0.3.15 (Android)")
     val code = conn.responseCode
     if (code in 200..299) {
         HttpResult(conn.inputStream.bufferedReader().use { it.readText() }, true)
@@ -35,20 +35,19 @@ private fun httpGet(url: String): HttpResult = try {
 }
 
 private data class DownloadedPhoto(val file: File, val width: Int, val height: Int) {
-    // Para tela cheia em pe, quadrada ou retrato rende muito melhor que
-    // paisagem larga, que obriga zoom absurdo e corta o grupo. Resolucao
-    // conta, mas proporcao manda: oficial e nitida nao basta se o
-    // enquadramento nao serve para a tela do aparelho.
+    // Rotacao do reprodutor: so foto horizontal ou quadrada, nas duas
+    // orientacoes, preenchendo a tela com Crop e deslocamento pela
+    // parte cortada, como no Groove. Foto em pe fica fora da rotacao.
     val aspect: Float get() = width.toFloat() / height.coerceAtLeast(1)
-    private fun scoreFor(target: Float): Float {
-        val aspectScore = 1f - kotlin.math.abs(kotlin.math.ln(aspect / target)).coerceAtMost(1.4f) / 1.4f
+    val rotationEligible: Boolean get() = aspect >= 0.92f
+    val rotationScore: Float get() {
+        // Perto de 3:2 a foto rende nas duas orientacoes: em pe sobra
+        // parte cortada para o deslocamento percorrer, deitado o corte
+        // e pequeno. Banner extremo e quadrada pequena perdem ponto.
+        val aspectScore = 1f - kotlin.math.abs(kotlin.math.ln(aspect / 1.5f)).coerceAtMost(1.2f) / 1.2f
         val resolutionScore = (minOf(width, height) / 1200f).coerceAtMost(1f)
-        return aspectScore * 0.72f + resolutionScore * 0.28f
+        return aspectScore * 0.68f + resolutionScore * 0.32f
     }
-    // Retrato pede imagem em pe ou quadrada; paisagem pede imagem
-    // deitada. Uma galeria so nao serve para as duas orientacoes.
-    val portraitScore: Float get() = scoreFor(0.62f)
-    val landscapeScore: Float get() = scoreFor(1.78f)
 }
 
 /** Baixa ja conferindo qualidade e proporcao na origem. Foto pequena,
@@ -60,7 +59,7 @@ private fun downloadPhoto(
     val conn = URL(url).openConnection() as HttpURLConnection
     conn.connectTimeout = 10000
     conn.readTimeout = 20000
-    conn.setRequestProperty("User-Agent", "emery-music/0.3.14 (Android)")
+    conn.setRequestProperty("User-Agent", "emery-music/0.3.15 (Android)")
     val tmp = File(file.parentFile, file.name + ".tmp")
     conn.inputStream.use { input -> tmp.outputStream().use { input.copyTo(it) } }
     if (tmp.length() <= 8000) { tmp.delete(); return null }
@@ -71,7 +70,7 @@ private fun downloadPhoto(
     if (w < minWidth || h < minHeight || aspect > maxAspect || aspect < 0.42f) {
         tmp.delete(); return null
     }
-    downscale(tmp, file, 1440)
+    downscale(tmp, file, 1920)
     tmp.delete()
     if (file.length() > 8000) DownloadedPhoto(file, w, h) else null
 } catch (_: Exception) {
@@ -168,18 +167,21 @@ object ArtistArt {
      *  em vez de mostrar a capa enquanto carrega. */
     fun cachedPhotos(context: Context, artist: String): List<File> {
         val memKey = normalize(artist)
-        memory[memKey]?.let { if (it.isNotEmpty()) return it }
-        val dir = File(context.filesDir, "artista-v6")
+        memory[memKey]?.let { if (it.isNotEmpty() && it.all { f -> f.exists() }) return it }
+        val dir = CacheStore.dir(context, "artista-v7")
         val key = hash(memKey)
-        val cached = (0..11).map { File(dir, "$key-$it.jpg") }
+        val cached = (0..5).map { File(dir, "$key-$it.jpg") }
             .filter { it.exists() && it.length() > 8000 }
-        if (cached.isNotEmpty()) memory[memKey] = cached
+        if (cached.isNotEmpty()) {
+            memory[memKey] = cached
+            cached.forEach { CacheStore.touch(it) }
+        }
         return cached
     }
 
     fun photos(context: Context, artist: String): List<File> {
         val memKey = normalize(artist)
-        memory[memKey]?.let { if (it.isNotEmpty()) return it }
+        memory[memKey]?.let { if (it.isNotEmpty() && it.all { f -> f.exists() }) return it }
         playerGate.acquire()
         try {
             val result = photosLocked(context, artist)
@@ -194,8 +196,8 @@ object ArtistArt {
     fun thumb(context: Context, artist: String): File? {
         val memKey = normalize(artist)
         thumbMemory[memKey]?.let { if (it.exists()) return it }
-        memory[memKey]?.firstOrNull()?.let { return it }
-        val dir = File(context.filesDir, "artista-thumb-v6").apply { mkdirs() }
+        memory[memKey]?.firstOrNull { it.exists() }?.let { return it }
+        val dir = CacheStore.dir(context, "artista-thumb-v6")
         val key = hash(memKey)
         val file = File(dir, "$key.jpg")
         // Imagem unica e atualizada da pagina do artista, como no
@@ -203,7 +205,7 @@ object ArtistArt {
         // ficar para sempre com a primeira foto baixada.
         val fresh = file.exists() && file.length() > 4000 &&
             System.currentTimeMillis() - file.lastModified() < 7L * 24 * 3600 * 1000
-        if (fresh) { thumbMemory[memKey] = file; return file }
+        if (fresh) { thumbMemory[memKey] = file; CacheStore.touch(file); return file }
         val marker = File(dir, "$key.ok")
         if (marker.exists() && System.currentTimeMillis() - marker.lastModified() < 24L * 3600 * 1000) return null
         gate.acquire()
@@ -256,7 +258,7 @@ object ArtistArt {
             if (ok || (responded && url == null)) {
                 try { marker.writeText(System.currentTimeMillis().toString()) } catch (_: Exception) {}
             }
-            if (ok) { thumbMemory[memKey] = file; return file }
+            if (ok) { thumbMemory[memKey] = file; CacheStore.prune(context); return file }
             // Sem rede na renovacao, a foto anterior continua valendo.
             if (file.exists() && file.length() > 4000) { thumbMemory[memKey] = file; return file }
             return null
@@ -266,10 +268,10 @@ object ArtistArt {
     }
 
     private fun photosLocked(context: Context, artist: String): List<File> {
-        val dir = File(context.filesDir, "artista-v6").apply { mkdirs() }
+        val dir = CacheStore.dir(context, "artista-v7")
         val key = hash(normalize(artist))
         val marker = File(dir, "$key.ok")
-        val cached = (0..11).map { File(dir, "$key-$it.jpg") }.filter { it.exists() && it.length() > 8000 }
+        val cached = (0..5).map { File(dir, "$key-$it.jpg") }.filter { it.exists() && it.length() > 8000 }
         if (marker.exists() && cached.isNotEmpty()) return cached
         if (marker.exists() && System.currentTimeMillis() - marker.lastModified() < 24L * 3600 * 1000) {
             return cached
@@ -290,9 +292,10 @@ object ArtistArt {
                     for (i in 0 until artists.length()) {
                         val a = artists.getJSONObject(i)
                         if (!sameArtist(a.optString("strArtist"), artist)) continue
-                        // Fanart e thumb oficiais. Wide thumb e baixa e
-                        // larga demais para tela cheia em pe, clearart e
-                        // recorte com transparencia: nenhum dos dois entra.
+                        // Fanart, thumb, wide thumb e banner oficiais:
+                        // a selecao abaixo fica so com horizontal e
+                        // quadrada de qualidade. Clearart e recorte com
+                        // transparencia, nao entra.
                         for (field in listOf(
                             "strArtistFanart", "strArtistFanart2", "strArtistFanart3",
                             "strArtistFanart4", "strArtistThumb",
@@ -339,14 +342,17 @@ object ArtistArt {
             downloadPhoto(url, file, 700, 500, 2.4f)?.let { candidates += it }
         }
         val distinct = candidates.distinctBy { it.file.length() to it.width to it.height }
-        // Galeria separada por orientacao: ate 6 em pe ou quadradas
-        // para o celular em pe, ate 6 deitadas para o celular deitado.
-        // Antes a selecao era uma so, dominada por fanart deitada, e
-        // no retrato sobrava faixa borrada gigante em cima e embaixo.
-        val chosen = distinct.filter { it.aspect <= 1.05f }
-            .sortedByDescending { it.portraitScore }.take(6) +
-            distinct.filter { it.aspect > 1.05f }
-                .sortedByDescending { it.landscapeScore }.take(6)
+        // Uma galeria so, horizontal e quadrada, para as duas
+        // orientacoes: a foto preenche a tela com Crop e o
+        // deslocamento percorre a parte cortada. Cache novo
+        // artista-v7 descarta a selecao separada por orientacao.
+        // Sem nenhuma horizontal ou quadrada oficial, guarda as
+        // melhores que houver para o reprodutor nao ficar sem foto.
+        val eligible = distinct.filter { it.rotationEligible }
+            .sortedByDescending { it.rotationScore }.take(6)
+        val chosen = eligible.ifEmpty {
+            distinct.sortedByDescending { it.rotationScore }.take(3)
+        }
         val files = mutableListOf<File>()
         for ((index, candidate) in chosen.withIndex()) {
             val file = File(dir, "$key-$index.jpg")
@@ -361,18 +367,20 @@ object ArtistArt {
         if (responded && (files.isNotEmpty() || urls.isEmpty())) {
             try { marker.writeText(System.currentTimeMillis().toString()) } catch (_: Exception) {}
         }
+        if (files.isNotEmpty()) CacheStore.prune(context)
         return files.ifEmpty { cached }
     }
 }
 
 object Biography {
     fun fetch(context: Context, artist: String): String? {
-        val dir = File(context.filesDir, "sobre-v2").apply { mkdirs() }
+        val dir = CacheStore.dir(context, "sobre-v2")
         val file = File(dir, "${hash(normalize(artist))}.txt")
         // Cache antigo guardava o artigo inteiro da Wikipedia, dezenas
         // de milhares de caracteres medidos de uma vez na pagina do
         // artista. Agora so o comeco, sem titulos de secao.
         if (file.exists()) {
+            CacheStore.touch(file)
             return try {
                 file.readText().take(5000).takeIf { it.isNotBlank() }
             } catch (_: Exception) { null }
@@ -392,6 +400,7 @@ object Biography {
                         .joinToString("\n").trim().take(5000)
                     if (extract.length > 120) {
                         try { file.writeText(extract) } catch (_: Exception) {}
+                        CacheStore.prune(context)
                         return extract
                     }
                 }
@@ -405,9 +414,9 @@ data class LyricLine(val timeMs: Long, val text: String)
 
 object Lyrics {
     fun fetch(context: Context, song: Song): List<LyricLine> {
-        val dir = File(context.filesDir, "letra-v1").apply { mkdirs() }
+        val dir = CacheStore.dir(context, "letra-v1")
         val file = File(dir, "${hash(normalize(song.artist) + "|" + normalize(song.title))}.lrc")
-        if (file.exists()) return parse(file.readText())
+        if (file.exists()) { CacheStore.touch(file); return parse(file.readText()) }
 
         val durationSec = (song.durationMs / 1000).toInt()
         val attempts = listOf(
@@ -421,6 +430,7 @@ object Lyrics {
                 val synced = JSONObject(body).optString("syncedLyrics")
                 if (synced.isNotBlank()) {
                     file.writeText(synced)
+                    CacheStore.prune(context)
                     return parse(synced)
                 }
             } catch (_: Exception) {}
@@ -445,6 +455,7 @@ object Lyrics {
                     val synced = best?.optString("syncedLyrics").orEmpty()
                     if (synced.isNotBlank() && bestScore >= 50) {
                         file.writeText(synced)
+                        CacheStore.prune(context)
                         return parse(synced)
                     }
                 } catch (_: Exception) {}

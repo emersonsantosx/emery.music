@@ -22,3 +22,5 @@
 -keep class androidx.media3.** { *; }
 -keep interface androidx.media3.** { *; }
 -keep class coil.** { *; }
+-keep class com.google.mlkit.** { *; }
+-dontwarn com.google.mlkit.**

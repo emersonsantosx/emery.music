@@ -12,8 +12,8 @@ android {
         applicationId = "com.emery.music"
         minSdk = 26
         targetSdk = 35
-        versionCode = 314
-        versionName = "0.3.14"
+        versionCode = 315
+        versionName = "0.3.15"
     }
 
     buildTypes {
@@ -68,6 +68,11 @@ dependencies {
     implementation("androidx.media3:media3-ui:1.5.1")
 
     implementation("io.coil-kt:coil-compose:2.7.0")
+
+    // ML Kit, deteccao de rostos no aparelho com modelo embutido:
+    // enquadra a foto do artista nos rostos ja na primeira abertura
+    // e sem internet, sem esperar download do Play Services.
+    implementation("com.google.mlkit:face-detection:16.1.7")
 }
 
 

@@ -63,6 +63,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
@@ -159,7 +160,10 @@ import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import androidx.compose.ui.text.googlefonts.Font
 import androidx.compose.ui.text.googlefonts.GoogleFont
+import coil.Coil
+import coil.ImageLoader
 import coil.compose.AsyncImage
+import coil.disk.DiskCache
 import coil.request.ImageRequest
 import com.google.common.util.concurrent.ListenableFuture
 import kotlinx.coroutines.Dispatchers
@@ -383,93 +387,14 @@ private fun photoAspect(file: File): Float = try {
     if (bounds.outHeight > 0) bounds.outWidth.toFloat() / bounds.outHeight else 1f
 } catch (_: Exception) { 1f }
 
-/** Galeria do reprodutor por orientacao: em pe so imagem vertical ou
- *  quadrada, deitado so imagem horizontal. Sem nenhuma da orientacao,
- *  usa as mais proximas dela em vez de nao mostrar foto nenhuma. */
-private fun photosForOrientation(photos: List<File>, landscape: Boolean): List<File> {
+/** Galeria do reprodutor: fotos horizontais e quadradas nas duas
+ *  orientacoes, sem separar por retrato e paisagem. Foto em pe so
+ *  entra se nao houver nenhuma horizontal ou quadrada, para o
+ *  reprodutor nao ficar sem foto do artista. */
+private fun photosForRotation(photos: List<File>): List<File> {
     if (photos.isEmpty()) return photos
-    val withAspect = photos.map { it to photoAspect(it) }
-    val matching = withAspect.filter { if (landscape) it.second > 1.05f else it.second <= 1.05f }
-    if (matching.isNotEmpty()) return matching.map { it.first }
-    val target = if (landscape) 1.78f else 0.62f
-    return withAspect.sortedBy { kotlin.math.abs(kotlin.math.ln(it.second / target)) }
-        .map { it.first }
-}
-
-/**
- * Foto de artista enquadrada sem cortar pessoas nas laterais: a imagem
- * nitida entra pela largura inteira, entao grupo nas bordas aparece
- * inteiro, e atras dela a mesma foto desfocada sangra a tela e recebe
- * o desvanecimento das bordas da nitida. Nada de recorte contido com
- * faixa borrada seca: a transicao e por mascara de alfa, continua.
- * Foto em pe preenche a tela e o fundo nem aparece.
- */
-@Composable
-private fun ArtistFramedPhoto(
-    file: File,
-    sizePx: Int,
-    modifier: Modifier = Modifier,
-    description: String? = null,
-    topAnchored: Boolean = false
-) {
-    val aspect = remember(file) {
-        try {
-            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeFile(file.absolutePath, bounds)
-            if (bounds.outHeight > 0) bounds.outWidth.toFloat() / bounds.outHeight else 1f
-        } catch (_: Exception) { 1f }
-    }
-    BoxWithConstraints(modifier = modifier) {
-        val landscapeScreen = maxWidth > maxHeight
-        // Imagem da orientacao certa sangra a tela inteira, sem faixa
-        // borrada: deitada no celular deitado, bem em pe no retrato.
-        val fullBleed = (landscapeScreen && aspect > 1.05f) ||
-            (!landscapeScreen && aspect <= 0.72f)
-        if (fullBleed) {
-            SizedImage(file, sizePx, Modifier.fillMaxSize(), description,
-                contentScale = ContentScale.Crop, alignment = Alignment.Center)
-        } else {
-            // Quadrada ou deitada no retrato: nitida um pouco maior que
-            // a largura, para a faixa desfocada encolher sem cortar as
-            // pessoas das bordas como um recorte em tela cheia cortaria.
-            val sharpWidth = maxWidth * 1.22f
-            val sharpHeight = (sharpWidth / aspect.coerceAtLeast(0.2f)).coerceAtMost(maxHeight)
-            SizedImage(
-                file, sizePx,
-                Modifier.fillMaxSize().blur(30.dp),
-                description
-            )
-            Box(
-                modifier = Modifier.width(sharpWidth).height(sharpHeight)
-                    .align(if (topAnchored) Alignment.TopCenter else Alignment.Center)
-                    .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-                    .drawWithContent {
-                        drawContent()
-                        val fade = 56.dp.toPx().coerceAtMost(size.height / 3f)
-                        drawRect(
-                            brush = Brush.verticalGradient(
-                                colors = listOf(Color.Transparent, Color.Black),
-                                startY = 0f, endY = fade
-                            ),
-                            blendMode = BlendMode.DstIn
-                        )
-                        drawRect(
-                            brush = Brush.verticalGradient(
-                                colors = listOf(Color.Black, Color.Transparent),
-                                startY = size.height - fade, endY = size.height
-                            ),
-                            blendMode = BlendMode.DstIn
-                        )
-                    }
-            ) {
-                SizedImage(
-                    file, sizePx, Modifier.fillMaxSize(), description,
-                    contentScale = ContentScale.FillWidth,
-                    alignment = Alignment.TopCenter
-                )
-            }
-        }
-    }
+    val eligible = photos.filter { photoAspect(it) >= 0.92f }
+    return eligible.ifEmpty { photos }
 }
 
 
@@ -583,6 +508,22 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Downloads antigos saem dos dados para o cache do Android,
+        // uma unica vez. Renomear arquivo no mesmo aparelho e
+        // instantaneo, nao segura a abertura.
+        CacheStore.migrate(this)
+        // Cache de imagens do Coil com teto proprio, no cache do
+        // Android: sem isto ele crescia sem limite combinado.
+        Coil.setImageLoader(
+            ImageLoader.Builder(this)
+                .diskCache {
+                    DiskCache.Builder()
+                        .directory(cacheDir.resolve("image_cache"))
+                        .maxSizeBytes(24L * 1024 * 1024)
+                        .build()
+                }
+                .build()
+        )
         val token = SessionToken(this, ComponentName(this, PlaybackService::class.java))
         controllerFuture = MediaController.Builder(this, token).buildAsync()
         setContent {
@@ -1849,7 +1790,7 @@ private fun SettingsScreen(
                         },
                         fontSize = 34.sp, letterSpacing = (-1.19).sp, fontFamily = EmeryFont
                     )
-                    Text("Versão 0.3.14", color = c.muted, fontSize = 13.5.sp, fontWeight = FontWeight.Medium, fontFamily = EmeryFont, modifier = Modifier.padding(top = 10.dp))
+                    Text("Versão 0.3.15", color = c.muted, fontSize = 13.5.sp, fontWeight = FontWeight.Medium, fontFamily = EmeryFont, modifier = Modifier.padding(top = 10.dp))
                 }
             }
         }
@@ -2589,7 +2530,7 @@ private fun ArtistScreen(
             withContext(Dispatchers.IO) { ArtistArt.thumb(context, name) }
         } catch (_: Exception) { null }
     }
-    val hero = mainPhoto ?: photosForOrientation(photos, landscape = false).firstOrNull()
+    val hero = mainPhoto ?: photos.firstOrNull()
     val photoColor by produceState<Color?>(null, hero) {
         value = withContext(Dispatchers.IO) { hero?.let { extractPhotoColor(it) } }
     }
@@ -3866,15 +3807,15 @@ private fun PlayerScreen(
 }
 
 /**
- * Transicao do Groove Music: galeria de imagens oficiais do artista em
- * tela cheia, girando enquanto a musica toca. Cada imagem tem o seu
- * proprio movimento, sem compartilhar zoom com a outra: entra devagar
- * do desfoque ate ficar nitida, fica respirando com zoom e deriva
- * lentos numa direcao so, e depois desaparece em fade com blur suave
- * enquanto a proxima entra do mesmo jeito. Nada volta para tras, nada
- * reinicia no meio da troca, e o cruzamento e longo: comeca a cada
- * 15s e leva 2,8s, entao cada imagem fica cerca de 12s nitida
- * antes de comecar a transitar para a proxima.
+ * Transicao do Groove Music: galeria de imagens oficiais horizontais
+ * e quadradas do artista, girando enquanto a musica toca, nas duas
+ * orientacoes. Toda foto preenche a tela inteira com ContentScale.Crop,
+ * sem fundo desfocado e sem faixas. Cada imagem fica 15s: zoom lento
+ * de 1.0 a 1.12 e deslocamento horizontal que percorre a parte
+ * cortada, com o enquadramento centrado nos rostos detectados no
+ * aparelho pelo ML Kit (resultado em cache, ver FaceFocus.kt). A troca
+ * e em fade com blur suave de 2,8s, a que sai desfocando enquanto a
+ * que entra vem do desfoque, sem reiniciar o movimento no meio.
  */
 private data class GrooveLayer(
     val file: File,
@@ -3886,19 +3827,27 @@ private data class GrooveLayer(
 
 @Composable
 private fun GrooveArtistPhoto(allPhotos: List<File>, song: Song) {
-    val landscape = LocalConfiguration.current.screenWidthDp >
-        LocalConfiguration.current.screenHeightDp
-    val photos = remember(allPhotos, landscape) {
-        photosForOrientation(allPhotos, landscape)
-    }
-    var layers by remember(song.artist, landscape) { mutableStateOf<List<GrooveLayer>>(emptyList()) }
+    val context = LocalContext.current
+    val photos = remember(allPhotos) { photosForRotation(allPhotos) }
+    var layers by remember(song.artist) { mutableStateOf<List<GrooveLayer>>(emptyList()) }
     var now by remember(song.artist) { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(song.artist) {
         while (true) {
             withFrameMillis { now = System.currentTimeMillis() }
         }
     }
-    LaunchedEffect(photos, song.artist, landscape) {
+    // Rostos da galeria detectados em segundo plano, um por vez, para
+    // cada foto ja entrar enquadrada quando chegar a vez dela.
+    LaunchedEffect(photos) {
+        if (photos.isNotEmpty()) {
+            withContext(Dispatchers.IO) {
+                for (photo in photos) {
+                    try { FaceFocusCache.focus(context, photo) } catch (_: Exception) {}
+                }
+            }
+        }
+    }
+    LaunchedEffect(photos, song.artist) {
         if (photos.isEmpty()) {
             layers = emptyList()
             return@LaunchedEffect
@@ -3915,61 +3864,143 @@ private fun GrooveArtistPhoto(allPhotos: List<File>, song: Song) {
             layers = listOf(outgoing, incoming)
             launch {
                 delay(2800)
-                if (layers.size == 2 && layers[1].file == incoming.file) {
+                if (layers.size == 2 && layers[1].bornAt == incoming.bornAt) {
                     layers = listOf(incoming)
                 }
             }
         }
     }
-    if (layers.isEmpty()) {
-        // Ultimo recurso enquanto a foto oficial nao chega, ou quando o
-        // artista nao tem nenhuma: capa desfocada e apagada como fundo,
-        // nunca a capa nitida em tela cheia como se fosse a foto.
-        SizedImage(
-            song.albumArtUri, 720,
-            Modifier.fillMaxSize().graphicsLayer { scaleX = 1.24f; scaleY = 1.24f }
-                .blur(52.dp).alpha(0.85f),
-            song.album
-        )
-        return
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val widthPx = with(LocalDensity.current) { maxWidth.toPx() }
+        val heightPx = with(LocalDensity.current) { maxHeight.toPx() }
+        if (layers.isEmpty()) {
+            // Ultimo recurso enquanto a foto oficial nao chega, ou
+            // quando o artista nao tem nenhuma: capa desfocada e
+            // apagada como fundo, nunca a capa nitida em tela cheia
+            // como se fosse a foto.
+            SizedImage(
+                song.albumArtUri, 720,
+                Modifier.fillMaxSize().graphicsLayer { scaleX = 1.24f; scaleY = 1.24f }
+                    .blur(52.dp).alpha(0.85f),
+                song.album
+            )
+            return@BoxWithConstraints
+        }
+        for (layer in layers) {
+            GrooveLayerPhoto(
+                layer = layer,
+                now = now,
+                singlePhoto = photos.size == 1,
+                widthPx = widthPx,
+                heightPx = heightPx,
+                description = song.artist
+            )
+        }
     }
-    for (layer in layers) {
-        val ageSec = ((now - layer.bornAt).coerceAtLeast(0L)) / 1000f
-        // Entrada: 2,8s do desfoque ate nitida, comecando e terminando
-        // devagar, sem tranco nas pontas.
-        val enterRaw = (ageSec / 2.8f).coerceIn(0f, 1f)
-        val enter = enterRaw * enterRaw * (3f - 2f * enterRaw)
-        // Saida: o mesmo tempo e a mesma curva, desfocando enquanto some.
-        val exitRaw = layer.fadeOutStart?.let {
-            ((now - it).coerceAtLeast(0L) / 2800f).coerceIn(0f, 1f)
-        } ?: 0f
-        val exit = exitRaw * exitRaw * (3f - 2f * exitRaw)
-        // A primeira imagem nasce visivel, desfocada nas cores dela:
-// antes ela entrava do transparente sobre o fundo claro e o
-        // blur de abertura era branco em toda musica.
-        val alpha = if (layer.initial) (1f - exit).coerceIn(0f, 1f)
-            else (enter * (1f - exit)).coerceIn(0f, 1f)
-        if (alpha <= 0.001f && layer.fadeOutStart != null) continue
-        val blurDp = (1f - enter) * 15f + exit * 18f
-        // Zoom e deriva proprios, numa direcao so durante a vida inteira
-        // da imagem, entrada, permanencia e saida. Direcao alterna por
-        // imagem para a galeria nao andar sempre para o mesmo lado.
-        val life = (ageSec / 17.8f).coerceIn(0f, 1f)
-        val scale = 1.0f + life * 0.028f
-        val direction = if (layer.index % 2 == 0) 1f else -1f
-        val panX = direction * (-6f + life * 12f)
-        val panY = if (layer.index % 3 == 0) -8f + life * 16f else 8f - life * 16f
-        ArtistFramedPhoto(
-            layer.file, 1440,
-            Modifier.fillMaxSize()
-                .alpha(alpha)
-                .blur(blurDp.dp)
+}
+
+@Composable
+private fun androidx.compose.foundation.layout.BoxScope.GrooveLayerPhoto(
+    layer: GrooveLayer,
+    now: Long,
+    singlePhoto: Boolean,
+    widthPx: Float,
+    heightPx: Float,
+    description: String
+) {
+    val context = LocalContext.current
+    val aspect = remember(layer.file) { photoAspect(layer.file).coerceAtLeast(0.2f) }
+    // Foco conhecido entra direto; o detectado depois desliza suave
+    // ate o rosto em vez de pular o enquadramento de uma vez.
+    val cachedFocus = remember(layer.file) { FaceFocusCache.cached(context, layer.file) }
+    val focus by produceState(cachedFocus ?: FaceFocus.Default, layer.file) {
+        if (cachedFocus == null) {
+            value = withContext(Dispatchers.IO) {
+                try { FaceFocusCache.focus(context, layer.file) }
+                catch (_: Exception) { FaceFocus.Default }
+            }
+        }
+    }
+    val focusX by animateFloatAsState(focus.x, tween(900), label = "rosto-x")
+    val focusY by animateFloatAsState(focus.y, tween(900), label = "rosto-y")
+
+    val ageSec = ((now - layer.bornAt).coerceAtLeast(0L)) / 1000f
+    // Entrada: 2,8s do desfoque ate nitida, comecando e terminando
+    // devagar, sem tranco nas pontas.
+    val enterRaw = (ageSec / 2.8f).coerceIn(0f, 1f)
+    val enter = enterRaw * enterRaw * (3f - 2f * enterRaw)
+    // Saida: o mesmo tempo e a mesma curva, desfocando enquanto some.
+    val exitRaw = layer.fadeOutStart?.let {
+        ((now - it).coerceAtLeast(0L) / 2800f).coerceIn(0f, 1f)
+    } ?: 0f
+    val exit = exitRaw * exitRaw * (3f - 2f * exitRaw)
+    // A primeira imagem nasce visivel, desfocada nas cores dela:
+    // antes ela entrava do transparente sobre o fundo claro e o
+    // blur de abertura era branco em toda musica.
+    val alpha = if (layer.initial) (1f - exit).coerceIn(0f, 1f)
+        else (enter * (1f - exit)).coerceIn(0f, 1f)
+    if (alpha <= 0.001f && layer.fadeOutStart != null) return
+    val blurDp = (1f - enter) * 15f + exit * 18f
+
+    // Movimento dos 15s da imagem: zoom de 1.0 a 1.12 e deslocamento
+    // horizontal percorrendo a parte cortada. Com uma foto so, o
+    // movimento vai e volta em ciclos de 15s em vez de parar na borda.
+    val cycleSec = if (singlePhoto) {
+        val t = ageSec % 30f
+        if (t <= 15f) t else 30f - t
+    } else ageSec
+    val progressRaw = (cycleSec / 15f).coerceIn(0f, 1f)
+    val progress = progressRaw * progressRaw * (3f - 2f * progressRaw)
+    val zoom = 1.0f + progress * 0.12f
+
+    // Tamanho da foto em Crop: cobre a tela inteira, sobrando corte
+    // num dos eixos. A imagem e desenhada nesse tamanho, maior que a
+    // tela quando ha corte, para o deslocamento revelar a parte
+    // cortada de verdade em vez de arrastar um recorte ja clipado.
+    val displayW = maxOf(widthPx, heightPx * aspect)
+    val displayH = maxOf(heightPx, widthPx / aspect)
+    // Quanto a foto pode andar sem descobrir a borda da tela.
+    val maxTx = ((displayW * zoom - widthPx) / 2f).coerceAtLeast(0f)
+    val maxTy = ((displayH * zoom - heightPx) / 2f).coerceAtLeast(0f)
+    // Deslocamento que centra o conjunto de rostos na tela.
+    val faceTx = (displayW * zoom * (0.5f - focusX)).coerceIn(-maxTx, maxTx)
+    val faceTy = (displayH * zoom * (0.5f - focusY)).coerceIn(-maxTy, maxTy)
+    // Percurso horizontal: 92% da parte cortada, centrado no
+    // enquadramento dos rostos, entao no meio do caminho os rostos
+    // estao no centro e as bordas do grupo aparecem no caminho.
+    // Direcao alterna por imagem para a galeria nao andar sempre
+    // para o mesmo lado.
+    val halfTravel = maxTx * 0.92f
+    val travelCenter = faceTx.coerceIn(
+        -(maxTx - halfTravel), maxTx - halfTravel
+    )
+    val direction = if (layer.index % 2 == 0) 1f else -1f
+    val panX = travelCenter + direction * (1f - 2f * progress) * halfTravel
+
+    val density = LocalDensity.current
+    // Alfa e blur numa caixa do tamanho da tela: a camada desfocada
+    // nao passa da tela mesmo com a foto maior que ela por dentro.
+    Box(
+        modifier = Modifier.fillMaxSize()
+            .alpha(alpha)
+            .blur(blurDp.dp)
+    ) {
+        SizedImage(
+            layer.file, 1920,
+            Modifier
+                .requiredSize(
+                    with(density) { displayW.toDp() },
+                    with(density) { displayH.toDp() }
+                )
+                .align(Alignment.Center)
                 .graphicsLayer {
-                    scaleX = scale; scaleY = scale
+                    scaleX = zoom; scaleY = zoom
                     translationX = panX
-                    translationY = panY
+                    translationY = faceTy
                 },
-            song.artist
+            description,
+            contentScale = ContentScale.Crop,
+            alignment = Alignment.Center
         )
     }
 }
@@ -4304,4 +4335,4 @@ private fun LyricLineText(
     )
 }
 
-// 0.3.14
+// 0.3.15
