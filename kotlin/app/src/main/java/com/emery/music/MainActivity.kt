@@ -3158,6 +3158,14 @@ private fun PlayerScreen(
         targetValue = if (interfaceVisible || lyricsOpen) 1f else 0f,
         animationSpec = tween(480), label = "interface-reprodutor"
     )
+    // Oculto: artista e titulo descem juntos ate a base, na mesma
+    // forma do exibido, so controles e album somem. Ao exibir sobem
+    // juntos e o album volta com eles, mesma mola nos dois sentidos.
+    val infoBottom by animateDpAsState(
+        targetValue = if (interfaceVisible || lyricsOpen) 158.dp else 30.dp,
+        animationSpec = spring(dampingRatio = 0.86f, stiffness = 210f),
+        label = "info-reprodutor"
+    )
     val lyricsBgAlpha by animateFloatAsState(
         targetValue = if (lyricsOpen) 1f else 0f,
         animationSpec = tween(650), label = "fundo-letra"
@@ -3284,11 +3292,9 @@ private fun PlayerScreen(
 
         Column(
             modifier = Modifier.fillMaxSize().statusBarsPadding()
-                .alpha(interfaceAlpha)
-                .graphicsLayer { translationY = (1f - interfaceAlpha) * 18f }
         ) {
             Row(
-                modifier = Modifier.fillMaxWidth().alpha(controlsAlpha)
+                modifier = Modifier.fillMaxWidth().alpha(controlsAlpha * interfaceAlpha)
                     .then(if (!controlsVisible) Modifier.tap { userTouched() } else Modifier)
                     .playerDrag()
                     .padding(start = 12.dp, end = 12.dp, top = 14.dp, bottom = 6.dp),
@@ -3394,8 +3400,8 @@ private fun PlayerScreen(
                 Box(
                     modifier = Modifier.fillMaxSize()
                         .playerDrag()
-                        .tap { interfaceVisible = false }
-                        .padding(start = 22.dp, end = 22.dp, top = 6.dp, bottom = 158.dp),
+                        .tap { interfaceVisible = !interfaceVisible }
+                        .padding(start = 22.dp, end = 22.dp, top = 6.dp, bottom = infoBottom),
                     contentAlignment = Alignment.BottomStart
                 ) {
                     Column {
@@ -3413,21 +3419,25 @@ private fun PlayerScreen(
                             lineHeight = 62.sp,
                             letterSpacing = (-1.7).sp,
                             fontWeight = FontWeight.ExtraLight,
-                            fontFamily = EmeryFont
+                            fontFamily = EmeryFont,
+                            // Alinha a primeira letra com artista e
+                            // album: o respiro lateral da fonte grande
+                            // empurrava o titulo para a direita.
+                            modifier = Modifier.offset(x = (-3).dp)
                         )
                         Text(
                             listOf(song.album, if (song.year > 0) song.year.toString() else "")
                                 .filter { it.isNotBlank() }.joinToString(" · "),
                             color = Color.White.copy(alpha = 0.78f),
                             fontSize = 15.sp, fontWeight = FontWeight.Medium,
-                            modifier = Modifier.tap { onAlbum() }.padding(top = 10.dp, bottom = 4.dp)
+                            modifier = Modifier.alpha(interfaceAlpha).tap { if (interfaceVisible) onAlbum() }.padding(top = 10.dp, bottom = 4.dp)
                         )
                     }
                 }
             }
 
             Column(
-                modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().alpha(controlsAlpha)
+                modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().alpha(controlsAlpha * interfaceAlpha)
                     .then(if (!controlsVisible) Modifier.tap { userTouched() } else Modifier)
                     .navigationBarsPadding()
                     .padding(start = 22.dp, end = 22.dp, top = 28.dp, bottom = 18.dp)
@@ -3529,37 +3539,10 @@ private fun PlayerScreen(
             }
             }
         }
-        // Interface oculta: so a foto passando e a linha discreta na
-        // base, entrando e saindo com fade. O toque em qualquer lugar
-        // traz a interface de volta, tambem animada.
-        AnimatedVisibility(
-            visible = !interfaceVisible && !lyricsOpen,
-            enter = fadeIn(tween(520)) + slideInVertically(tween(520)) { it / 24 },
-            exit = fadeOut(tween(320)) + slideOutVertically(tween(320)) { it / 24 },
-            modifier = Modifier.fillMaxSize()
-        ) {
-            Box(
-                modifier = Modifier.fillMaxSize().tap { interfaceVisible = true }
-                    .padding(22.dp),
-                contentAlignment = Alignment.BottomStart
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        song.artist,
-                        color = Color.White.copy(alpha = 0.94f),
-                        fontSize = 26.sp, lineHeight = 36.sp, fontWeight = FontWeight.Light, letterSpacing = (-0.4).sp,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.tap { onArtist() }.padding(vertical = 4.dp)
-                    )
-                    Text(
-                        "  •  ${song.title}",
-                        color = Color.White.copy(alpha = 0.94f),
-                        fontSize = 26.sp, lineHeight = 36.sp, fontWeight = FontWeight.Light, letterSpacing = (-0.4).sp,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false)
-                    )
-                }
-            }
+        // Interface oculta: so a foto, artista e titulo na base.
+        // Toque em qualquer lugar traz controles e album de volta.
+        if (!interfaceVisible && !lyricsOpen) {
+            Box(modifier = Modifier.fillMaxSize().tap { interfaceVisible = true })
         }
     }
 }
