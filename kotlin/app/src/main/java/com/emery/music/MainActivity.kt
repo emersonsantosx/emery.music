@@ -2009,7 +2009,7 @@ private fun SettingsScreen(
                         },
                         fontSize = 34.sp, letterSpacing = (-1.19).sp, fontFamily = EmeryFont
                     )
-                    Text("Versão 0.3.34", color = c.muted, fontSize = 13.5.sp, fontWeight = FontWeight.Medium, fontFamily = EmeryFont, modifier = Modifier.padding(top = 10.dp))
+                    Text("Versão 0.3.35", color = c.muted, fontSize = 13.5.sp, fontWeight = FontWeight.Medium, fontFamily = EmeryFont, modifier = Modifier.padding(top = 10.dp))
                 }
             }
         }
@@ -4138,16 +4138,24 @@ private fun PlayerScreen(
         controller?.hide(WindowInsetsCompat.Type.statusBars())
         onDispose { controller?.show(WindowInsetsCompat.Type.statusBars()) }
     }
-    val photos by produceState<List<File>>(
-        if (showPhotos) ArtistArt.cachedPhotos(context, song.artist) else emptyList(),
+    // A lista vem marcada com o artista dono dela. produceState nao
+    // limpa o valor quando a chave muda: na troca de faixa, a primeira
+    // composicao ainda enxergava a galeria do artista anterior, a
+    // galeria nova nascia com a foto velha e ela so saia ao encostar
+    // no limite do percurso, vazando para a musica seguinte. Com a
+    // marca, lista de outro artista nunca entra: vale o cache do
+    // artista novo, ou vazio com a capa desfocada, e a foto nova
+    // entra junto com a musica nova.
+    val photoState by produceState<Pair<String, List<File>>>(
+        song.artist to if (showPhotos) ArtistArt.cachedPhotos(context, song.artist) else emptyList(),
         song.artist, showPhotos, identity
     ) {
-        // Foto do artista anterior sai na hora: primeiro o cache do
-        // artista novo, ou vazio, e so depois a busca.
-        value = if (showPhotos) ArtistArt.cachedPhotos(context, song.artist) else emptyList()
-        value = if (showPhotos) withContext(Dispatchers.IO) { ArtistArt.photos(context, song.artist, identity) }
+        value = song.artist to if (showPhotos) ArtistArt.cachedPhotos(context, song.artist) else emptyList()
+        value = song.artist to if (showPhotos) withContext(Dispatchers.IO) { ArtistArt.photos(context, song.artist, identity) }
         else emptyList()
     }
+    val photos = if (photoState.first == song.artist) photoState.second
+        else if (showPhotos) ArtistArt.cachedPhotos(context, song.artist) else emptyList()
     var interfaceVisible by remember(song.id) { mutableStateOf(true) }
     // Controles da letra: somem depois de 3s sem toque, voltam com
     // qualquer toque, e o primeiro toque com eles ocultos so mostra,
@@ -4448,35 +4456,56 @@ private fun PlayerScreen(
                         .padding(start = 22.dp, end = 22.dp, top = 6.dp, bottom = infoBottom),
                     contentAlignment = Alignment.BottomStart
                 ) {
-                    Column {
-                        Text(
-                            song.artist.uppercase(),
-                            color = Color.White.copy(alpha = 0.88f),
-                            fontSize = 13.sp, fontWeight = FontWeight.Bold,
-                            letterSpacing = 4.4.sp,
-                            modifier = Modifier.tap { onArtist() }.padding(vertical = 3.dp)
-                        )
-                        Text(
-                            song.title,
-                            color = Color.White,
-                            fontSize = 54.sp,
-                            lineHeight = 62.sp,
-                            letterSpacing = (-1.7).sp,
-                            fontWeight = FontWeight.ExtraLight,
-                            fontFamily = EmeryFont,
-                            maxLines = 3,
-                            overflow = TextOverflow.Ellipsis,
-                            // Alinha a primeira letra com artista e
-                            // album: o respiro lateral da fonte grande
-                            // empurrava o titulo para a direita.
-                            modifier = Modifier.offset(x = (-3).dp)
-                        )
+                    // Artista e titulo ancorados no canto inferior
+                    // esquerdo: a base do titulo e sempre infoBottom,
+                    // 158dp exibido e 16dp oculto no retrato, 12dp no
+                    // paisagem, com a margem esquerda de 22dp. O
+                    // album mora em camada propria embaixo do titulo
+                    // e a reserva dele encolhe junto com o fade ao
+                    // ocultar, entao subtitulo de duas linhas nao
+                    // empurra artista e titulo para cima no modo
+                    // oculto, nem titulo de varias linhas muda a
+                    // base. Antes o album invisivel continuava
+                    // ocupando altura na coluna e o bloco oculto
+                    // ficava mais alto justamente nas musicas com
+                    // subtitulo de duas linhas.
+                    var albumHeight by remember { mutableStateOf(36.dp) }
+                    val infoDensity = LocalDensity.current
+                    Box(modifier = Modifier.fillMaxWidth()) {
+                        Column(modifier = Modifier.padding(bottom = albumHeight * interfaceAlpha)) {
+                            Text(
+                                song.artist.uppercase(),
+                                color = Color.White.copy(alpha = 0.88f),
+                                fontSize = 13.sp, fontWeight = FontWeight.Bold,
+                                letterSpacing = 4.4.sp,
+                                modifier = Modifier.tap { onArtist() }.padding(vertical = 3.dp)
+                            )
+                            Text(
+                                song.title,
+                                color = Color.White,
+                                fontSize = 54.sp,
+                                lineHeight = 62.sp,
+                                letterSpacing = (-1.7).sp,
+                                fontWeight = FontWeight.ExtraLight,
+                                fontFamily = EmeryFont,
+                                maxLines = 3,
+                                overflow = TextOverflow.Ellipsis,
+                                // Alinha a primeira letra com artista e
+                                // album: o respiro lateral da fonte grande
+                                // empurrava o titulo para a direita.
+                                modifier = Modifier.offset(x = (-3).dp)
+                            )
+                        }
                         Text(
                             listOf(song.album, if (song.year > 0) song.year.toString() else "")
                                 .filter { it.isNotBlank() }.joinToString(" · "),
                             color = Color.White.copy(alpha = 0.78f),
                             fontSize = 15.sp, fontWeight = FontWeight.Medium,
-                            modifier = Modifier.alpha(interfaceAlpha).tap { if (interfaceVisible) onAlbum() }.padding(top = 10.dp, bottom = 4.dp)
+                            modifier = Modifier.align(Alignment.BottomStart)
+                                .alpha(interfaceAlpha)
+                                .onSizeChanged { albumHeight = with(infoDensity) { it.height.toDp() } }
+                                .tap { if (interfaceVisible) onAlbum() }
+                                .padding(top = 10.dp, bottom = 4.dp)
                         )
                     }
                 }
@@ -4682,7 +4711,16 @@ private fun grooveGeometry(widthPx: Float, heightPx: Float, aspect: Float): Groo
 private fun GrooveArtistPhoto(allPhotos: List<File>, song: Song) {
     val context = LocalContext.current
     val photos = remember(allPhotos.map { it.absolutePath }) { photosForRotation(allPhotos) }
-    var layers by remember(song.artist) { mutableStateOf<List<GrooveLayer>>(emptyList()) }
+    // Primeira camada ja nasce na composicao, com a foto do artista
+    // da faixa atual: esperar o efeito deixava um quadro de capa
+    // desfocada na troca, e nascer de lista velha vazava a foto do
+    // artista anterior para a musica seguinte.
+    var layers by remember(song.artist) {
+        mutableStateOf<List<GrooveLayer>>(
+            if (photos.isEmpty()) emptyList()
+            else listOf(GrooveLayer(photos[0], 0, System.currentTimeMillis(), initial = true, startS = 0.1f))
+        )
+    }
     var cycle by remember(song.artist) { mutableStateOf(0) }
     var fading by remember(song.artist) { mutableStateOf(false) }
     // A lista pode crescer quando a busca termina (cache parcial
@@ -4715,8 +4753,13 @@ private fun GrooveArtistPhoto(allPhotos: List<File>, song: Song) {
             layers = listOf(
                 GrooveLayer(photos[0], 0, System.currentTimeMillis(), initial = true, startS = 0.1f)
             )
-            prefetch(photos[1 % photos.size])
         }
+        // Proxima foto decodificada antes da troca, inclusive quando
+        // a primeira camada ja nasceu na composicao.
+        val currentIndex = photos.indexOfFirst {
+            it.absolutePath == layers.lastOrNull()?.file?.absolutePath
+        }
+        prefetch(photos[if (currentIndex >= 0) (currentIndex + 1) % photos.size else 0])
     }
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val widthPx = with(LocalDensity.current) { maxWidth.toPx() }
@@ -4827,7 +4870,7 @@ private fun GrooveArtistPhoto(allPhotos: List<File>, song: Song) {
         for (layer in layers) {
             // Identidade pela camada, nao pela posicao na lista: quando
             // a que sai some, a que entrou nao renasce do zero.
-            key(layer.index) {
+            key(song.artist, layer.index, layer.file.absolutePath) {
                 GrooveLayerPhoto(
                     layer = layer,
                     widthPx = widthPx,
