@@ -646,7 +646,7 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
         } catch (_: Exception) { emptyList() })
     }
     var recents by remember {
-        mutableStateOf(prefs.getString("recentes-v1", "")?.split(",")
+        mutableStateOf<List<Long>>(prefs.getString("recentes-v1", "")?.split(",")
             ?.mapNotNull { it.toLongOrNull() } ?: emptyList())
     }
     var pickerSong by remember { mutableStateOf<Song?>(null) }
