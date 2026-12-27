@@ -394,7 +394,7 @@ private fun ArtistFramedPhoto(
         val sharpHeight = (maxWidth / aspect.coerceAtLeast(0.2f)).coerceAtMost(maxHeight)
         SizedImage(
             file, sizePx,
-            Modifier.fillMaxSize().blur(30.dp).alpha(0.92f),
+            Modifier.fillMaxSize().blur(30.dp),
             description
         )
         Box(
@@ -3168,7 +3168,7 @@ private fun PlayerScreen(
                 clip = progress > 0.001f
                 shadowElevation = progress * 36f
             }
-            .background(ThemeState.colors.bg)
+            .background(TintState.deep)
     ) {
         // Foto do artista sangrando a tela inteira, estilo Groove Music:
         // serie de imagens do artista rodando em tela cheia, cruzamento
@@ -3484,7 +3484,8 @@ private data class GrooveLayer(
     val file: File,
     val index: Int,
     val bornAt: Long,
-    val fadeOutStart: Long? = null
+    val fadeOutStart: Long? = null,
+    val initial: Boolean = false
 )
 
 @Composable
@@ -3502,7 +3503,7 @@ private fun GrooveArtistPhoto(photos: List<File>, song: Song) {
             return@LaunchedEffect
         }
         var index = 0
-        var current = GrooveLayer(photos[0], 0, System.currentTimeMillis())
+        var current = GrooveLayer(photos[0], 0, System.currentTimeMillis(), initial = true)
         layers = listOf(current)
         while (photos.size > 1) {
             delay(11000)
@@ -3526,7 +3527,7 @@ private fun GrooveArtistPhoto(photos: List<File>, song: Song) {
         SizedImage(
             song.albumArtUri, 720,
             Modifier.fillMaxSize().graphicsLayer { scaleX = 1.24f; scaleY = 1.24f }
-                .blur(52.dp).alpha(0.5f),
+                .blur(52.dp).alpha(0.85f),
             song.album
         )
         return
@@ -3542,7 +3543,11 @@ private fun GrooveArtistPhoto(photos: List<File>, song: Song) {
             ((now - it).coerceAtLeast(0L) / 3600f).coerceIn(0f, 1f)
         } ?: 0f
         val exit = exitRaw * exitRaw * (3f - 2f * exitRaw)
-        val alpha = (enter * (1f - exit)).coerceIn(0f, 1f)
+        // A primeira imagem nasce visivel, desfocada nas cores dela:
+// antes ela entrava do transparente sobre o fundo claro e o
+        // blur de abertura era branco em toda musica.
+        val alpha = if (layer.initial) (1f - exit).coerceIn(0f, 1f)
+            else (enter * (1f - exit)).coerceIn(0f, 1f)
         if (alpha <= 0.001f && layer.fadeOutStart != null) continue
         val blurDp = (1f - enter) * 18f + exit * 22f
         // Zoom e deriva proprios, numa direcao so durante a vida inteira
