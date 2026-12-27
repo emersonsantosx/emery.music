@@ -22,7 +22,7 @@ private fun httpGet(url: String): HttpResult = try {
     val conn = URL(url).openConnection() as HttpURLConnection
     conn.connectTimeout = 10000
     conn.readTimeout = 15000
-    conn.setRequestProperty("User-Agent", "emery-music/0.3.17 (Android)")
+    conn.setRequestProperty("User-Agent", "emery-music/0.3.18 (Android)")
     val code = conn.responseCode
     if (code in 200..299) {
         HttpResult(conn.inputStream.bufferedReader().use { it.readText() }, true)
@@ -40,13 +40,18 @@ private data class DownloadedPhoto(val file: File, val width: Int, val height: I
     // parte cortada, como no Groove. Foto em pe fica fora da rotacao.
     val aspect: Float get() = width.toFloat() / height.coerceAtLeast(1)
     val rotationEligible: Boolean get() = aspect >= 0.92f
+    // Alta qualidade para tela cheia: fanart 1280x720 para cima, ou
+    // quadrada oficial de 1000x1000 para cima, como a do Deezer.
+    val highQuality: Boolean get() =
+        (width >= 1280 && height >= 720) || (width >= 1000 && height >= 1000)
     val rotationScore: Float get() {
-        // Perto de 3:2 a foto rende nas duas orientacoes: em pe sobra
-        // parte cortada para o deslocamento percorrer, deitado o corte
-        // e pequeno. Banner extremo e quadrada pequena perdem ponto.
+        // Resolucao manda mais que proporcao: foto mole em tela cheia
+        // era a reclamacao, e o Crop em pe usa uma faixa estreita da
+        // foto horizontal, entao altura e largura reais contam.
+        // Perto de 3:2 a foto ainda rende nas duas orientacoes.
         val aspectScore = 1f - kotlin.math.abs(kotlin.math.ln(aspect / 1.5f)).coerceAtMost(1.2f) / 1.2f
-        val resolutionScore = (minOf(width, height) / 1200f).coerceAtMost(1f)
-        return aspectScore * 0.68f + resolutionScore * 0.32f
+        val resolutionScore = ((width / 1920f) * 0.5f + (height / 1080f) * 0.5f).coerceAtMost(1f)
+        return aspectScore * 0.42f + resolutionScore * 0.58f
     }
 }
 
@@ -59,7 +64,7 @@ private fun downloadPhoto(
     val conn = URL(url).openConnection() as HttpURLConnection
     conn.connectTimeout = 10000
     conn.readTimeout = 20000
-    conn.setRequestProperty("User-Agent", "emery-music/0.3.17 (Android)")
+    conn.setRequestProperty("User-Agent", "emery-music/0.3.18 (Android)")
     val tmp = File(file.parentFile, file.name + ".tmp")
     conn.inputStream.use { input -> tmp.outputStream().use { input.copyTo(it) } }
     if (tmp.length() <= 8000) { tmp.delete(); return null }
@@ -70,7 +75,7 @@ private fun downloadPhoto(
     if (w < minWidth || h < minHeight || aspect > maxAspect || aspect < 0.42f) {
         tmp.delete(); return null
     }
-    downscale(tmp, file, 1920)
+    downscale(tmp, file, 2560)
     tmp.delete()
     if (file.length() > 8000) DownloadedPhoto(file, w, h) else null
 } catch (_: Exception) {
@@ -78,10 +83,18 @@ private fun downloadPhoto(
     null
 } }
 
-/** Reduz a foto na origem: fanart de 1920px nao precisa ser decodificada
- *  inteira toda vez que a tela abre. */
+/** Guarda a foto na maior qualidade da fonte: ate 2560px os bytes
+ *  originais sao copiados sem recompressao, porque o JPEG 86 de
+ *  antes amolecia justamente a arte de alta qualidade pedida para a
+ *  tela cheia. So acima disso reduz, e com JPEG 92. */
 private fun downscale(source: File, target: File, maxSide: Int) {
     try {
+        val head = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(source.absolutePath, head)
+        if (maxOf(head.outWidth, head.outHeight) in 1..maxSide) {
+            source.copyTo(target, overwrite = true)
+            return
+        }
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeFile(source.absolutePath, bounds)
         var sample = 1
@@ -99,7 +112,7 @@ private fun downscale(source: File, target: File, maxSide: Int) {
                 true
             )
         } else bitmap
-        FileOutputStream(target).use { out.compress(Bitmap.CompressFormat.JPEG, 86, it) }
+        FileOutputStream(target).use { out.compress(Bitmap.CompressFormat.JPEG, 92, it) }
         if (out !== bitmap) out.recycle()
         bitmap.recycle()
     } catch (_: Exception) {
@@ -168,7 +181,7 @@ object ArtistArt {
     fun cachedPhotos(context: Context, artist: String): List<File> {
         val memKey = normalize(artist)
         memory[memKey]?.let { if (it.isNotEmpty() && it.all { f -> f.exists() }) return it }
-        val dir = CacheStore.dir(context, "artista-v7")
+        val dir = CacheStore.dir(context, "artista-v8")
         val key = hash(memKey)
         val cached = (0..5).map { File(dir, "$key-$it.jpg") }
             .filter { it.exists() && it.length() > 8000 }
@@ -268,7 +281,7 @@ object ArtistArt {
     }
 
     private fun photosLocked(context: Context, artist: String): List<File> {
-        val dir = CacheStore.dir(context, "artista-v7")
+        val dir = CacheStore.dir(context, "artista-v8")
         val key = hash(normalize(artist))
         val marker = File(dir, "$key.ok")
         val cached = (0..5).map { File(dir, "$key-$it.jpg") }.filter { it.exists() && it.length() > 8000 }
@@ -345,12 +358,15 @@ object ArtistArt {
         // Uma galeria so, horizontal e quadrada, para as duas
         // orientacoes: a foto preenche a tela com Crop e o
         // deslocamento percorre a parte cortada. Cache novo
-        // artista-v7 descarta a selecao separada por orientacao.
-        // Sem nenhuma horizontal ou quadrada oficial, guarda as
-        // melhores que houver para o reprodutor nao ficar sem foto.
+        // artista-v8 descarta as fotos recomprimidas e de baixa
+        // resolucao guardadas antes. Havendo pelo menos tres em alta
+        // qualidade, so elas giram: menos foto, mas nitida em tela
+        // cheia. Sem nenhuma horizontal ou quadrada oficial, guarda
+        // as melhores que houver para o reprodutor nao ficar sem foto.
         val eligible = distinct.filter { it.rotationEligible }
-            .sortedByDescending { it.rotationScore }.take(6)
-        val chosen = eligible.ifEmpty {
+            .sortedByDescending { it.rotationScore }
+        val high = eligible.filter { it.highQuality }
+        val chosen = (if (high.size >= 3) high else eligible).take(6).ifEmpty {
             distinct.sortedByDescending { it.rotationScore }.take(3)
         }
         val files = mutableListOf<File>()

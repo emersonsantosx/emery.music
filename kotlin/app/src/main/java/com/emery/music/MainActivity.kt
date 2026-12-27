@@ -1804,7 +1804,7 @@ private fun SettingsScreen(
                         },
                         fontSize = 34.sp, letterSpacing = (-1.19).sp, fontFamily = EmeryFont
                     )
-                    Text("Versão 0.3.17", color = c.muted, fontSize = 13.5.sp, fontWeight = FontWeight.Medium, fontFamily = EmeryFont, modifier = Modifier.padding(top = 10.dp))
+                    Text("Versão 0.3.18", color = c.muted, fontSize = 13.5.sp, fontWeight = FontWeight.Medium, fontFamily = EmeryFont, modifier = Modifier.padding(top = 10.dp))
                 }
             }
         }
@@ -3244,24 +3244,15 @@ private fun MiniPlayer(
     Box(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)
             .onSizeChanged { cardWidth = it.width }
-            .graphicsLayer {
-                translationY = offsetY + enterY.value
-                translationX = offsetX
-                val shrink = 1f - (offsetY / 900f).coerceIn(0f, 0.04f)
-                scaleX = shrink; scaleY = shrink
-                val width = cardWidth.toFloat().coerceAtLeast(320f)
-                alpha = (1f - (offsetY / 420f).coerceIn(0f, 0.75f)) *
-                    (1f - (kotlin.math.abs(offsetX) / (width * 0.92f)).coerceIn(0f, 0.88f))
-                // Sombra na mesma camada do gesto: acompanha o arrasto
-                // e desvanece junto, sem sumir cortada na barra.
-                shadowElevation = 20.dp.toPx() * alpha
-                shape = RoundedCornerShape(20.dp)
-                clip = true
-            }
-            .clip(RoundedCornerShape(20.dp))
-            .background(TintState.deep.copy(alpha = 0.42f))
-            .background(ThemeState.colors.glass.copy(alpha = 0.72f))
-            .border(1.dp, if (TintState.active) TintState.accent.copy(alpha = 0.28f) else ThemeState.colors.line, RoundedCornerShape(20.dp))
+            // Gesto fora da camada traduzida: a posicao do dedo e
+            // medida no no que recebe o toque, entao com o
+            // pointerInput dentro da graphicsLayer o card media o
+            // proprio deslocamento, o arrasto lento realimentava a
+            // medida e o card tremia descendo devagar. Fora da
+            // camada as coordenadas ficam estaveis e o card segue o
+            // dedo liso, como no SwipeToDismiss do Compose. Os
+            // botoes, filhos dentro da camada, continuam consumindo
+            // a descida e nao arrastam o card.
             .pointerInput(Unit) {
                 // Gesto proprio medindo o deslocamento total desde o
                 // toque: o eixo trava pelo movimento dominante e o
@@ -3326,6 +3317,24 @@ private fun MiniPlayer(
                     }
                 }
             }
+            .graphicsLayer {
+                translationY = offsetY + enterY.value
+                translationX = offsetX
+                val shrink = 1f - (offsetY / 900f).coerceIn(0f, 0.04f)
+                scaleX = shrink; scaleY = shrink
+                val width = cardWidth.toFloat().coerceAtLeast(320f)
+                alpha = (1f - (offsetY / 420f).coerceIn(0f, 0.75f)) *
+                    (1f - (kotlin.math.abs(offsetX) / (width * 0.92f)).coerceIn(0f, 0.88f))
+                // Sombra na mesma camada do gesto: acompanha o arrasto
+                // e desvanece junto, sem sumir cortada na barra.
+                shadowElevation = 20.dp.toPx() * alpha
+                shape = RoundedCornerShape(20.dp)
+                clip = true
+            }
+            .clip(RoundedCornerShape(20.dp))
+            .background(TintState.deep.copy(alpha = 0.42f))
+            .background(ThemeState.colors.glass.copy(alpha = 0.72f))
+            .border(1.dp, if (TintState.active) TintState.accent.copy(alpha = 0.28f) else ThemeState.colors.line, RoundedCornerShape(20.dp))
     ) {
         MiniPlayerProgress(pb)
         Row(
@@ -3878,14 +3887,17 @@ private fun PlayerScreen(
 
 /**
  * Transicao do Groove Music: galeria de imagens oficiais horizontais
- * e quadradas do artista, girando enquanto a musica toca, nas duas
+ * e quadradas do artista em alta qualidade, girando enquanto a
+ * musica toca, nas duas
  * orientacoes. Toda foto preenche a tela inteira com ContentScale.Crop,
  * sem fundo desfocado e sem faixas. Cada imagem fica 15s: zoom lento
  * de 1.0 a 1.12 e deslocamento horizontal que percorre a parte
  * cortada, com o enquadramento centrado nos rostos detectados no
- * aparelho pelo ML Kit (resultado em cache, ver FaceFocus.kt). A troca
- * e em fade com blur suave de 2,8s, a que sai desfocando enquanto a
- * que entra vem do desfoque, sem reiniciar o movimento no meio.
+ * aparelho pelo ML Kit (resultado em cache, ver FaceFocus.kt). Aos
+ * 15s a imagem chega no limite do percurso e a troca comeca na hora,
+ * fade com blur de 1,8s, a que sai continuando no mesmo sentido
+ * enquanto desfoca e a que entra vindo do desfoque ja se movendo,
+ * sem espera, sem retorno e sem reiniciar o movimento no meio.
  */
 private data class GrooveLayer(
     val file: File,
@@ -3927,9 +3939,9 @@ private fun GrooveArtistPhoto(allPhotos: List<File>, song: Song) {
                 Coil.imageLoader(context).enqueue(
                     ImageRequest.Builder(context)
                         .data(file)
-                        .size(1920, 1920)
-                        .memoryCacheKey("$file@1920")
-                        .diskCacheKey("$file@1920")
+                        .size(2560, 2560)
+                        .memoryCacheKey("$file@2560")
+                        .diskCacheKey("$file@2560")
                         .build()
                 )
             } catch (_: Exception) {}
@@ -3947,7 +3959,7 @@ private fun GrooveArtistPhoto(allPhotos: List<File>, song: Song) {
             layers = listOf(outgoing, incoming)
             prefetch(photos[(index + 1) % photos.size])
             launch {
-                delay(2800)
+                delay(1800)
                 if (layers.size == 2 && layers[1].bornAt == incoming.bornAt) {
                     layers = listOf(incoming)
                 }
@@ -4029,21 +4041,22 @@ private fun androidx.compose.foundation.layout.BoxScope.GrooveLayerPhoto(
                 infiniteRepeatable(tween(15000, easing = LinearEasing), RepeatMode.Reverse)
             )
         } else {
-            // 15s ate a proxima entrar, mais os 2,8s do cruzamento:
-            // a foto continua se movendo enquanto sai, sem parar no
-            // fim esperando a transicao acontecer.
-            progressAnim.animateTo(1f, tween(17800, easing = LinearEasing))
+            // 15s ate chegar no limite e a proxima entrar, mais os
+            // 1,8s do cruzamento: a foto continua no mesmo sentido
+            // enquanto sai, sem parar esperando e sem voltar um
+            // pouco no fim, que era a sensacao no paisagem.
+            progressAnim.animateTo(1f, tween(16800, easing = LinearEasing))
         }
     }
     // Entrada separada do movimento: alfa e blur nao dependem do
     // progresso do deslize.
     val enterAnim = remember(layer.bornAt) { Animatable(0f) }
     LaunchedEffect(layer.bornAt) {
-        enterAnim.animateTo(1f, tween(2800, easing = LinearEasing))
+        enterAnim.animateTo(1f, tween(1800, easing = LinearEasing))
     }
     val exitAnim = remember(layer.bornAt) { Animatable(0f) }
     LaunchedEffect(layer.fadeOutStart) {
-        if (layer.fadeOutStart != null) exitAnim.animateTo(1f, tween(2800, easing = LinearEasing))
+        if (layer.fadeOutStart != null) exitAnim.animateTo(1f, tween(1800, easing = LinearEasing))
     }
 
     // Tamanho da foto em Crop: cobre a tela inteira, sobrando corte
@@ -4056,6 +4069,12 @@ private fun androidx.compose.foundation.layout.BoxScope.GrooveLayerPhoto(
     val blurPxPerDp = with(density) { 1.dp.toPx() }
     val direction = if (layer.index % 2 == 0) 1f else -1f
     val initial = layer.initial
+    // Pan no eixo que esta cortado: em pe com foto horizontal o
+    // corte e lateral; deitado com foto quadrada ou 16:9 o corte e
+    // vertical, e era ai que a imagem parecia voltar um pouco em
+    // vez de percorrer a parte cortada ate o limite. Decidido pelo
+    // zoom final para o eixo nao virar no meio do movimento.
+    val verticalPan = (displayH * 1.12f - heightPx) > (displayW * 1.12f - widthPx)
 
     // Alfa e blur numa caixa do tamanho da tela: a camada desfocada
     // nao passa da tela mesmo com a foto maior que ela por dentro.
@@ -4067,8 +4086,11 @@ private fun androidx.compose.foundation.layout.BoxScope.GrooveLayerPhoto(
             val exit = exitRaw * exitRaw * (3f - 2f * exitRaw)
             // A primeira imagem nasce visivel, desfocada nas cores
             // dela, nunca transparente sobre o fundo claro.
-            alpha = if (initial) (1f - exit).coerceIn(0f, 1f)
-                else (enter * (1f - exit)).coerceIn(0f, 1f)
+            // Alfa linear: o smoothstep no alfa fazia a transicao
+            // demorar a aparecer, comecando quase invisivel. O blur
+            // continua suave pelas curvas enter e exit acima.
+            alpha = if (initial) (1f - exitRaw).coerceIn(0f, 1f)
+                else (enterRaw * (1f - exitRaw)).coerceIn(0f, 1f)
             val blurDp = (1f - enter) * 15f + exit * 18f
             renderEffect = if (blurDp > 0.15f && Build.VERSION.SDK_INT >= 31) {
                 val radius = blurDp * blurPxPerDp
@@ -4077,7 +4099,7 @@ private fun androidx.compose.foundation.layout.BoxScope.GrooveLayerPhoto(
         }
     ) {
         SizedImage(
-            layer.file, 1920,
+            layer.file, 2560,
             Modifier
                 .requiredSize(
                     with(density) { displayW.toDp() },
@@ -4085,29 +4107,41 @@ private fun androidx.compose.foundation.layout.BoxScope.GrooveLayerPhoto(
                 )
                 .align(Alignment.Center)
                 .graphicsLayer {
-                    // Zoom de 1.0 a 1.12 e deslocamento horizontal
-                    // percorrendo a parte cortada, centrado no
-                    // enquadramento dos rostos. Percurso de 42% da
-                    // metade cortada em 17,8s: bem mais lento que os
-                    // 78% em 15s de antes, deslize calmo de verdade.
+                    // Zoom de 1.0 a 1.12 e deslocamento percorrendo
+                    // a parte cortada no eixo do corte, centrado no
+                    // enquadramento dos rostos, deslize calmo.
                     val raw = progressAnim.value.coerceIn(0f, 1f)
-                    // Linear na rotacao: o smoothstep acelerava no
-                    // meio, parecia rapido, e morria no fim, com a
-                    // foto parada esperando a transicao. Foto unica
+                    // Linear na rotacao, sincronizado com os 15s:
+                    // progress vale 1,0 exatamente quando a transicao
+                    // comeca e segue ate 1,12 durante o cruzamento de
+                    // 1,8s, mesmo sentido e mesma velocidade, sem
+                    // espera no limite e sem retorno. Foto unica
                     // mantem a curva para virar suave na borda.
-                    val progress = if (singlePhoto) raw * raw * (3f - 2f * raw) else raw
-                    val zoom = 1.0f + progress * 0.12f
+                    val progress = if (singlePhoto) raw * raw * (3f - 2f * raw)
+                        else raw * (16800f / 15000f)
+                    val zoom = 1.0f + progress.coerceAtMost(1f) * 0.12f
                     val maxTx = ((displayW * zoom - widthPx) / 2f).coerceAtLeast(0f)
                     val maxTy = ((displayH * zoom - heightPx) / 2f).coerceAtLeast(0f)
                     val faceTx = (displayW * zoom * (0.5f - focusX.value)).coerceIn(-maxTx, maxTx)
                     val faceTy = (displayH * zoom * (0.5f - focusY.value)).coerceIn(-maxTy, maxTy)
-                    val halfTravel = maxTx * 0.42f
-                    val travelCenter = faceTx.coerceIn(
-                        -(maxTx - halfTravel), maxTx - halfTravel
+                    // Percurso calmo, mesma velocidade de antes,
+                    // chegando no limite do percurso aos 15s.
+                    val halfTravelX = maxTx * 0.34f
+                    val halfTravelY = maxTy * 0.34f
+                    val centerX = faceTx.coerceIn(
+                        -(maxTx - halfTravelX), maxTx - halfTravelX
+                    )
+                    val centerY = faceTy.coerceIn(
+                        -(maxTy - halfTravelY), maxTy - halfTravelY
                     )
                     scaleX = zoom; scaleY = zoom
-                    translationX = travelCenter + direction * (1f - 2f * progress) * halfTravel
-                    translationY = faceTy
+                    translationX = if (verticalPan) faceTx else
+                        (centerX + direction * (1f - 2f * progress) * halfTravelX)
+                            .coerceIn(-maxTx, maxTx)
+                    translationY = if (verticalPan)
+                        (centerY + direction * (1f - 2f * progress) * halfTravelY)
+                            .coerceIn(-maxTy, maxTy)
+                    else faceTy
                 },
             description,
             contentScale = ContentScale.Crop,

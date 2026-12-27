@@ -23,7 +23,7 @@ object CacheStore {
 
     /** Pastas gerenciadas dentro do cache do Android. */
     private val MANAGED = listOf(
-        "artista-v7", "artista-thumb-v6", "capas-pasta",
+        "artista-v8", "artista-v7", "artista-thumb-v6", "capas-pasta",
         "letra-v1", "sobre-v2", "rostos-v1"
     )
 
