@@ -75,6 +75,10 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyGridState
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -223,6 +227,43 @@ private fun lerpColors(a: EmeryColors, b: EmeryColors, t: Float) = EmeryColors(
 private object LayoutState {
     var topPad by mutableStateOf(104.dp)
     var bottomPad by mutableStateOf(92.dp)
+    // Forca do veu longo do topo, guiada pela rolagem da tela atual:
+    // zero em repouso, para a primeira fileira nascer inteira e o
+    // titulo legivel, e cheia ao rolar, para os cartoes derreterem
+    // por baixo do cabecalho sem corte seco, como na previa aprovada.
+    var topVeil by mutableFloatStateOf(0f)
+}
+
+/** A tela que rola avisa o veu do topo: materializa nos primeiros
+ *  44dp de rolagem, a mesma curva da previa aprovada. */
+@Composable
+private fun ReportTopVeil(state: LazyListState) {
+    val density = LocalDensity.current
+    val fade by remember(state, density) {
+        derivedStateOf {
+            if (state.firstVisibleItemIndex > 0) 1f
+            else with(density) {
+                (state.firstVisibleItemScrollOffset.toDp().value / 44f).coerceIn(0f, 1f)
+            }
+        }
+    }
+    LaunchedEffect(fade) { LayoutState.topVeil = fade }
+    DisposableEffect(Unit) { onDispose { LayoutState.topVeil = 0f } }
+}
+
+@Composable
+private fun ReportTopVeil(state: LazyGridState) {
+    val density = LocalDensity.current
+    val fade by remember(state, density) {
+        derivedStateOf {
+            if (state.firstVisibleItemIndex > 0) 1f
+            else with(density) {
+                (state.firstVisibleItemScrollOffset.toDp().value / 44f).coerceIn(0f, 1f)
+            }
+        }
+    }
+    LaunchedEffect(fade) { LayoutState.topVeil = fade }
+    DisposableEffect(Unit) { onDispose { LayoutState.topVeil = 0f } }
 }
 
 private object ThemeState {
@@ -697,8 +738,10 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
             deleteTarget != null -> deleteTarget = null
             lyricsOpen -> lyricsOpen = false
             playerOpen -> { playerOpen = false; playerDrag = 0f }
-            searchOpen -> { searchOpen = false; query = "" }
+            // Pagina aberta a partir da busca volta para a busca, com o
+            // texto mantido. Fechar a busca vem depois do detalhe.
             detailStack.isNotEmpty() -> popDetail()
+            searchOpen -> { searchOpen = false; query = "" }
             tab != Tab.Inicio -> tab = Tab.Inicio
         }
     }
@@ -1076,12 +1119,12 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
         }
     }
 
-    val searchResults = remember(songs, query, searchOpen) {
-        if (!searchOpen || query.isBlank()) emptyList()
-        else {
-            val q = normalize(query)
-            songs.filter { it.searchKey.contains(q) }
-        }
+    // Busca por secoes da previa aprovada: artista primeiro, para ir
+    // direto a pagina dele, depois albuns e musicas. Ranking de nome
+    // exato primeiro, sem acento e sem caixa.
+    val searchData = remember(songs, query, searchOpen) {
+        if (!searchOpen || query.isBlank()) SearchData(emptyList(), emptyList(), emptyList())
+        else buildSearch(songs, query)
     }
     val totalDuration = remember(songs) { formatTotalDuration(songs.sumOf { it.durationMs }) }
 
@@ -1228,13 +1271,16 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                     onPlay = { queue, song, sh -> playQueue(queue, song, sh) },
                     onMore = { pickerSong = it }
                 )
-                searchOpen && query.isNotBlank() -> SongList(
-                    title = "Busca",
-                    songs = searchResults,
+                searchOpen && query.isNotBlank() -> SearchScreen(
+                    query = query,
+                    data = searchData,
+                    songs = songs,
                     currentId = highlightId,
                     favorites = favorites,
                     onFavorite = { toggleFavorite(it) },
-                    onPlay = { song -> playQueue(searchResults, song) },
+                    onArtist = { pushDetail(Detail.Artist(it)) },
+                    onAlbum = { pushDetail(Detail.Album(it)) },
+                    onPlay = { song -> playQueue(searchData.songs, song) },
                     onMore = { pickerSong = it }
                 )
                 else -> when (tab) {
@@ -1297,6 +1343,26 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                         )
                     )
             )
+            // Veu longo da previa aprovada: 250dp derretendo, opaco na
+            // zona da marca e sumindo embaixo, so materializa ao rolar.
+            // Em repouso nao existe, a primeira fileira nasce inteira.
+            if (LayoutState.topVeil > 0f) {
+                val veilAlpha = LayoutState.topVeil
+                Box(
+                    modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth()
+                        .height(250.dp)
+                        .background(
+                            Brush.verticalGradient(
+                                0f to scrimBase.copy(alpha = veilAlpha),
+                                0.52f to scrimBase.copy(alpha = 0.98f * veilAlpha),
+                                0.64f to scrimBase.copy(alpha = 0.88f * veilAlpha),
+                                0.77f to scrimBase.copy(alpha = 0.58f * veilAlpha),
+                                0.89f to scrimBase.copy(alpha = 0.28f * veilAlpha),
+                                1f to Color.Transparent
+                            )
+                        )
+                )
+            }
             Column(
                 modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth()
             ) {
@@ -1673,7 +1739,10 @@ private fun SettingsScreen(
     var eqOpen by remember { mutableStateOf(false) }
     var timerOpen by remember { mutableStateOf(false) }
     val c = ThemeState.colors
+    val topVeilState = rememberLazyListState()
+    ReportTopVeil(topVeilState)
     LazyColumn(
+        state = topVeilState,
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = LayoutState.topPad + 12.dp, bottom = LayoutState.bottomPad + 36.dp)
     ) {
@@ -1820,7 +1889,7 @@ private fun SettingsScreen(
                         },
                         fontSize = 34.sp, letterSpacing = (-1.19).sp, fontFamily = EmeryFont
                     )
-                    Text("Versão 0.3.25", color = c.muted, fontSize = 13.5.sp, fontWeight = FontWeight.Medium, fontFamily = EmeryFont, modifier = Modifier.padding(top = 10.dp))
+                    Text("Versão 0.3.26", color = c.muted, fontSize = 13.5.sp, fontWeight = FontWeight.Medium, fontFamily = EmeryFont, modifier = Modifier.padding(top = 10.dp))
                 }
             }
         }
@@ -2116,7 +2185,10 @@ private fun SongList(
     onShuffle: (() -> Unit)? = null,
     onMore: ((Song) -> Unit)? = null
 ) {
+    val topVeilState = rememberLazyListState()
+    ReportTopVeil(topVeilState)
     LazyColumn(
+        state = topVeilState,
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(top = LayoutState.topPad, bottom = LayoutState.bottomPad + 18.dp)
     ) {
@@ -2132,6 +2204,235 @@ private fun SongList(
         items(songs, key = { it.id }) { song ->
             SongRow(song, song.id == currentId, song.id in favorites, { onFavorite(song) }, { onPlay(song) },
                 onMore = onMore?.let { more -> { more(song) } })
+        }
+    }
+}
+
+
+/** Busca por secoes da previa aprovada, sem o selo Primeiro e sem o
+ *  texto Ver pagina que ele pediu para retirar: artista limpo na
+ *  secao, foto oficial e toque direto para a pagina dele. */
+private data class SearchArtist(val name: String, val genre: String, val songs: Int, val albums: Int)
+private data class SearchAlbum(val first: Song, val tracks: Int)
+private data class SearchData(
+    val artists: List<SearchArtist>,
+    val albums: List<SearchAlbum>,
+    val songs: List<Song>
+)
+
+/** Ranking da previa: exato, comeca com, palavra comeca com, contem,
+ *  todas as palavras, pedaco do nome por ultimo. Entradas ja vem
+ *  normalizadas, sem acento e sem caixa, das chaves prontas. */
+private fun searchScore(name: String, q: String): Float {
+    if (q.isEmpty()) return Float.POSITIVE_INFINITY
+    if (name == q) return 0f
+    if (name.startsWith(q)) return 1f
+    val words = name.split(Regex("[^a-z0-9]+")).filter { it.isNotEmpty() }
+    val qwords = q.split(Regex("\\s+")).filter { it.isNotEmpty() }
+    if (qwords.all { w -> words.any { it.startsWith(w) } }) return 2f
+    if (name.contains(q)) return 3f
+    if (qwords.all { name.contains(it) }) return 4f
+    if (qwords.any { w -> words.any { it.startsWith(w) } }) return 5f
+    return Float.POSITIVE_INFINITY
+}
+
+private fun buildSearch(songs: List<Song>, query: String): SearchData {
+    val q = normalize(query)
+    if (q.isEmpty()) return SearchData(emptyList(), emptyList(), emptyList())
+    val artists = songs.groupBy { it.artist }.entries
+        .map { (name, list) ->
+            SearchArtist(
+                name,
+                list.firstOrNull { it.genre.isNotBlank() }?.genre ?: "",
+                list.size,
+                list.distinctBy { it.albumKey }.size
+            ) to searchScore(list.first().artistKey, q)
+        }
+        .filter { it.second != Float.POSITIVE_INFINITY }
+        .sortedWith(compareBy<Pair<SearchArtist, Float>> { it.second }.thenBy { normalize(it.first.name) })
+        .take(6).map { it.first }
+    val albums = songs.groupBy { it.albumKey }.values
+        .map { list ->
+            val first = list.first()
+            // Titulo casa antes do nome do artista, como na previa.
+            val score = minOf(
+                searchScore(first.albumTitleKey, q),
+                searchScore(first.artistKey, q).let {
+                    if (it == Float.POSITIVE_INFINITY) it else it + 0.4f
+                }
+            )
+            SearchAlbum(first, list.size) to score
+        }
+        .filter { it.second != Float.POSITIVE_INFINITY }
+        .sortedWith(compareBy<Pair<SearchAlbum, Float>> { it.second }.thenBy { it.first.first.albumTitleKey })
+        .take(8).map { it.first }
+    val foundSongs = songs
+        .map { song ->
+            val score = minOf(
+                searchScore(song.titleKey, q),
+                searchScore(song.artistKey, q).let {
+                    if (it == Float.POSITIVE_INFINITY) it else it + 0.4f
+                }
+            )
+            song to score
+        }
+        .filter { it.second != Float.POSITIVE_INFINITY }
+        .sortedWith(compareBy<Pair<Song, Float>> { it.second }.thenBy { it.first.titleKey })
+        .take(12).map { it.first }
+    return SearchData(artists, albums, foundSongs)
+}
+
+@Composable
+private fun SearchSectionHead(title: String, count: Int) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 24.dp, bottom = 8.dp),
+        verticalAlignment = Alignment.Bottom
+    ) {
+        Text(
+            title, color = ThemeState.colors.text, fontSize = 21.sp, lineHeight = 27.sp,
+            fontWeight = FontWeight.Bold, letterSpacing = (-0.38).sp, fontFamily = EmeryFont,
+            modifier = Modifier.weight(1f)
+        )
+        Text(
+            if (count == 1) "1 resultado" else "$count resultados",
+            color = ThemeState.colors.muted, fontSize = 13.sp,
+            fontWeight = FontWeight.Bold, fontFamily = EmeryFont
+        )
+    }
+}
+
+@Composable
+private fun SearchScreen(
+    query: String,
+    data: SearchData,
+    songs: List<Song>,
+    currentId: Long,
+    favorites: Set<Long>,
+    onFavorite: (Song) -> Unit,
+    onArtist: (String) -> Unit,
+    onAlbum: (String) -> Unit,
+    onPlay: (Song) -> Unit,
+    onMore: (Song) -> Unit
+) {
+    val listState = rememberLazyListState()
+    ReportTopVeil(listState)
+    LazyColumn(
+        state = listState,
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(top = LayoutState.topPad, bottom = LayoutState.bottomPad + 18.dp)
+    ) {
+        if (data.artists.isEmpty() && data.albums.isEmpty() && data.songs.isEmpty()) {
+            item {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(start = 32.dp, end = 32.dp, top = 64.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Box(
+                        modifier = Modifier.size(76.dp).clip(CircleShape)
+                            .border(1.5.dp, ThemeState.colors.line, CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        LineIcon(LineIcons.search, ThemeState.colors.faint, Modifier.size(30.dp), 1.8f)
+                    }
+                    Text(
+                        "Nada encontrado para \u201C${query.trim()}\u201D",
+                        color = ThemeState.colors.text, fontSize = 19.sp, lineHeight = 25.sp,
+                        fontWeight = FontWeight.Bold, fontFamily = EmeryFont,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(top = 20.dp)
+                    )
+                    Text(
+                        "Confira a grafia ou tente só o primeiro nome do artista.",
+                        color = ThemeState.colors.muted, fontSize = 14.5.sp, lineHeight = 21.sp,
+                        fontWeight = FontWeight.Medium, fontFamily = EmeryFont,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(top = 8.dp)
+                    )
+                }
+            }
+        }
+        if (data.artists.isNotEmpty()) {
+            item { SearchSectionHead("Artistas", data.artists.size) }
+            items(data.artists, key = { "artista-" + it.name }) { artist ->
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp)
+                        .clip(RoundedCornerShape(16.dp)).tap { onArtist(artist.name) }
+                        .padding(vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    ArtistPhoto(
+                        artist.name, songs,
+                        Modifier.size(56.dp).clip(CircleShape)
+                    )
+                    Column(modifier = Modifier.weight(1f).padding(start = 14.dp, end = 10.dp)) {
+                        Text(
+                            artist.name, color = ThemeState.colors.text, fontSize = 16.sp,
+                            fontWeight = FontWeight.SemiBold, letterSpacing = (-0.15).sp,
+                            fontFamily = EmeryFont, maxLines = 1, overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            listOf(
+                                "Artista", artist.genre,
+                                if (artist.songs == 1) "1 música" else "${artist.songs} músicas",
+                                if (artist.albums == 1) "1 álbum" else "${artist.albums} álbuns"
+                            ).filter { it.isNotBlank() }.joinToString(" · "),
+                            color = ThemeState.colors.muted, fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium, fontFamily = EmeryFont,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(top = 2.dp)
+                        )
+                    }
+                    LineIcon(LineIcons.chevronRight, ThemeState.colors.faint, Modifier.size(17.dp), 2f)
+                }
+            }
+        }
+        if (data.albums.isNotEmpty()) {
+            item { SearchSectionHead("Álbuns", data.albums.size) }
+            items(data.albums, key = { "album-" + it.first.albumKey }) { album ->
+                val first = album.first
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp)
+                        .clip(RoundedCornerShape(16.dp)).tap { onAlbum(first.albumKey) }
+                        .padding(vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    SizedImage(
+                        first.albumArtUri, 156,
+                        Modifier.size(52.dp).clip(RoundedCornerShape(12.dp))
+                            .background(ThemeState.colors.surface2),
+                        first.album
+                    )
+                    Column(modifier = Modifier.weight(1f).padding(start = 13.dp, end = 10.dp)) {
+                        Text(
+                            first.album, color = ThemeState.colors.text, fontSize = 15.5.sp,
+                            fontWeight = FontWeight.SemiBold, letterSpacing = (-0.15).sp,
+                            fontFamily = EmeryFont, maxLines = 1, overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            listOf(
+                                "Álbum", first.artist,
+                                if (first.year > 0) first.year.toString() else "",
+                                if (album.tracks == 1) "1 faixa" else "${album.tracks} faixas"
+                            ).filter { it.isNotBlank() }.joinToString(" · "),
+                            color = ThemeState.colors.muted, fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium, fontFamily = EmeryFont,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(top = 2.dp)
+                        )
+                    }
+                    LineIcon(LineIcons.chevronRight, ThemeState.colors.faint, Modifier.size(17.dp), 2f)
+                }
+            }
+        }
+        if (data.songs.isNotEmpty()) {
+            item { SearchSectionHead("Músicas", data.songs.size) }
+            items(data.songs, key = { "musica-" + it.id }) { song ->
+                SongRow(
+                    song, song.id == currentId, song.id in favorites,
+                    { onFavorite(song) }, { onPlay(song) },
+                    onMore = { onMore(song) }
+                )
+            }
         }
     }
 }
@@ -2193,7 +2494,10 @@ private fun HomeScreen(
     val artists = remember(songs) {
         songs.distinctBy { it.artist }.sortedBy { it.artistKey }.map { it.artist }.take(8)
     }
+    val topVeilState = rememberLazyListState()
+    ReportTopVeil(topVeilState)
     LazyColumn(
+        state = topVeilState,
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(top = LayoutState.topPad, bottom = LayoutState.bottomPad + 18.dp)
     ) {
@@ -2391,35 +2695,44 @@ private fun AlbumsScreen(songs: List<Song>, onAlbum: (String) -> Unit) {
         songs.groupBy { it.albumKey }.values
             .sortedBy { it.first().albumKey }
     }
-    Column(modifier = Modifier.fillMaxSize().padding(top = LayoutState.topPad)) {
-        Text(
-            "Álbuns",
-            color = ThemeState.colors.text,
-            fontSize = 38.sp,
-            fontWeight = FontWeight.ExtraLight, letterSpacing = (-1.14).sp, fontFamily = EmeryFont,
-            modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 14.dp)
-        )
-        Text(
-            "${albums.size} álbuns", color = ThemeState.colors.muted, fontSize = 14.sp,
-            fontWeight = FontWeight.Medium, fontFamily = EmeryFont,
-            modifier = Modifier.padding(start = 20.dp, top = 8.dp)
-        )
-        LazyVerticalGrid(
-            columns = GridCells.Fixed(2),
-            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 30.dp, bottom = LayoutState.bottomPad + 20.dp),
-            horizontalArrangement = Arrangement.spacedBy(16.dp),
-            verticalArrangement = Arrangement.spacedBy(22.dp)
-        ) {
-            items(albums, key = { it.first().albumKey }) { albumSongs ->
-                val first = albumSongs.first()
-                Column(modifier = Modifier.tap { onAlbum(first.albumKey) }) {
-                    SizedImage(first.albumArtUri, 540, Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(18.dp)).background(ThemeState.colors.surface2), first.album)
-                    Text(first.album, color = ThemeState.colors.text, fontWeight = FontWeight.Bold, fontSize = 15.sp, letterSpacing = (-0.15).sp, fontFamily = EmeryFont, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 11.dp))
-                    Text(
-                        "${first.artist} · ${albumSongs.size} músicas",
-                        color = ThemeState.colors.muted, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
-                    )
-                }
+    // Grade em tela cheia rolando por baixo do cabecalho, titulo
+    // dentro da rolagem: antes a grade morava numa caixa abaixo do
+    // titulo fixo e a primeira fileira cortava seca na borda dela.
+    // Agora nasce inteira com respiro e derrete no veu longo ao rolar.
+    val gridState = rememberLazyGridState()
+    ReportTopVeil(gridState)
+    LazyVerticalGrid(
+        state = gridState,
+        columns = GridCells.Fixed(2),
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = LayoutState.topPad, bottom = LayoutState.bottomPad + 20.dp),
+        horizontalArrangement = Arrangement.spacedBy(16.dp),
+        verticalArrangement = Arrangement.spacedBy(22.dp)
+    ) {
+        item(span = { GridItemSpan(maxLineSpan) }) {
+            Column(modifier = Modifier.padding(top = 14.dp, bottom = 8.dp)) {
+                Text(
+                    "Álbuns",
+                    color = ThemeState.colors.text,
+                    fontSize = 38.sp, lineHeight = 46.sp,
+                    fontWeight = FontWeight.ExtraLight, letterSpacing = (-1.14).sp, fontFamily = EmeryFont
+                )
+                Text(
+                    "${albums.size} álbuns", color = ThemeState.colors.muted, fontSize = 14.sp,
+                    fontWeight = FontWeight.Medium, fontFamily = EmeryFont,
+                    modifier = Modifier.padding(top = 8.dp)
+                )
+            }
+        }
+        items(albums, key = { it.first().albumKey }) { albumSongs ->
+            val first = albumSongs.first()
+            Column(modifier = Modifier.tap { onAlbum(first.albumKey) }) {
+                SizedImage(first.albumArtUri, 540, Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(18.dp)).background(ThemeState.colors.surface2), first.album)
+                Text(first.album, color = ThemeState.colors.text, fontWeight = FontWeight.Bold, fontSize = 15.sp, letterSpacing = (-0.15).sp, fontFamily = EmeryFont, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 11.dp))
+                Text(
+                    "${first.artist} · ${albumSongs.size} ${if (albumSongs.size == 1) "música" else "músicas"}",
+                    color = ThemeState.colors.muted, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
+                )
             }
         }
     }
@@ -2432,38 +2745,45 @@ private fun ArtistsScreen(songs: List<Song>, onArtist: (String) -> Unit) {
             .map { (artist, list) -> Triple(artist, list.size, list.distinctBy { it.albumKey }.size) }
             .sortedBy { normalize(it.first) }
     }
-    Column(modifier = Modifier.fillMaxSize().padding(top = LayoutState.topPad)) {
-        Text(
-            "Artistas",
-            color = ThemeState.colors.text,
-            fontSize = 38.sp,
-            fontWeight = FontWeight.ExtraLight, letterSpacing = (-1.14).sp, fontFamily = EmeryFont,
-            modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 14.dp)
-        )
-        Text(
-            "${artists.size} artistas", color = ThemeState.colors.muted, fontSize = 14.sp,
-            fontWeight = FontWeight.Medium, fontFamily = EmeryFont,
-            modifier = Modifier.padding(start = 20.dp, top = 8.dp)
-        )
-        LazyVerticalGrid(
-            columns = GridCells.Fixed(2),
-            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 24.dp, bottom = LayoutState.bottomPad + 20.dp),
-            horizontalArrangement = Arrangement.spacedBy(16.dp),
-            verticalArrangement = Arrangement.spacedBy(22.dp)
-        ) {
-            items(artists, key = { it.first }) { (artist, songCount, albumCount) ->
-                Column(modifier = Modifier.tap { onArtist(artist) }) {
-                    ArtistPhoto(
-                        artist,
-                        songs,
-                        Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(18.dp))
-                    )
-                    Text(artist, color = ThemeState.colors.text, fontWeight = FontWeight.Bold, fontSize = 15.5.sp, letterSpacing = (-0.19).sp, fontFamily = EmeryFont, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 11.dp))
-                    Text(
-                        "$songCount músicas · $albumCount álbuns",
-                        color = ThemeState.colors.muted, fontSize = 13.sp
-                    )
-                }
+    // Mesmo cuidado da aba Albuns: grade em tela cheia, titulo na
+    // rolagem, primeira fileira inteira e veu longo ao rolar.
+    val gridState = rememberLazyGridState()
+    ReportTopVeil(gridState)
+    LazyVerticalGrid(
+        state = gridState,
+        columns = GridCells.Fixed(2),
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = LayoutState.topPad, bottom = LayoutState.bottomPad + 20.dp),
+        horizontalArrangement = Arrangement.spacedBy(16.dp),
+        verticalArrangement = Arrangement.spacedBy(22.dp)
+    ) {
+        item(span = { GridItemSpan(maxLineSpan) }) {
+            Column(modifier = Modifier.padding(top = 14.dp, bottom = 2.dp)) {
+                Text(
+                    "Artistas",
+                    color = ThemeState.colors.text,
+                    fontSize = 38.sp, lineHeight = 46.sp,
+                    fontWeight = FontWeight.ExtraLight, letterSpacing = (-1.14).sp, fontFamily = EmeryFont
+                )
+                Text(
+                    "${artists.size} artistas", color = ThemeState.colors.muted, fontSize = 14.sp,
+                    fontWeight = FontWeight.Medium, fontFamily = EmeryFont,
+                    modifier = Modifier.padding(top = 8.dp)
+                )
+            }
+        }
+        items(artists, key = { it.first }) { (artist, songCount, albumCount) ->
+            Column(modifier = Modifier.tap { onArtist(artist) }) {
+                ArtistPhoto(
+                    artist,
+                    songs,
+                    Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(18.dp))
+                )
+                Text(artist, color = ThemeState.colors.text, fontWeight = FontWeight.Bold, fontSize = 15.5.sp, letterSpacing = (-0.19).sp, fontFamily = EmeryFont, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 11.dp))
+                Text(
+                    "$songCount ${if (songCount == 1) "música" else "músicas"} · $albumCount ${if (albumCount == 1) "álbum" else "álbuns"}",
+                    color = ThemeState.colors.muted, fontSize = 13.sp
+                )
             }
         }
     }
@@ -2474,7 +2794,10 @@ private fun GenresScreen(songs: List<Song>, onGenre: (String) -> Unit) {
     val genres = remember(songs) {
         songs.groupBy { it.genre }.entries.sortedByDescending { it.value.size }
     }
+    val topVeilState = rememberLazyListState()
+    ReportTopVeil(topVeilState)
     LazyColumn(
+        state = topVeilState,
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(top = LayoutState.topPad, bottom = LayoutState.bottomPad + 18.dp)
     ) {
@@ -2968,7 +3291,10 @@ private fun GenreScreen(
     onMore: ((Song) -> Unit)? = null
 ) {
     val genreSongs = remember(songs, name) { songs.filter { it.genre == name } }
+    val topVeilState = rememberLazyListState()
+    ReportTopVeil(topVeilState)
     LazyColumn(
+        state = topVeilState,
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(top = LayoutState.topPad, bottom = LayoutState.bottomPad + 18.dp)
     ) {
@@ -3011,7 +3337,10 @@ private fun PlaylistScreen(
     val playlistSongs = remember(songs, playlist.songIds) {
         playlist.songIds.mapNotNull { id -> songs.firstOrNull { it.id == id } }
     }
+    val topVeilState = rememberLazyListState()
+    ReportTopVeil(topVeilState)
     LazyColumn(
+        state = topVeilState,
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(top = LayoutState.topPad, bottom = LayoutState.bottomPad + 18.dp)
     ) {

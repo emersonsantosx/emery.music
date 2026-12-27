@@ -35,6 +35,8 @@ data class Song(
     val albumKey: String = normalize(album) + "|" + normalize(artist)
     val searchKey: String = normalize("$title $artist $album")
     val artistKey: String = normalize(artist)
+    val titleKey: String = normalize(title)
+    val albumTitleKey: String = normalize(album)
     val albumArtUri: Uri?
         get() = artworkUri ?: if (albumId > 0) ContentUris.withAppendedId(
             Uri.parse("content://media/external/audio/albumart"), albumId

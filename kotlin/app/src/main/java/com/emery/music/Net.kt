@@ -22,7 +22,7 @@ private fun httpGet(url: String): HttpResult = try {
     val conn = URL(url).openConnection() as HttpURLConnection
     conn.connectTimeout = 10000
     conn.readTimeout = 15000
-    conn.setRequestProperty("User-Agent", "emery-music/0.3.25 (Android)")
+    conn.setRequestProperty("User-Agent", "emery-music/0.3.26 (Android)")
     val code = conn.responseCode
     if (code in 200..299) {
         HttpResult(conn.inputStream.bufferedReader().use { it.readText() }, true)
@@ -66,7 +66,7 @@ private fun downloadPhoto(
     val conn = URL(url).openConnection() as HttpURLConnection
     conn.connectTimeout = 10000
     conn.readTimeout = 20000
-    conn.setRequestProperty("User-Agent", "emery-music/0.3.25 (Android)")
+    conn.setRequestProperty("User-Agent", "emery-music/0.3.26 (Android)")
     val tmp = File(file.parentFile, file.name + ".tmp")
     conn.inputStream.use { input -> tmp.outputStream().use { input.copyTo(it) } }
     if (tmp.length() <= 8000) { tmp.delete(); return null }
@@ -147,7 +147,13 @@ private fun nameVariants(artist: String): List<String> {
         "bts" to listOf("BTS", "Bangtan Boys"),
         "txt" to listOf("Tomorrow X Together", "TXT"),
         "nct127" to listOf("NCT 127"),
-        "straykids" to listOf("Stray Kids")
+        "straykids" to listOf("Stray Kids"),
+        // LOONA grupo de K-pop esta cadastrada no TheAudioDB so pelo
+        // nome coreano, com Loona como nome alternativo: buscando so
+        // LOONA vinha a cantora holandesa homonima, a discografia nao
+        // confirmava e a galeria ficava com a quadrada da Deezer so,
+        // uma imagem indo e voltando no reprodutor.
+        "loona" to listOf("이달의 소녀", "LOOΠΔ")
     )
     aliases[squashed]?.let { out += it }
     out += base.replace(Regex("\\(([^)]*)\\)"), "$1")
@@ -404,7 +410,8 @@ object ArtistArt {
                 if (artists != null) {
                     for (i in 0 until artists.length()) {
                         val item = artists.getJSONObject(i)
-                        if (sameArtist(item.optString("strArtist"), artist)) candidates += item
+                        if (sameArtist(item.optString("strArtist"), artist) ||
+                            sameArtist(item.optString("strArtistAlternate"), artist)) candidates += item
                     }
                 }
             } catch (_: Exception) {}
@@ -472,7 +479,7 @@ object ArtistArt {
                             if (query.isBlank()) continue
                             val found = httpGet(
                                 "https://www.theaudiodb.com/api/v1/json/123/searchtrack.php" +
-                                    "?s=${enc(artist)}&t=${enc(query)}"
+                                    "?s=${enc(variant)}&t=${enc(query)}"
                             )
                             responded = responded || found.responded
                             found.body?.let { foundBody ->
@@ -498,7 +505,7 @@ object ArtistArt {
                             if (query.isBlank()) continue
                             val found = httpGet(
                                 "https://www.theaudiodb.com/api/v1/json/123/searchalbum.php" +
-                                    "?s=${enc(artist)}&a=${enc(query)}"
+                                    "?s=${enc(variant)}&a=${enc(query)}"
                             )
                             responded = responded || found.responded
                             found.body?.let { foundBody ->
@@ -555,13 +562,13 @@ object ArtistArt {
     }
 
     /** Fotos ja em cache, sem rede: o reprodutor abre com foto na hora
-     *  em vez de mostrar a capa enquanto carrega. Cache artista-v10:
+     *  em vez de mostrar a capa enquanto carrega. Cache artista-v11:
      *  so foto de candidato confirmado pela discografia local, as
      *  erradas ja baixadas nas versoes anteriores ficam para tras. */
     fun cachedPhotos(context: Context, artist: String): List<File> {
         val memKey = normalize(artist)
         memory[memKey]?.let { if (it.isNotEmpty() && it.all { f -> f.exists() }) return it }
-        val dir = CacheStore.dir(context, "artista-v10")
+        val dir = CacheStore.dir(context, "artista-v11")
         val key = hash(memKey)
         val cached = (0..5).map { File(dir, "$key-$it.jpg") }
             .filter { it.exists() && it.length() > 8000 }
@@ -642,7 +649,7 @@ object ArtistArt {
     }
 
     private fun photosLocked(context: Context, artist: String, identity: ArtistIdentity): List<File> {
-        val dir = CacheStore.dir(context, "artista-v10")
+        val dir = CacheStore.dir(context, "artista-v11")
         val key = hash(normalize(artist))
         val marker = File(dir, "$key.ok")
         val cached = (0..5).map { File(dir, "$key-$it.jpg") }.filter { it.exists() && it.length() > 8000 }
@@ -685,7 +692,7 @@ object ArtistArt {
         // Uma galeria so, horizontal e quadrada, para as duas
         // orientacoes: a foto preenche a tela com Crop e o
         // deslocamento percorre a parte cortada. Cache novo
-        // artista-v10 descarta as fotos guardadas antes do filtro
+        // artista-v11 descarta as fotos guardadas antes do filtro
         // de identidade, inclusive a pessoa errada ja baixada. Havendo pelo menos tres em alta
         // qualidade, so elas giram: menos foto, mas nitida em tela
         // cheia. Sem nenhuma horizontal ou quadrada oficial, guarda
