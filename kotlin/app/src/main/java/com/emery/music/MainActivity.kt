@@ -9,6 +9,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
 import androidx.activity.ComponentActivity
@@ -169,6 +170,7 @@ import java.io.File
 import java.util.Calendar
 import org.json.JSONArray
 import org.json.JSONObject
+import kotlin.math.roundToInt
 
 private val Blue = Color(0xFF0066FF)
 
@@ -646,8 +648,8 @@ private class AppConfig {
     var photos by mutableStateOf(true)
     var lyrics by mutableStateOf(true)
     var contrast by mutableStateOf(false)
-    var eqPreset by mutableStateOf("Personalizado")
-    var eqBands by mutableStateOf(listOf(4, 2, 0, 1, 3))
+    var eqPreset by mutableStateOf("Plano")
+    var eqBands by mutableStateOf(listOf(0, 0, 0, 0, 0))
     var timerMinutes by mutableIntStateOf(0)
     var timerEndOfSong by mutableStateOf(false)
     var timerEndsAt by mutableLongStateOf(0L)
@@ -696,6 +698,7 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
         mutableStateOf<List<Long>>(prefs.getString("recentes-v1", "")?.split(",")
             ?.mapNotNull { it.toLongOrNull() } ?: emptyList())
     }
+    var usingFolder by remember { mutableStateOf(prefs.getString("pasta", null) != null) }
     var pickerSong by remember { mutableStateOf<Song?>(null) }
     var createForSong by remember { mutableStateOf<Song?>(null) }
     var creatingPlaylist by remember { mutableStateOf(false) }
@@ -742,9 +745,23 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
             photos = prefs.getBoolean("fotosFundo", true)
             lyrics = prefs.getBoolean("letras", true)
             contrast = prefs.getBoolean("contrasteLetra", false)
-            eqPreset = prefs.getString("eqPreset", "Personalizado") ?: "Personalizado"
+            eqPreset = prefs.getString("eqPreset", "Plano") ?: "Plano"
             eqBands = (prefs.getString("eqBandas", null)?.split(",")?.mapNotNull { it.toIntOrNull() }
-                ?.takeIf { it.size == 5 }) ?: listOf(4, 2, 0, 1, 3)
+                ?.takeIf { it.size == 5 }) ?: listOf(0, 0, 0, 0, 0)
+            // Padrao antigo gravado sem o usuario mexer vira Plano
+            // uma vez. Depois disso a escolha dele fica.
+            if (!prefs.getBoolean("eq-padrao-plano-v1", false)) {
+                if (eqPreset == "Personalizado" && eqBands == listOf(4, 2, 0, 1, 3)) {
+                    eqPreset = "Plano"
+                    eqBands = listOf(0, 0, 0, 0, 0)
+                    prefs.edit().putString("eqPreset", eqPreset)
+                        .putString("eqBandas", eqBands.joinToString(",")).apply()
+                }
+                prefs.edit().putBoolean("eq-padrao-plano-v1", true).apply()
+            }
+            timerMinutes = prefs.getInt("timer-minutos", 0)
+            timerEndOfSong = prefs.getBoolean("timer-fim-musica", false)
+            timerEndsAt = prefs.getLong("timer-termina-em", 0)
         }
     }
     fun saveConfig() {
@@ -755,6 +772,9 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
             .putBoolean("contrasteLetra", config.contrast)
             .putString("eqPreset", config.eqPreset)
             .putString("eqBandas", config.eqBands.joinToString(","))
+            .putInt("timer-minutos", config.timerMinutes)
+            .putBoolean("timer-fim-musica", config.timerEndOfSong)
+            .putLong("timer-termina-em", config.timerEndsAt)
             .apply()
     }
     val systemDark = isSystemInDarkTheme()
@@ -774,29 +794,27 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
             }
         }
     }
-    // Timer de sono: pausa depois dos minutos ou no fim da musica.
-    LaunchedEffect(config.timerMinutes, config.timerEndsAt) {
-        if (config.timerMinutes > 0 && config.timerEndsAt > 0) {
-            val wait = config.timerEndsAt - System.currentTimeMillis()
-            if (wait > 0) delay(wait)
-            controller?.pause()
-            config.timerMinutes = 0
-            config.timerEndsAt = 0
-        }
-    }
-    var timerArmedSong by remember { mutableLongStateOf(Long.MIN_VALUE) }
-    LaunchedEffect(config.timerEndOfSong, pb.currentId) {
-        if (config.timerEndOfSong) {
-            if (timerArmedSong == Long.MIN_VALUE) {
-                timerArmedSong = pb.currentId
-            } else if (pb.currentId != timerArmedSong) {
-                controller?.pause()
-                config.timerEndOfSong = false
-                timerArmedSong = Long.MIN_VALUE
+    // Timer de sono mora no PlaybackService, gravado nas preferencias
+    // pelo saveConfig: na tela ele parava com a tela apagada.
+    // Recentes tambem sao gravados no servico. A tela so escuta as
+    // preferencias e reflete o que o servico gravou em segundo plano.
+    DisposableEffect(prefs) {
+        val listener = android.content.SharedPreferences
+            .OnSharedPreferenceChangeListener { _, key ->
+                when (key) {
+                    "recentes-v1" -> recents =
+                        prefs.getString("recentes-v1", "")?.split(",")
+                            ?.mapNotNull { it.toLongOrNull() } ?: emptyList()
+                    "timer-minutos" ->
+                        config.timerMinutes = prefs.getInt("timer-minutos", 0)
+                    "timer-fim-musica" ->
+                        config.timerEndOfSong = prefs.getBoolean("timer-fim-musica", false)
+                    "timer-termina-em" ->
+                        config.timerEndsAt = prefs.getLong("timer-termina-em", 0)
+                }
             }
-        } else {
-            timerArmedSong = Long.MIN_VALUE
-        }
+        prefs.registerOnSharedPreferenceChangeListener(listener)
+        onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
     }
 
     fun toggleFavorite(song: Song) {
@@ -833,6 +851,7 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                 )
             } catch (_: Exception) {}
             prefs.edit().putString("pasta", uri.toString()).apply()
+            usingFolder = true
             scope.launch { loadLibrary() }
         }
     }
@@ -853,9 +872,71 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
             needed += Manifest.permission.POST_NOTIFICATIONS
         }
         if (needed.isNotEmpty() && prefs.getString("pasta", null) == null) {
+            prefs.edit().putBoolean("permissao-pedida", true).apply()
             permissionLauncher.launch(needed.toTypedArray())
         } else {
             loadLibrary()
+        }
+    }
+
+    // Tentar de novo pede a permissao de verdade. Negada em
+    // definitivo, abre as configuracoes do aplicativo.
+    fun retryLibrary() {
+        val audioPermission = if (Build.VERSION.SDK_INT >= 33) {
+            Manifest.permission.READ_MEDIA_AUDIO
+        } else {
+            Manifest.permission.READ_EXTERNAL_STORAGE
+        }
+        val activity = context as? Activity
+        when {
+            ContextCompat.checkSelfPermission(context, audioPermission) ==
+                PackageManager.PERMISSION_GRANTED ->
+                scope.launch { loadLibrary() }
+            prefs.getBoolean("permissao-pedida", false) && activity != null &&
+                !activity.shouldShowRequestPermissionRationale(audioPermission) -> {
+                try {
+                    context.startActivity(
+                        Intent(
+                            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                            Uri.fromParts("package", context.packageName, null)
+                        )
+                    )
+                } catch (_: Exception) {}
+            }
+            else -> {
+                prefs.edit().putBoolean("permissao-pedida", true).apply()
+                permissionLauncher.launch(arrayOf(audioPermission))
+            }
+        }
+    }
+
+    // Volta do modo pasta para todas as musicas do aparelho.
+    fun useAllSongs() {
+        prefs.edit().remove("pasta").apply()
+        usingFolder = false
+        val audioPermission = if (Build.VERSION.SDK_INT >= 33) {
+            Manifest.permission.READ_MEDIA_AUDIO
+        } else {
+            Manifest.permission.READ_EXTERNAL_STORAGE
+        }
+        if (ContextCompat.checkSelfPermission(context, audioPermission) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            prefs.edit().putBoolean("permissao-pedida", true).apply()
+            permissionLauncher.launch(arrayOf(audioPermission))
+        } else {
+            scope.launch { loadLibrary() }
+        }
+    }
+
+    // Play no fim da fila recomeca do inicio em vez de nao fazer nada.
+    fun togglePlay() {
+        val c = controller ?: return
+        if (pb.playing) {
+            c.pause()
+        } else {
+            if (c.playbackState == Player.STATE_ENDED) c.seekTo(0, 0)
+            c.play()
         }
     }
 
@@ -915,8 +996,11 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
         }
     }
 
-    fun playQueue(queue: List<Song>, start: Song, shuffleStart: Boolean = false) {
+    // shuffleStart nulo e toque numa faixa: mantem o aleatorio como
+    // esta. Tocar passa false, Aleatorio passa true.
+    fun playQueue(queue: List<Song>, start: Song, shuffleStart: Boolean? = null) {
         val c = controller ?: return
+        val shuffle = shuffleStart ?: pb.shuffle
         // Montar a fila de 2.000 musicas fora da thread principal:
         // tocar numa musica travava a tela ate a fila ficar pronta.
         scope.launch {
@@ -939,9 +1023,9 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                 .putString("retomar-fila", queue.joinToString(",") { it.id.toString() })
                 .putLong("retomar-musica", start.id)
                 .putLong("retomar-posicao", 0)
-                .putBoolean("retomar-aleatorio", shuffleStart)
+                .putBoolean("retomar-aleatorio", shuffle)
                 .apply()
-            c.shuffleModeEnabled = shuffleStart
+            c.shuffleModeEnabled = shuffle
             c.setMediaItems(items, index, 0)
             c.prepare()
             c.play()
@@ -991,15 +1075,8 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
     }
 
     val currentSong = remember(songs, pb.currentId) { songs.firstOrNull { it.id == pb.currentId } }
-    // Tocadas recentemente de verdade: cada troca de musica guarda o
-    // id na frente, sem repetir, ate 50, persistido entre aberturas.
-    LaunchedEffect(pb.currentId, songs) {
-        val id = pb.currentId
-        if (id != Long.MIN_VALUE && songs.any { it.id == id } && recents.firstOrNull() != id) {
-            recents = (listOf(id) + recents.filter { it != id }).take(50)
-            prefs.edit().putString("recentes-v1", recents.joinToString(",")).apply()
-        }
-    }
+    // Tocadas recentemente sao gravadas no servico, em
+    // onMediaItemTransition, inclusive com a tela apagada.
     val recentSongs = remember(songs, recents) {
         recents.mapNotNull { id -> songs.firstOrNull { it.id == id } }
     }
@@ -1106,7 +1183,7 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
             when {
                 loading -> LoadingScreen()
                 songs.isEmpty() -> EmptyLibrary(
-                    onRetry = { scope.launch { loadLibrary() } },
+                    onRetry = { retryLibrary() },
                     onFolder = { folderLauncher.launch(null) }
                 )
                 detail is Detail.Settings -> SettingsScreen(
@@ -1114,6 +1191,8 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                         onChanged = { saveConfig() },
                     onBack = { popDetail() },
                     onFolder = { folderLauncher.launch(null) },
+                    usingFolder = usingFolder,
+                    onUseAll = { useAllSongs() },
                     songCount = songs.size
                 )
                 detail is Detail.Favorites -> SongList(
@@ -1213,7 +1292,7 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                         favorites = favorites,
                         onFavorite = { toggleFavorite(it) },
                         onPlay = { song -> playQueue(songs, song) },
-                        onPlayAll = { playQueue(songs, songs.first()) },
+                        onPlayAll = { playQueue(songs, songs.first(), false) },
                         onShuffle = { playQueue(songs, songs.random(), true) },
                         onMore = { pickerSong = it }
                     )
@@ -1347,7 +1426,7 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                     MiniPlayer(
                         song = currentSong,
                         pb = pb,
-                        onToggle = { if (pb.playing) controller?.pause() else controller?.play() },
+                        onToggle = { togglePlay() },
                         onNext = { controller?.seekToNextMediaItem() },
                         onPrevious = { controller?.seekToPreviousMediaItem() },
                         onOpen = { playerOpen = true },
@@ -1378,7 +1457,7 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                 favorite = currentSong.id in favorites,
                 lyricsOpen = lyricsOpen,
                 onClose = { playerOpen = false; lyricsOpen = false; playerDrag = 0f },
-                onToggle = { if (pb.playing) controller?.pause() else controller?.play() },
+                onToggle = { togglePlay() },
                 onNext = { controller?.seekToNextMediaItem() },
                 onPrevious = { controller?.seekToPreviousMediaItem() },
                 onSeek = { controller?.seekTo(it) },
@@ -1616,6 +1695,8 @@ private fun SettingsScreen(
     onChanged: () -> Unit,
     onBack: () -> Unit,
     onFolder: () -> Unit,
+    usingFolder: Boolean = false,
+    onUseAll: () -> Unit = {},
     songCount: Int
 ) {
     var eqOpen by remember { mutableStateOf(false) }
@@ -1733,6 +1814,7 @@ private fun SettingsScreen(
                                         config.timerEndsAt = System.currentTimeMillis() + value * 60000L
                                     }
                                 }
+                                onChanged()
                                 timerOpen = false
                             }.padding(horizontal = 16.dp, vertical = 12.dp),
                             verticalAlignment = Alignment.CenterVertically
@@ -1747,6 +1829,10 @@ private fun SettingsScreen(
 
             SettingsGroup("Biblioteca") {
                 SettingsRow(TintState.accent, LineIcons.folder, "Pasta das músicas", "$songCount músicas") { onFolder() }
+                if (usingFolder) {
+                    SettingsDivider()
+                    SettingsRow(Color(0xFF3A3F4A), LineIcons.music, "Usar todas as músicas do aparelho", "") { onUseAll() }
+                }
             }
 
             SettingsGroup("Sobre") {
@@ -1763,7 +1849,7 @@ private fun SettingsScreen(
                         },
                         fontSize = 34.sp, letterSpacing = (-1.19).sp, fontFamily = EmeryFont
                     )
-                    Text("Versão 0.3.13", color = c.muted, fontSize = 13.5.sp, fontWeight = FontWeight.Medium, fontFamily = EmeryFont, modifier = Modifier.padding(top = 10.dp))
+                    Text("Versão 0.3.14", color = c.muted, fontSize = 13.5.sp, fontWeight = FontWeight.Medium, fontFamily = EmeryFont, modifier = Modifier.padding(top = 10.dp))
                 }
             }
         }
@@ -1892,7 +1978,7 @@ private fun EqualizerPanel(config: AppConfig, onChanged: () -> Unit) {
                     value = value.toFloat(),
                     onValueChange = { v ->
                         val bands = config.eqBands.toMutableList()
-                        bands[index] = v.toInt()
+                        bands[index] = v.roundToInt()
                         config.eqBands = bands
                         config.eqPreset = "Personalizado"
                         Eq.apply(bands)
@@ -1979,12 +2065,17 @@ private fun SongRow(
     onRemove: (() -> Unit)? = null,
     showFavorite: Boolean = true
 ) {
+    // Grade fixa da linha: capa alinhada a 20 da esquerda, duracao
+    // numa coluna de 40 alinhada a direita, respiro de 4, coracao e
+    // tres pontos em caixas iguais de 36, icone dos pontos terminando
+    // a 20 da direita. Antes cada elemento tinha um respiro proprio
+    // e o conjunto ficava proximo e afastado sem sentido.
     Row(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp).clip(RoundedCornerShape(16.dp)).tap { onPlay() }.padding(horizontal = 8.dp, vertical = 7.dp).height(52.dp),
+        modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 12.dp).clip(RoundedCornerShape(16.dp)).tap { onPlay() }.padding(vertical = 7.dp).height(52.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         SizedImage(song.albumArtUri, 156, Modifier.size(52.dp).clip(RoundedCornerShape(12.dp)).background(ThemeState.colors.surface2))
-        Column(modifier = Modifier.weight(1f).padding(horizontal = 13.dp)) {
+        Column(modifier = Modifier.weight(1f).padding(start = 13.dp, end = 10.dp)) {
             val titleColor by animateColorAsState(
                 if (current) TintState.accent else ThemeState.colors.text,
                 spring(dampingRatio = 0.9f, stiffness = 340f), label = "musica-atual"
@@ -2004,11 +2095,17 @@ private fun SongRow(
                 overflow = TextOverflow.Ellipsis
             )
         }
-        Text(formatDuration(song.durationMs), color = ThemeState.colors.faint, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, fontFamily = EmeryFont)
+        Text(
+            formatDuration(song.durationMs), color = ThemeState.colors.faint,
+            fontSize = 13.sp, fontWeight = FontWeight.SemiBold, fontFamily = EmeryFont,
+            textAlign = TextAlign.End,
+            modifier = Modifier.width(40.dp)
+        )
+        Spacer(Modifier.width(4.dp))
         // Coracao honesto: antes eram tres pontos que alternavam favorito
         // sem dizer nada, toque que parecia nao fazer o que prometia.
         if (showFavorite) Box(
-            modifier = Modifier.size(width = 40.dp, height = 44.dp).clip(CircleShape)
+            modifier = Modifier.size(width = 36.dp, height = 44.dp).clip(CircleShape)
                 .tap { onFavorite() },
             contentAlignment = Alignment.Center
         ) {
@@ -2099,7 +2196,7 @@ private fun HomeScreen(
     songs: List<Song>,
     favorites: Set<Long>,
     currentId: Long,
-    onPlay: (List<Song>, Song, Boolean) -> Unit,
+    onPlay: (List<Song>, Song, Boolean?) -> Unit,
     onAlbum: (String) -> Unit,
     onArtist: (String) -> Unit,
     onFavorite: (Song) -> Unit,
@@ -2149,7 +2246,7 @@ private fun HomeScreen(
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     recents.take(4).forEach { song ->
-                        Column(modifier = Modifier.weight(1f).tap { onPlay(recents, song, false) }) {
+                        Column(modifier = Modifier.weight(1f).tap { onPlay(recents, song, null) }) {
                             SizedImage(
                                 song.albumArtUri, 360,
                                 Modifier.fillMaxWidth().aspectRatio(1f)
@@ -2170,7 +2267,7 @@ private fun HomeScreen(
             Spacer(Modifier.height(12.dp))
         }
         items(songs.take(12), key = { it.id }) { song ->
-            SongRow(song, song.id == currentId, song.id in favorites, { onFavorite(song) }, { onPlay(songs, song, false) },
+            SongRow(song, song.id == currentId, song.id in favorites, { onFavorite(song) }, { onPlay(songs, song, null) },
                 onMore = onMore?.let { more -> { more(song) } })
         }
         item {
@@ -2302,6 +2399,7 @@ private fun HomeScreen(
 private fun ArtistPhoto(artist: String, modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val photo by produceState<File?>(null, artist) {
+        value = null
         value = withContext(Dispatchers.IO) { ArtistArt.thumb(context, artist) }
     }
     Box(modifier = modifier.background(ThemeState.colors.card), contentAlignment = Alignment.Center) {
@@ -2460,7 +2558,7 @@ private fun ArtistScreen(
     favorites: Set<Long>,
     onFavorite: (Song) -> Unit,
     onBack: () -> Unit,
-    onPlay: (List<Song>, Song, Boolean) -> Unit,
+    onPlay: (List<Song>, Song, Boolean?) -> Unit,
     onAlbum: (String) -> Unit,
     onMore: ((Song) -> Unit)? = null
 ) {
@@ -2480,11 +2578,13 @@ private fun ArtistScreen(
         try { ArtistArt.cachedPhotos(context, name) } catch (_: Exception) { emptyList() },
         name
     ) {
+        value = try { ArtistArt.cachedPhotos(context, name) } catch (_: Exception) { emptyList() }
         value = try {
             withContext(Dispatchers.IO) { ArtistArt.photos(context, name) }
         } catch (_: Exception) { value }
     }
     val mainPhoto by produceState<File?>(null, name) {
+        value = null
         value = try {
             withContext(Dispatchers.IO) { ArtistArt.thumb(context, name) }
         } catch (_: Exception) { null }
@@ -2494,6 +2594,7 @@ private fun ArtistScreen(
         value = withContext(Dispatchers.IO) { hero?.let { extractPhotoColor(it) } }
     }
     val biography by produceState<String?>(null, name) {
+        value = null
         value = try {
             withContext(Dispatchers.IO) { Biography.fetch(context, name) }
         } catch (_: Exception) { null }
@@ -2594,7 +2695,7 @@ private fun ArtistScreen(
             }
             items(if (allSongs) artistSongs else artistSongs.take(5), key = { it.id }) { song ->
                 SongRow(song, song.id == currentId, song.id in favorites, { onFavorite(song) },
-                    { onPlay(artistSongs, song, false) },
+                    { onPlay(artistSongs, song, null) },
                     onMore = onMore?.let { more -> { more(song) } })
             }
             item {
@@ -2681,7 +2782,7 @@ private fun AlbumScreen(
     songs: List<Song>,
     currentId: Long,
     onBack: () -> Unit,
-    onPlay: (List<Song>, Song, Boolean) -> Unit,
+    onPlay: (List<Song>, Song, Boolean?) -> Unit,
     onArtist: (String) -> Unit,
     onMore: ((Song) -> Unit)? = null
 ) {
@@ -2743,12 +2844,12 @@ private fun AlbumScreen(
         }
         itemsIndexed(albumSongs, key = { _, song -> song.id }) { index, song ->
             Row(
-                modifier = Modifier.fillMaxWidth().tap { onPlay(albumSongs, song, false) }
-                    .padding(start = 24.dp, end = 22.dp, top = 7.dp, bottom = 7.dp).height(46.dp),
+                modifier = Modifier.fillMaxWidth().tap { onPlay(albumSongs, song, null) }
+                    .padding(start = 20.dp, end = 12.dp, top = 7.dp, bottom = 7.dp).height(46.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("${index + 1}", color = ThemeState.colors.faint, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, fontFamily = EmeryFont, modifier = Modifier.size(width = 24.dp, height = 20.dp))
-                Column(modifier = Modifier.weight(1f)) {
+                Text("${index + 1}", color = ThemeState.colors.faint, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, fontFamily = EmeryFont, modifier = Modifier.size(width = 28.dp, height = 20.dp))
+                Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
                     Text(
                         song.title,
                         color = if (song.id == currentId) TintState.accent else ThemeState.colors.text,
@@ -2756,7 +2857,13 @@ private fun AlbumScreen(
                     )
                     Text(song.artist, color = ThemeState.colors.muted, fontSize = 13.sp)
                 }
-                Text(formatDuration(song.durationMs), color = ThemeState.colors.faint, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, fontFamily = EmeryFont)
+                Text(
+                    formatDuration(song.durationMs), color = ThemeState.colors.faint,
+                    fontSize = 13.sp, fontWeight = FontWeight.SemiBold, fontFamily = EmeryFont,
+                    textAlign = TextAlign.End,
+                    modifier = Modifier.width(40.dp)
+                )
+                Spacer(Modifier.width(4.dp))
                 if (onMore != null) Box(
                     modifier = Modifier.size(width = 36.dp, height = 44.dp).clip(CircleShape).tap { onMore(song) },
                     contentAlignment = Alignment.Center
@@ -2802,7 +2909,7 @@ private fun GenreScreen(
     favorites: Set<Long>,
     onFavorite: (Song) -> Unit,
     onBack: () -> Unit,
-    onPlay: (List<Song>, Song, Boolean) -> Unit,
+    onPlay: (List<Song>, Song, Boolean?) -> Unit,
     onMore: ((Song) -> Unit)? = null
 ) {
     val genreSongs = remember(songs, name) { songs.filter { it.genre == name } }
@@ -2827,7 +2934,7 @@ private fun GenreScreen(
             }
         }
         items(genreSongs, key = { it.id }) { song ->
-            SongRow(song, song.id == currentId, song.id in favorites, { onFavorite(song) }, { onPlay(genreSongs, song, false) },
+            SongRow(song, song.id == currentId, song.id in favorites, { onFavorite(song) }, { onPlay(genreSongs, song, null) },
                 onMore = onMore?.let { more -> { more(song) } })
         }
     }
@@ -2840,7 +2947,7 @@ private fun PlaylistScreen(
     songs: List<Song>,
     currentId: Long,
     onBack: () -> Unit,
-    onPlay: (List<Song>, Song, Boolean) -> Unit,
+    onPlay: (List<Song>, Song, Boolean?) -> Unit,
     onMore: (Song) -> Unit,
     onRemove: (Song) -> Unit,
     onRename: () -> Unit,
@@ -2904,7 +3011,7 @@ private fun PlaylistScreen(
         }
         items(playlistSongs, key = { it.id }) { song ->
             SongRow(
-                song, song.id == currentId, false, {}, { onPlay(playlistSongs, song, false) },
+                song, song.id == currentId, false, {}, { onPlay(playlistSongs, song, null) },
                 onMore = { onMore(song) }, onRemove = { onRemove(song) }, showFavorite = false
             )
         }
@@ -3313,6 +3420,9 @@ private fun PlayerScreen(
         if (showPhotos) ArtistArt.cachedPhotos(context, song.artist) else emptyList(),
         song.artist, showPhotos
     ) {
+        // Foto do artista anterior sai na hora: primeiro o cache do
+        // artista novo, ou vazio, e so depois a busca.
+        value = if (showPhotos) ArtistArt.cachedPhotos(context, song.artist) else emptyList()
         value = if (showPhotos) withContext(Dispatchers.IO) { ArtistArt.photos(context, song.artist) }
         else emptyList()
     }
@@ -3619,6 +3729,8 @@ private fun PlayerScreen(
                             letterSpacing = (-1.7).sp,
                             fontWeight = FontWeight.ExtraLight,
                             fontFamily = EmeryFont,
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis,
                             // Alinha a primeira letra com artista e
                             // album: o respiro lateral da fonte grande
                             // empurrava o titulo para a direita.
@@ -3934,6 +4046,9 @@ private fun LyricsView(
 ) {
     val context = LocalContext.current
     val lines by produceState<List<LyricLine>?>(null, song.id) {
+        // Letra da musica anterior sai na hora: tocar numa linha
+        // antiga pulava para o tempo errado da musica nova.
+        value = null
         value = withContext(Dispatchers.IO) { Lyrics.fetch(context, song) }
     }
     // Estado da lista por musica: trocar de faixa com a letra aberta
@@ -4189,4 +4304,4 @@ private fun LyricLineText(
     )
 }
 
-// 0.3.13
+// 0.3.14

@@ -13,14 +13,25 @@ import java.net.URL
 import java.net.URLEncoder
 import java.security.MessageDigest
 
-private fun httpGet(url: String): String? = try {
+/** Resposta de rede diferenciada: responded = o servidor respondeu,
+ *  mesmo sem resultado. Sem internet responded e falso, e nada de
+ *  marcador de 24h bloqueando a foto depois que a rede volta. */
+private class HttpResult(val body: String?, val responded: Boolean)
+
+private fun httpGet(url: String): HttpResult = try {
     val conn = URL(url).openConnection() as HttpURLConnection
     conn.connectTimeout = 10000
     conn.readTimeout = 15000
-    conn.setRequestProperty("User-Agent", "emery-music/0.3.13 (Android)")
-    conn.inputStream.bufferedReader().use { it.readText() }
+    conn.setRequestProperty("User-Agent", "emery-music/0.3.14 (Android)")
+    val code = conn.responseCode
+    if (code in 200..299) {
+        HttpResult(conn.inputStream.bufferedReader().use { it.readText() }, true)
+    } else {
+        try { conn.errorStream?.close() } catch (_: Exception) {}
+        HttpResult(null, true)
+    }
 } catch (_: Exception) {
-    null
+    HttpResult(null, false)
 }
 
 private data class DownloadedPhoto(val file: File, val width: Int, val height: Int) {
@@ -49,7 +60,7 @@ private fun downloadPhoto(
     val conn = URL(url).openConnection() as HttpURLConnection
     conn.connectTimeout = 10000
     conn.readTimeout = 20000
-    conn.setRequestProperty("User-Agent", "emery-music/0.3.13 (Android)")
+    conn.setRequestProperty("User-Agent", "emery-music/0.3.14 (Android)")
     val tmp = File(file.parentFile, file.name + ".tmp")
     conn.inputStream.use { input -> tmp.outputStream().use { input.copyTo(it) } }
     if (tmp.length() <= 8000) { tmp.delete(); return null }
@@ -199,7 +210,10 @@ object ArtistArt {
         try {
             if (fresh) return file
             var url: String? = null
-            httpGet("https://api.deezer.com/search/artist?q=${enc(nameVariants(artist).first())}&limit=8")?.let { body ->
+            var responded = false
+            val deezerResult = httpGet("https://api.deezer.com/search/artist?q=${enc(nameVariants(artist).first())}&limit=8")
+            responded = responded || deezerResult.responded
+            deezerResult.body?.let { body ->
                 try {
                     val data = JSONObject(body).optJSONArray("data")
                     if (data != null) {
@@ -215,7 +229,9 @@ object ArtistArt {
             }
             if (url == null) {
                 for (variant in nameVariants(artist)) {
-                    httpGet("https://www.theaudiodb.com/api/v1/json/123/search.php?s=${enc(variant)}")?.let { body ->
+                    val result = httpGet("https://www.theaudiodb.com/api/v1/json/123/search.php?s=${enc(variant)}")
+                    responded = responded || result.responded
+                    result.body?.let { body ->
                         try {
                             val artists = JSONObject(body).optJSONArray("artists")
                             if (artists != null) {
@@ -235,7 +251,11 @@ object ArtistArt {
             // So fonte oficial: Deezer e TheAudioDB. Wikipedia e Commons
             // sairam, era de la que vinha foto de fa e paparazzi.
             val ok = url?.let { downloadPhoto(it, file, 500, 500, 1.6f) } != null
-            try { marker.writeText(System.currentTimeMillis().toString()) } catch (_: Exception) {}
+            // Marcador so quando a consulta respondeu, ou a foto veio:
+            // sem internet nao bloqueia a busca por 24h.
+            if (ok || (responded && url == null)) {
+                try { marker.writeText(System.currentTimeMillis().toString()) } catch (_: Exception) {}
+            }
             if (ok) { thumbMemory[memKey] = file; return file }
             // Sem rede na renovacao, a foto anterior continua valendo.
             if (file.exists() && file.length() > 4000) { thumbMemory[memKey] = file; return file }
@@ -256,11 +276,14 @@ object ArtistArt {
         }
 
         val urls = mutableListOf<String>()
+        var responded = false
         // TheAudioDB, chave gratuita atual documentada por eles (123).
         // A antiga chave 2 responde 404 hoje: era por isso que so
         // vinha a foto unica do Deezer e a galeria nao girava.
         for (variant in nameVariants(artist)) {
-        httpGet("https://www.theaudiodb.com/api/v1/json/123/search.php?s=${enc(variant)}")?.let { body ->
+        val result = httpGet("https://www.theaudiodb.com/api/v1/json/123/search.php?s=${enc(variant)}")
+        responded = responded || result.responded
+        result.body?.let { body ->
             try {
                 val artists = JSONObject(body).optJSONArray("artists")
                 if (artists != null) {
@@ -288,7 +311,9 @@ object ArtistArt {
         // de nome: uma imagem so, mas oficial e quadrada.
         for (variant in nameVariants(artist)) {
         val before = urls.size
-        httpGet("https://api.deezer.com/search/artist?q=${enc(variant)}&limit=5")?.let { body ->
+        val result = httpGet("https://api.deezer.com/search/artist?q=${enc(variant)}&limit=5")
+        responded = responded || result.responded
+        result.body?.let { body ->
             try {
                 val data = JSONObject(body).optJSONArray("data")
                 if (data != null) {
@@ -331,7 +356,11 @@ object ArtistArt {
             } catch (_: Exception) {}
         }
         candidates.forEach { try { it.file.delete() } catch (_: Exception) {} }
-        try { marker.writeText(System.currentTimeMillis().toString()) } catch (_: Exception) {}
+        // Marcador so se alguma consulta respondeu: sem internet a
+        // proxima abertura tenta de novo, sem bloqueio de 24h.
+        if (responded && (files.isNotEmpty() || urls.isEmpty())) {
+            try { marker.writeText(System.currentTimeMillis().toString()) } catch (_: Exception) {}
+        }
         return files.ifEmpty { cached }
     }
 }
@@ -352,7 +381,7 @@ object Biography {
             val body = httpGet(
                 "https://$lang.wikipedia.org/w/api.php?action=query&prop=extracts&explaintext=1" +
                     "&titles=${enc(artist)}&format=json&redirects=1"
-            ) ?: continue
+            ).body ?: continue
             try {
                 val pages = JSONObject(body).getJSONObject("query").getJSONObject("pages")
                 val keys = pages.keys()
@@ -387,7 +416,7 @@ object Lyrics {
             "https://lrclib.net/api/get?artist_name=${enc(song.artist)}&track_name=${enc(song.title)}",
         )
         for (url in attempts) {
-            val body = httpGet(url) ?: continue
+            val body = httpGet(url).body ?: continue
             try {
                 val synced = JSONObject(body).optString("syncedLyrics")
                 if (synced.isNotBlank()) {
@@ -398,7 +427,7 @@ object Lyrics {
         }
         // Busca ampla, pontuando por título, artista e duração.
         httpGet("https://lrclib.net/api/search?track_name=${enc(song.title)}&artist_name=${enc(song.artist)}")
-            ?.let { body ->
+            .body?.let { body ->
                 try {
                     val results = org.json.JSONArray(body)
                     var best: JSONObject? = null

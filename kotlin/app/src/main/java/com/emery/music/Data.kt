@@ -8,7 +8,11 @@ import android.os.Build
 import android.provider.MediaStore
 import androidx.compose.runtime.Immutable
 import androidx.documentfile.provider.DocumentFile
+import java.io.File
+import java.security.MessageDigest
 import java.text.Normalizer
+import org.json.JSONArray
+import org.json.JSONObject
 
 @Immutable
 data class Song(
@@ -22,6 +26,9 @@ data class Song(
     val track: Int,
     val durationMs: Long,
     val uri: Uri,
+    // Capa embutida extraida no modo pasta, guardada em arquivo.
+    // No modo aparelho a capa vem do MediaStore pelo albumId.
+    val artworkUri: Uri? = null,
 ) {
     // Chaves prontas, calculadas uma vez na leitura (thread de IO).
     // Antes normalize() com regex rodava em cada linha, busca e agrupamento.
@@ -29,7 +36,7 @@ data class Song(
     val searchKey: String = normalize("$title $artist $album")
     val artistKey: String = normalize(artist)
     val albumArtUri: Uri?
-        get() = if (albumId > 0) ContentUris.withAppendedId(
+        get() = artworkUri ?: if (albumId > 0) ContentUris.withAppendedId(
             Uri.parse("content://media/external/audio/albumart"), albumId
         ) else null
 }
@@ -54,6 +61,71 @@ private val DIACRITICS = Regex("\\p{Mn}+")
 fun normalize(text: String): String =
     Normalizer.normalize(text.lowercase().trim(), Normalizer.Form.NFD)
         .replace(DIACRITICS, "")
+
+/** Id estavel do modo pasta, derivado da URI do documento, sempre
+ *  negativo para nunca colidir com id do MediaStore. Antes o id era
+ *  a posicao na listagem: adicionar uma musica mudava todos os ids e
+ *  embaralhava favoritas, playlists e recentes. */
+fun stableFolderId(uri: Uri): Long {
+    var hash = -3750763034362895579L // FNV-1a 64
+    for (byte in uri.toString().toByteArray(Charsets.UTF_8)) {
+        hash = hash xor (byte.toLong() and 0xFF)
+        hash *= 1099511628211L
+    }
+    return -(hash and Long.MAX_VALUE) - 1
+}
+
+private fun shortHash(text: String): String =
+    MessageDigest.getInstance("SHA-256").digest(text.toByteArray())
+        .joinToString("") { "%02x".format(it) }.take(24)
+
+/** Migracao unica dos ids antigos do modo pasta, que eram a posicao
+ *  na listagem, para os ids estaveis. A ordem antiga e a mesma ordem
+ *  de caminhada da pasta, reconstruida na primeira leitura apos a
+ *  atualizacao. Favoritas, playlists, recentes e a fila de retomar
+ *  sao remapeados; ids do MediaStore, positivos, nao sao tocados. */
+private fun migrateFolderIds(context: Context, oldToNew: Map<Long, Long>) {
+    if (oldToNew.isEmpty()) return
+    val prefs = context.getSharedPreferences("emery", Context.MODE_PRIVATE)
+    if (prefs.getBoolean("pasta-ids-v2", false)) return
+    fun mapId(id: Long): Long = oldToNew[id] ?: id
+    val editor = prefs.edit()
+    prefs.getStringSet("favoritos", null)?.let { favorites ->
+        editor.putStringSet(
+            "favoritos",
+            favorites.mapNotNull { it.toLongOrNull() }.map { mapId(it).toString() }.toSet()
+        )
+    }
+    try {
+        val playlists = JSONArray(prefs.getString("playlists-v1", "[]") ?: "[]")
+        for (i in 0 until playlists.length()) {
+            val playlist = playlists.getJSONObject(i)
+            val ids = playlist.optJSONArray("musicas") ?: JSONArray()
+            val mapped = JSONArray()
+            for (j in 0 until ids.length()) mapped.put(mapId(ids.getLong(j)))
+            playlist.put("musicas", mapped)
+        }
+        editor.putString("playlists-v1", playlists.toString())
+    } catch (_: Exception) {}
+    prefs.getString("recentes-v1", null)?.let { recents ->
+        editor.putString(
+            "recentes-v1",
+            recents.split(",").mapNotNull { it.toLongOrNull() }
+                .map { mapId(it) }.joinToString(",")
+        )
+    }
+    prefs.getString("retomar-fila", null)?.let { queue ->
+        editor.putString(
+            "retomar-fila",
+            queue.split(",").mapNotNull { it.toLongOrNull() }
+                .map { mapId(it) }.joinToString(",")
+        )
+    }
+    if (prefs.contains("retomar-musica")) {
+        editor.putLong("retomar-musica", mapId(prefs.getLong("retomar-musica", Long.MIN_VALUE)))
+    }
+    editor.putBoolean("pasta-ids-v2", true).apply()
+}
 
 object Library {
 
@@ -132,6 +204,11 @@ object Library {
         }
         walk(root, 0)
         val songs = mutableListOf<Song>()
+        val oldToNew = mutableMapOf<Long, Long>()
+        // Capa embutida uma vez por album, em cache de arquivo: antes
+        // albumId = 0 deixava a biblioteca da pasta inteira sem capa.
+        val coverDir = File(context.filesDir, "capas-pasta").apply { mkdirs() }
+        val covers = mutableMapOf<String, Uri?>()
         for ((index, file) in files.withIndex()) {
             val retriever = MediaMetadataRetriever()
             try {
@@ -141,12 +218,33 @@ object Library {
                 val rawTitle = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE)
                     ?.takeIf { it.isNotBlank() }
                     ?: file.name?.substringBeforeLast('.') ?: "Sem título"
+                val album = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM)
+                    ?.takeIf { it.isNotBlank() } ?: "Álbum desconhecido"
+                val coverKey = normalize(album) + "|" + normalize(artist)
+                val artworkUri = if (covers.containsKey(coverKey)) {
+                    covers[coverKey]
+                } else {
+                    val coverFile = File(coverDir, shortHash(coverKey) + ".jpg")
+                    val uri = try {
+                        if (!coverFile.exists() || coverFile.length() == 0L) {
+                            retriever.embeddedPicture?.let { bytes ->
+                                coverFile.writeBytes(bytes)
+                            }
+                        }
+                        if (coverFile.exists() && coverFile.length() > 0) {
+                            Uri.fromFile(coverFile)
+                        } else null
+                    } catch (_: Exception) { null }
+                    covers[coverKey] = uri
+                    uri
+                }
+                val stableId = stableFolderId(file.uri)
+                oldToNew[-(index + 1).toLong()] = stableId
                 songs += Song(
-                    id = -(index + 1).toLong(),
+                    id = stableId,
                     title = cleanTitle(rawTitle, artist),
                     artist = artist,
-                    album = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM)
-                        ?.takeIf { it.isNotBlank() } ?: "Álbum desconhecido",
+                    album = album,
                     albumId = 0,
                     genre = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_GENRE)
                         ?.takeIf { it.isNotBlank() } ?: "Gênero desconhecido",
@@ -157,12 +255,14 @@ object Library {
                     durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
                         ?.toLongOrNull() ?: 0,
                     uri = file.uri,
+                    artworkUri = artworkUri,
                 )
             } catch (_: Exception) {
             } finally {
                 try { retriever.release() } catch (_: Exception) {}
             }
         }
+        migrateFolderIds(context, oldToNew)
         return songs.sortedWith(compareBy({ normalize(it.artist) }, { normalize(it.album) }, { it.track }))
     }
 }
