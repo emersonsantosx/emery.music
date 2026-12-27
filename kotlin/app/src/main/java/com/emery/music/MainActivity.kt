@@ -131,6 +131,8 @@ import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.TransformOrigin
@@ -2002,7 +2004,7 @@ private fun SettingsScreen(
                         },
                         fontSize = 34.sp, letterSpacing = (-1.19).sp, fontFamily = EmeryFont
                     )
-                    Text("Versão 0.3.29", color = c.muted, fontSize = 13.5.sp, fontWeight = FontWeight.Medium, fontFamily = EmeryFont, modifier = Modifier.padding(top = 10.dp))
+                    Text("Versão 0.3.30", color = c.muted, fontSize = 13.5.sp, fontWeight = FontWeight.Medium, fontFamily = EmeryFont, modifier = Modifier.padding(top = 10.dp))
                 }
             }
         }
@@ -4331,14 +4333,16 @@ private fun PlayerScreen(
                     ) { LineIcon(LineIcons.chevronDown, Color.White, Modifier.size(23.dp)) }
                 } else {
                     Row(
+                        // Capa a 24dp da borda, como na previa, em
+                        // harmonia com a margem de 30dp da letra.
                         modifier = Modifier.weight(1f).clip(RoundedCornerShape(16.dp))
-                            .tap(enabled = controlsVisible) { userTouched(); onArtist() }.padding(start = 2.dp, end = 10.dp, top = 4.dp, bottom = 4.dp),
+                            .tap(enabled = controlsVisible) { userTouched(); onArtist() }.padding(start = 12.dp, end = 10.dp, top = 4.dp, bottom = 4.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        SizedImage(song.albumArtUri, 150, Modifier.size(40.dp).clip(RoundedCornerShape(10.dp)).background(ThemeState.colors.surface2))
+                        SizedImage(song.albumArtUri, 150, Modifier.size(44.dp).clip(RoundedCornerShape(10.dp)).background(ThemeState.colors.surface2))
                         Column(modifier = Modifier.padding(start = 12.dp)) {
-                            Text(song.title, color = Color.White, fontSize = 14.5.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.15).sp, fontFamily = EmeryFont, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(song.artist, color = Color.White.copy(alpha = 0.66f), fontSize = 13.sp, fontWeight = FontWeight.Medium, fontFamily = EmeryFont, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(song.title, color = Color.White, fontSize = 15.5.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.15).sp, fontFamily = EmeryFont, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(song.artist, color = Color.White.copy(alpha = 0.66f), fontSize = 13.5.sp, fontWeight = FontWeight.Medium, fontFamily = EmeryFont, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
                 }
@@ -4384,11 +4388,16 @@ private fun PlayerScreen(
                         }
                         .drawWithContent {
                             drawContent()
+                            // Mascara curta, so para a linha nao
+                            // cortar seca na borda da caixa: com
+                            // 92dp ela comia a segunda linha
+                            // anterior inteira, ja apagada pelo
+                            // desfoque, como no print.
                             drawRect(
                                 brush = Brush.verticalGradient(
                                     colors = listOf(Color.Transparent, Color.Black),
                                     startY = 0f,
-                                    endY = 92.dp.toPx()
+                                    endY = 56.dp.toPx()
                                 ),
                                 blendMode = BlendMode.DstIn
                             )
@@ -4409,13 +4418,16 @@ private fun PlayerScreen(
                 // cima nao ha veu: quem desvanece e a propria letra,
                 // pela mascara acima, para nao nascer linha nenhuma
                 // entre o cabecalho e a lista.
+                // Veu de baixo leve, so para os controles
+                // flutuarem legiveis: o fundo ja e escuro, e o veu
+                // forte de antes apagava as proximas linhas junto.
                 Box(
-                    modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(196.dp)
+                    modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(168.dp)
                         .background(
                             Brush.verticalGradient(
                                 0f to Color.Transparent,
-                                0.55f to Color.Black.copy(alpha = 0.28f),
-                                1f to Color.Black.copy(alpha = 0.58f)
+                                0.55f to Color.Black.copy(alpha = 0.16f),
+                                1f to Color.Black.copy(alpha = 0.36f)
                             )
                         )
                 )
@@ -4878,10 +4890,14 @@ private fun androidx.compose.foundation.layout.BoxScope.GrooveLayerPhoto(
 }
 
 /**
- * Fundo da letra estilo Apple Music: so as cores do album, desfocadas
- * e se misturando em movimento lento, sem foto do artista competindo.
- * Duas copias da capa bem desfocadas derivam em sentidos opostos e as
- * cores se fundem; o veu so escurece as bordas para leitura.
+ * Fundo da letra estilo Apple Music: so as cores do album fluindo,
+ * sem a arte da capa legivel atras competindo com a letra. No print
+ * da 0.3.29 as letras brancas gigantes da capa vazavam ampliadas e
+ * borradas, um veu lavado com formas claras atras do texto. A capa
+ * entra pequena na origem, bem desfocada, saturada e com opacidade
+ * baixa sobre base escura da cor profunda do album, e um veu escuro
+ * constante por cima: nenhuma forma, principalmente texto gigante
+ * da arte, fica reconhecivel, so a cor se misturando em movimento.
  */
 @Composable
 private fun LyricsColorBackground(song: Song, contrast: Boolean) {
@@ -4901,35 +4917,56 @@ private fun LyricsColorBackground(song: Song, contrast: Boolean) {
         animationSpec = infiniteRepeatable(tween(13000, easing = LinearEasing), RepeatMode.Reverse),
         label = "letra-cor-escala"
     )
-    Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
+    // Saturacao para a cor continuar viva mesmo escurecida, como os
+    // campos de cor da previa, em vez de cinza lavado.
+    val saturation = remember {
+        ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(1.45f) })
+    }
+    Box(
+        modifier = Modifier.fillMaxSize().background(
+            Brush.verticalGradient(
+                0f to lerp(TintState.deep, Color.Black, 0.62f),
+                1f to lerp(TintState.deep, Color.Black, 0.82f)
+            )
+        )
+    ) {
+        // Origem pequena, 144px: a arte ja nasce dissolvida e o
+        // desfoque grande apaga qualquer forma restante. Antes eram
+        // 540px a 92% de opacidade, e o texto gigante da capa
+        // atravessava o fundo inteiro.
         SizedImage(
-            song.albumArtUri, 540,
+            song.albumArtUri, 144,
             Modifier.fillMaxSize()
                 .graphicsLayer {
                     scaleX = breathe; scaleY = breathe
                     translationX = dx; translationY = dy
+                    colorFilter = saturation
                 }
-                .blur(72.dp).alpha(if (contrast) 0.62f else 0.92f),
+                .blur(96.dp).alpha(if (contrast) 0.20f else 0.30f),
             song.album
         )
         SizedImage(
-            song.albumArtUri, 540,
+            song.albumArtUri, 144,
             Modifier.fillMaxSize()
                 .graphicsLayer {
                     scaleX = breathe * 1.18f; scaleY = breathe * 1.18f
                     translationX = -dx * 0.8f; translationY = -dy * 0.8f
                     rotationZ = 24f
+                    colorFilter = saturation
                 }
-                .blur(88.dp).alpha(if (contrast) 0.34f else 0.52f),
+                .blur(120.dp).alpha(if (contrast) 0.10f else 0.16f),
             song.album
         )
+        // Veu escuro constante, sem meio transparente: e ele que
+        // garante contraste da letra branca sobre qualquer capa,
+        // clara ou com texto gigante, nos dois temas.
         Box(
             modifier = Modifier.fillMaxSize().background(
                 Brush.verticalGradient(
-                    0f to Color.Black.copy(alpha = if (contrast) 0.44f else 0.26f),
-                    0.30f to Color.Transparent,
-                    0.68f to Color.Transparent,
-                    1f to Color.Black.copy(alpha = if (contrast) 0.64f else 0.50f)
+                    0f to Color.Black.copy(alpha = if (contrast) 0.56f else 0.44f),
+                    0.35f to Color.Black.copy(alpha = if (contrast) 0.48f else 0.36f),
+                    0.70f to Color.Black.copy(alpha = if (contrast) 0.52f else 0.40f),
+                    1f to Color.Black.copy(alpha = if (contrast) 0.70f else 0.58f)
                 )
             )
         )
@@ -4979,7 +5016,11 @@ private fun LyricsView(
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current.density
     var viewportHeightPx by remember(song.id) { mutableIntStateOf(0) }
-    fun anchorPx(): Float = viewportHeightPx * 0.32f
+    // Ancora a 32% da altura da TELA, como na previa, nao da caixa
+    // abaixo do cabecalho: a caixa comeca 64dp abaixo do topo, entao
+    // dentro dela a ancora fica 44dp mais alta que 32% da caixa.
+    fun anchorPx(): Float =
+        (viewportHeightPx * 0.32f - 44f * density).coerceAtLeast(72f * density)
 
     // Posicao interpolada quadro a quadro: a posicao do reprodutor
     // so chega a cada 100ms e a luz letra por letra ficaria em
@@ -5055,17 +5096,20 @@ private fun LyricsView(
     var lastManualMs by remember(song.id) { mutableLongStateOf(0L) }
     suspend fun scrollToLine(index: Int, force: Boolean = false) {
         if (lines.isNullOrEmpty() || index < 0 || viewportHeightPx <= 0) return
-        val anchor = anchorPx()
         var item = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == index }
         if (item == null) {
             // Linha fora da tela, busca longe ou volta do arrasto:
             // perto em linhas desliza, longe assenta direto no ponto.
+            // Deslocamento zero: o respiro de cima da lista ja e a
+            // ancora, e o item assenta logo abaixo dele. Antes o
+            // alvo somava a ancora de novo e a linha atual parava a
+            // dois tercos da tela, como no print da 0.3.29.
             if (listState.layoutInfo.visibleItemsInfo.isNotEmpty() &&
                 kotlin.math.abs(index - listState.firstVisibleItemIndex) <= 30
             ) {
-                listState.animateScrollToItem(index, -anchor.roundToInt())
+                listState.animateScrollToItem(index, 0)
             } else {
-                listState.scrollToItem(index, -anchor.roundToInt())
+                listState.scrollToItem(index, 0)
             }
         }
         var lastFrame = 0L
@@ -5074,7 +5118,10 @@ private fun LyricsView(
             if (manual && !force) break
             item = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == index }
                 ?: break
-            val remaining = (item.offset - anchor).toFloat()
+            // O deslocamento do item e medido a partir do fim do
+            // respiro de cima, que ja e a ancora: alvo zero, nao a
+            // ancora de novo. Era a soma dupla do print.
+            val remaining = item.offset.toFloat()
             if (kotlin.math.abs(remaining) < 0.6f &&
                 kotlin.math.abs(scrollVelocity[0]) < 6f
             ) {
@@ -5188,12 +5235,13 @@ private fun LyricsView(
             // nenhuma. Texto a 30dp da borda, como na previa: 22dp
             // da lista mais 8dp dentro da linha, que dao folga para
             // o desfoque das vizinhas nao cortar na lateral.
+            val screenHeightDp = LocalConfiguration.current.screenHeightDp
             val anchorDp = if (viewportHeightPx > 0) {
-                (viewportHeightPx * 0.32f / density).dp
-            } else 220.dp
+                (anchorPx() / density).dp
+            } else (screenHeightDp * 0.32f - 64f).dp
             val bottomDp = if (viewportHeightPx > 0) {
-                (viewportHeightPx * 0.68f / density).dp
-            } else 480.dp
+                ((viewportHeightPx - anchorPx()) / density).dp
+            } else (screenHeightDp * 0.68f).dp
             LazyColumn(
                 state = listState,
                 modifier = modifier.fillMaxWidth()
@@ -5231,13 +5279,18 @@ private fun LyricsView(
                     // ilegivel fundindo ao fundo, anterior apagada
                     // saindo por cima. Escala igual, sem zoom.
                     val signed = index - effectiveIndex
+                    // Um respiro acima dos valores da previa: no
+                    // aparelho, sobre o fundo real, as vizinhas
+                    // ficaram apagadas demais, quase ilegiveis no
+                    // print. A seguinte le com esforco leve, a
+                    // anterior continua presente saindo por cima.
                     val targetOpacity = when {
                         signed == 0 -> 1f
-                        signed == 1 -> 0.62f
-                        signed == 2 -> 0.40f
-                        signed > 2 -> maxOf(0.12f, 0.40f - (signed - 2) * 0.09f)
-                        signed == -1 -> 0.34f
-                        else -> maxOf(0f, 0.34f + (signed + 1) * 0.12f)
+                        signed == 1 -> 0.68f
+                        signed == 2 -> 0.46f
+                        signed > 2 -> maxOf(0.16f, 0.46f - (signed - 2) * 0.10f)
+                        signed == -1 -> 0.42f
+                        else -> maxOf(0.04f, 0.42f + (signed + 1) * 0.13f)
                     }.let { if (contrast && signed != 0) minOf(1f, it + 0.18f) else it }
                     // Raios modestos e com teto: acima de 5dp a linha
                     // distante ja esta ilegivel do mesmo jeito, e
