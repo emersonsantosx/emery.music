@@ -436,7 +436,13 @@ private object LineIcons {
     val music = listOf("M9 18.2V6l10-2v11.6", "C 6.4 18.2 2.6", "C 16.4 15.6 2.6")
     val album = listOf("R 3.5 3.5 17 17 3.5", "C 12 12 3.4", "F M12 11.4a.6.6 0 1 0 0 1.2.6.6 0 1 0 0-1.2Z")
     val person = listOf("C 12 8 3.8", "M4.8 20.2c1.4-3.4 4-5 7.2-5s5.8 1.6 7.2 5")
-    val tag = listOf("M4 4h7.2L20 12.8a2 2 0 0 1 0 2.8l-4.4 4.4a2 2 0 0 1-2.8 0L4 11.2Z", "C 8.2 8.2 1.5")
+    // Generos: quatro cartoes de categorias em grade, mesmo traco e
+    // cantos arredondados do icone de album. A etiqueta antiga lia
+    // como etiqueta de roupa na barra.
+    val genres = listOf(
+        "R 3.8 3.8 7 7 2.2", "R 13.2 3.8 7 7 2.2",
+        "R 3.8 13.2 7 7 2.2", "R 13.2 13.2 7 7 2.2"
+    )
     val search = listOf("C 11 11 7", "m20.5 20.5-4.6-4.6")
     val settings = listOf("C 12 12 3.2", "M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06A1.7 1.7 0 0 0 15 19.4a1.7 1.7 0 0 0-1 1.55V21a2 2 0 1 1-4 0v-.09A1.7 1.7 0 0 0 9 19.4a1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.7 1.7 0 0 0 4.6 15a1.7 1.7 0 0 0-1.55-1H3a2 2 0 1 1 0-4h.09A1.7 1.7 0 0 0 4.6 9a1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.7 1.7 0 0 0 9 4.6a1.7 1.7 0 0 0 1-1.55V3a2 2 0 1 1 4 0v.09c.24.72.84 1.32 1.55 1.51.62.16 1.29.02 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.7 1.7 0 0 0 19.4 9c.24.72.84 1.32 1.51 1.49H21a2 2 0 1 1 0 4h-.09c-.72.24-1.32.84-1.51 1.49Z")
     val chevronDown = listOf("m5 9 7 7 7-7")
@@ -1533,7 +1539,7 @@ private fun BottomBar(tab: Tab, detailOpen: Boolean, onSelect: (Tab) -> Unit) {
                             Tab.Musicas -> LineIcons.music
                             Tab.Albuns -> LineIcons.album
                             Tab.Artistas -> LineIcons.person
-                            Tab.Generos -> LineIcons.tag
+                            Tab.Generos -> LineIcons.genres
                         },
                         color = iconColor,
                         modifier = Modifier.size(23.dp).graphicsLayer {
@@ -1805,7 +1811,7 @@ private fun SettingsScreen(
                         },
                         fontSize = 34.sp, letterSpacing = (-1.19).sp, fontFamily = EmeryFont
                     )
-                    Text("Versão 0.3.21", color = c.muted, fontSize = 13.5.sp, fontWeight = FontWeight.Medium, fontFamily = EmeryFont, modifier = Modifier.padding(top = 10.dp))
+                    Text("Versão 0.3.22", color = c.muted, fontSize = 13.5.sp, fontWeight = FontWeight.Medium, fontFamily = EmeryFont, modifier = Modifier.padding(top = 10.dp))
                 }
             }
         }
@@ -2546,6 +2552,15 @@ private fun ArtistScreen(
         } catch (_: Exception) { null }
     }
     val hero = mainPhoto ?: photos.firstOrNull()
+    // Enquadramento ajustado da previa aprovada: a foto entra inteira
+    // na largura e a altura acompanha a proporcao dela, quadrada na
+    // foto oficial da Deezer. Antes a caixa era mais alta que a foto,
+    // ampliava e cortava cerca de 5% de cada lateral, justo quem
+    // estava na ponta do grupo.
+    val heroAspect = remember(hero?.absolutePath, hero?.length()) {
+        hero?.let { photoAspect(it) }?.takeIf { it > 0f } ?: 1f
+    }
+    val heroAspectAnimated by animateFloatAsState(heroAspect, tween(520), label = "foto-artista-proporcao")
     val photoColor by produceState<Color?>(null, hero) {
         value = withContext(Dispatchers.IO) { hero?.let { extractPhotoColor(it) } }
     }
@@ -2576,8 +2591,9 @@ private fun ArtistScreen(
         ) {
             item {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    // Foto alta que se desfaz na cor dela, com o nome por cima.
-                    Box(modifier = Modifier.fillMaxWidth().aspectRatio(0.9f)) {
+                    // Foto inteira na largura, sem corte lateral, que se
+                    // desfaz na cor dela mais embaixo, com o nome por cima.
+                    Box(modifier = Modifier.fillMaxWidth().aspectRatio(heroAspectAnimated)) {
                         val image = hero
                         if (image != null) {
                             SizedImage(image, 1200, Modifier.fillMaxSize(), name)
@@ -2587,8 +2603,8 @@ private fun ArtistScreen(
                         Box(
                             modifier = Modifier.fillMaxSize().background(
                                 Brush.verticalGradient(
-                                    0.55f to Color.Transparent,
-                                    0.82f to page.copy(alpha = 0.72f),
+                                    0.68f to Color.Transparent,
+                                    0.89f to page.copy(alpha = 0.72f),
                                     1f to page
                                 )
                             )
