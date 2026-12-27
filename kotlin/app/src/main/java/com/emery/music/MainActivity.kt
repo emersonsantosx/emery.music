@@ -68,6 +68,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
@@ -539,6 +540,11 @@ private object LineIcons {
     val check = listOf("m4.5 12.5 5 5 10-11")
     val plus = listOf("M12 5v14M5 12h14")
     val listPlay = listOf("M4 6h13M4 12h9M4 18h9", "m16.5 14.5 4.5 2.8-4.5 2.7Z")
+    // Fila e opcoes da musica, mesmos caminhos da folha aprovada
+    // na WebView: adicionar a fila, compartilhar e tocar agora.
+    val queueAdd = listOf("M4 6h13M4 12h9M4 18h7", "M18 15v6M15 18h6")
+    val share = listOf("C 6 12 2.6", "C 17.5 5.5 2.6", "C 17.5 18.5 2.6", "m8.4 10.8 6.7-3.9M8.4 13.2l6.7 3.9")
+    val playNow = listOf("M8 5.4v13.2L18.6 12Z")
     val close = listOf("M6 6l12 12M18 6L6 18")
     // Pegada de arrastar: seis pontinhos em duas colunas.
     val grip = listOf(
@@ -726,6 +732,13 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
     var playerDrag by remember { mutableStateOf(0f) }
     var lyricsOpen by remember { mutableStateOf(false) }
     val pb = remember { PlaybackState() }
+    var lastNotice by remember { mutableStateOf("") }
+    LaunchedEffect(notice) {
+        if (notice != null) {
+            lastNotice = notice!!
+            delay(2300); notice = null
+        }
+    }
     LaunchedEffect(pb.currentId, pb.playing) { if (pb.playing) miniClosed = false }
     val prefs = remember { context.getSharedPreferences("emery", Context.MODE_PRIVATE) }
     var favorites by remember {
@@ -749,6 +762,17 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
     }
     var usingFolder by remember { mutableStateOf(prefs.getString("pasta", null) != null) }
     var pickerSong by remember { mutableStateOf<Song?>(null) }
+    var optionsSong by remember { mutableStateOf<Song?>(null) }
+    var queueOpen by remember { mutableStateOf(false) }
+    var notice by remember { mutableStateOf<String?>(null) }
+    // Fila na ordem fisica que o reprodutor segue e fila de origem,
+    // a ordem da lista de onde ela nasceu. O aleatorio embaralha a
+    // fisica de verdade: o aleatorio do Media3 sorteia uma ordem e
+    // comeca no meio dela, entao as musicas antes do ponto de
+    // partida na ordem sorteada nunca tocavam e a fila morria na
+    // ultima posicao da lista mesmo com musicas sobrando.
+    var queueSongs by remember { mutableStateOf<List<Song>>(emptyList()) }
+    var queueSource by remember { mutableStateOf<List<Song>>(emptyList()) }
     var createForSong by remember { mutableStateOf<Song?>(null) }
     var creatingPlaylist by remember { mutableStateOf(false) }
     var renameTarget by remember { mutableStateOf<UserPlaylist?>(null) }
@@ -771,12 +795,15 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
     // busca, pagina de detalhe, aba inicial. So fecha o aplicativo
     // na tela inicial sem nada aberto.
     BackHandler(
-        enabled = pickerSong != null || creatingPlaylist || renameTarget != null ||
+        enabled = pickerSong != null || optionsSong != null || queueOpen ||
+            creatingPlaylist || renameTarget != null ||
             deleteTarget != null || lyricsOpen || playerOpen || searchOpen ||
             detailStack.isNotEmpty() || tab != Tab.Inicio
     ) {
         when {
             pickerSong != null -> pickerSong = null
+            optionsSong != null -> optionsSong = null
+            queueOpen -> queueOpen = false
             creatingPlaylist -> { creatingPlaylist = false; createForSong = null }
             renameTarget != null -> renameTarget = null
             deleteTarget != null -> deleteTarget = null
@@ -1009,7 +1036,6 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                         .apply()
                 }
             }
-            override fun onShuffleModeEnabledChanged(enabled: Boolean) { pb.shuffle = enabled }
             override fun onRepeatModeChanged(mode: Int) { pb.repeat = mode }
         }
         future?.addListener({
@@ -1019,7 +1045,6 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                 c.addListener(listener)
                 pb.currentId = c.currentMediaItem?.mediaId?.toLongOrNull() ?: Long.MIN_VALUE
                 pb.playing = c.isPlaying
-                pb.shuffle = c.shuffleModeEnabled
                 pb.repeat = c.repeatMode
             } catch (_: Exception) {}
         }, ContextCompat.getMainExecutor(context))
@@ -1049,42 +1074,212 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
         }
     }
 
+    fun mediaItemOf(song: Song): MediaItem = MediaItem.Builder()
+        .setMediaId(song.id.toString())
+        .setUri(song.uri)
+        .setMediaMetadata(
+            MediaMetadata.Builder()
+                .setTitle(song.title)
+                .setArtist(song.artist)
+                .setAlbumTitle(song.album)
+                .setArtworkUri(song.albumArtUri)
+                .build()
+        )
+        .build()
+
+    fun persistQueue() {
+        prefs.edit()
+            .putString("retomar-fila", queueSongs.joinToString(",") { it.id.toString() })
+            .putString("retomar-fila-origem", queueSource.joinToString(",") { it.id.toString() })
+            .putBoolean("retomar-aleatorio", pb.shuffle)
+            .apply()
+    }
+
     // shuffleStart nulo e toque numa faixa: mantem o aleatorio como
-    // esta. Tocar passa false, Aleatorio passa true.
+    // esta. Tocar passa false, Aleatorio passa true. No aleatorio a
+    // fila fisica nasce embaralhada com a musica escolhida primeiro
+    // e todas as outras depois, sem repetir ate esgotar: fim
+    // natural e pulo manual rodam a fila inteira, de artista, album,
+    // playlist, genero e musicas, sem morrer na ultima posicao da
+    // lista. Repetir fila volta ao inicio da ordem embaralhada e
+    // repetir uma continua no Media3, intactos.
     fun playQueue(queue: List<Song>, start: Song, shuffleStart: Boolean? = null) {
         val c = controller ?: return
         val shuffle = shuffleStart ?: pb.shuffle
+        val source = queue.distinctBy { it.id }
+        val physical = if (shuffle) {
+            listOf(start) + source.filter { it.id != start.id }.shuffled()
+        } else source
         // Montar a fila de 2.000 musicas fora da thread principal:
         // tocar numa musica travava a tela ate a fila ficar pronta.
         scope.launch {
-            val items = withContext(Dispatchers.Default) { queue.map { song ->
-            MediaItem.Builder()
-                .setMediaId(song.id.toString())
-                .setUri(song.uri)
-                .setMediaMetadata(
-                    MediaMetadata.Builder()
-                        .setTitle(song.title)
-                        .setArtist(song.artist)
-                        .setAlbumTitle(song.album)
-                        .setArtworkUri(song.albumArtUri)
-                        .build()
-                )
-                .build()
-            } }
-            val index = queue.indexOfFirst { it.id == start.id }.coerceAtLeast(0)
+            val items = withContext(Dispatchers.Default) { physical.map { mediaItemOf(it) } }
+            val index = physical.indexOfFirst { it.id == start.id }.coerceAtLeast(0)
+            queueSongs = physical
+            queueSource = source
+            pb.shuffle = shuffle
             prefs.edit()
-                .putString("retomar-fila", queue.joinToString(",") { it.id.toString() })
                 .putLong("retomar-musica", start.id)
                 .putLong("retomar-posicao", 0)
-                .putBoolean("retomar-aleatorio", shuffle)
                 .apply()
-            c.shuffleModeEnabled = shuffle
+            persistQueue()
+            // O aleatorio e da fila fisica, nao do Media3.
+            c.shuffleModeEnabled = false
             c.setMediaItems(items, index, 0)
             c.prepare()
             c.play()
             pb.currentId = start.id
             miniClosed = false
         }
+    }
+
+    // Ligar o aleatorio embaralha so o que vem depois da atual, sem
+    // mexer no historico nem interromper a musica. Desligar volta a
+    // ordem de origem, com a atual na posicao dela e o resto da
+    // lista depois. Fila grande reconstroi de uma vez na mesma
+    // posicao, em vez de centenas de movimentos um a um.
+    fun toggleShuffle() {
+        val c = controller
+        val turningOn = !pb.shuffle
+        pb.shuffle = turningOn
+        if (c == null || queueSongs.isEmpty()) { persistQueue(); return }
+        val currentIndex = queueSongs.indexOfFirst { it.id == pb.currentId }
+        if (currentIndex < 0) { persistQueue(); return }
+        val current = queueSongs[currentIndex]
+        val newPhysical = if (turningOn) {
+            queueSongs.take(currentIndex + 1) +
+                queueSongs.drop(currentIndex + 1).shuffled()
+        } else {
+            val inQueue = queueSongs.map { it.id }.toSet()
+            val restored = queueSource.filter { it.id in inQueue }
+            val missing = queueSongs.filter { song -> restored.none { it.id == song.id } }
+            restored + missing
+        }
+        val newIndex = newPhysical.indexOfFirst { it.id == current.id }
+            .coerceAtLeast(0)
+        if (newPhysical.map { it.id } == queueSongs.map { it.id }) {
+            persistQueue(); return
+        }
+        val oldOrder = queueSongs.map { it.id }
+        queueSongs = newPhysical
+        persistQueue()
+        val upcoming = newPhysical.size - currentIndex - 1
+        if (upcoming in 1..120 && turningOn) {
+            // Movimentos um a um nao interrompem a reproducao.
+            val order = oldOrder.toMutableList()
+            for (target in currentIndex + 1 until newPhysical.size) {
+                val from = order.indexOf(newPhysical[target].id)
+                if (from >= 0 && from != target) {
+                    c.moveMediaItem(from, target)
+                    order.removeAt(from)
+                    order.add(target, newPhysical[target].id)
+                }
+            }
+        } else if (newPhysical.size > 1) {
+            val wasPlaying = c.isPlaying
+            val position = c.currentPosition.coerceAtLeast(0)
+            scope.launch {
+                val items = withContext(Dispatchers.Default) {
+                    newPhysical.map { mediaItemOf(it) }
+                }
+                c.shuffleModeEnabled = false
+                c.setMediaItems(items, newIndex, position)
+                c.prepare()
+                if (wasPlaying) c.play() else c.pause()
+            }
+        }
+    }
+
+    // Tocar a seguir e adicionar a fila, como na folha aprovada da
+    // WebView e nos players de referencia: sem duplicar, a musica
+    // sai de onde estava na fila e entra no lugar pedido. A origem
+    // acompanha, para desligar o aleatorio nao perder a escolha.
+    fun queueInsert(song: Song, next: Boolean, announce: Boolean = true) {
+        val c = controller
+        if (c == null || queueSongs.isEmpty() || pb.currentId == Long.MIN_VALUE) {
+            playQueue(listOf(song), song, false)
+            return
+        }
+        if (song.id == pb.currentId) { notice = "Já está tocando"; return }
+        val physical = queueSongs.toMutableList()
+        val source = queueSource.toMutableList()
+        val existing = physical.indexOfFirst { it.id == song.id }
+        if (existing >= 0) {
+            c.removeMediaItem(existing)
+            physical.removeAt(existing)
+        }
+        source.removeAll { it.id == song.id }
+        val currentIndex = physical.indexOfFirst { it.id == pb.currentId }
+        val insertAt = if (next) currentIndex + 1 else physical.size
+        c.addMediaItem(insertAt, mediaItemOf(song))
+        physical.add(insertAt, song)
+        val sourceCurrent = source.indexOfFirst { it.id == pb.currentId }
+        source.add(if (next) sourceCurrent + 1 else source.size, song)
+        queueSongs = physical
+        queueSource = source
+        persistQueue()
+        if (announce) notice = if (next) "Tocará a seguir" else "Adicionada à fila"
+    }
+
+    fun playNow(song: Song) {
+        val c = controller
+        val index = queueSongs.indexOfFirst { it.id == song.id }
+        when {
+            c == null || queueSongs.isEmpty() ->
+                playQueue(listOf(song), song, false)
+            index >= 0 -> {
+                c.seekTo(index, 0)
+                c.play()
+                pb.currentId = song.id
+                miniClosed = false
+            }
+            else -> {
+                // Fora da fila: entra a seguir e pula para ela, a
+                // fila continua depois sem ser trocada.
+                queueInsert(song, next = true, announce = false)
+                val inserted = queueSongs.indexOfFirst { it.id == song.id }
+                if (inserted >= 0) {
+                    c.seekTo(inserted, 0)
+                    c.play()
+                    pb.currentId = song.id
+                    miniClosed = false
+                }
+            }
+        }
+    }
+
+    fun removeFromQueue(song: Song) {
+        val c = controller ?: return
+        val index = queueSongs.indexOfFirst { it.id == song.id }
+        if (index < 0 || song.id == pb.currentId) return
+        c.removeMediaItem(index)
+        queueSongs = queueSongs.filter { it.id != song.id }
+        queueSource = queueSource.filter { it.id != song.id }
+        persistQueue()
+        notice = "Removida da fila"
+    }
+
+    fun clearUpcoming() {
+        val c = controller ?: return
+        val currentIndex = queueSongs.indexOfFirst { it.id == pb.currentId }
+        if (currentIndex < 0 || currentIndex >= queueSongs.lastIndex) return
+        c.removeMediaItems(currentIndex + 1, queueSongs.size)
+        queueSongs = queueSongs.take(currentIndex + 1)
+        val kept = queueSongs.map { it.id }.toSet()
+        queueSource = queueSource.filter { it.id in kept }
+        persistQueue()
+        notice = "Fila limpa"
+    }
+
+    fun moveInQueue(from: Int, to: Int) {
+        val c = controller ?: return
+        if (from !in queueSongs.indices || to !in queueSongs.indices) return
+        c.moveMediaItem(from, to)
+        val physical = queueSongs.toMutableList()
+        val song = physical.removeAt(from)
+        physical.add(to, song)
+        queueSongs = physical
+        persistQueue()
     }
 
     // Restaurar ao reabrir: fila, musica, posicao, aleatorio e
@@ -1094,27 +1289,39 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
         val c = controller ?: return@LaunchedEffect
         if (restored || songs.isEmpty()) return@LaunchedEffect
         restored = true
-        if (c.currentMediaItem != null) return@LaunchedEffect
+        val songsById = songs.associateBy { it.id }
+        val sourceIds = prefs.getString("retomar-fila-origem", null)?.split(",")
+            ?.mapNotNull { it.toLongOrNull() }
+        pb.shuffle = prefs.getBoolean("retomar-aleatorio", false)
+        if (c.currentMediaItem != null) {
+            // Servico seguiu tocando com a tela recriada: a fila vem
+            // da linha do tempo do reprodutor, nao recomeca.
+            val timeline = (0 until c.mediaItemCount).mapNotNull { i ->
+                c.getMediaItemAt(i).mediaId.toLongOrNull()?.let { songsById[it] }
+            }
+            if (timeline.isNotEmpty()) {
+                queueSongs = timeline
+                queueSource = sourceIds?.mapNotNull { songsById[it] }
+                    ?.takeIf { it.isNotEmpty() } ?: timeline
+            }
+            return@LaunchedEffect
+        }
         val queueIds = prefs.getString("retomar-fila", "")?.split(",")
             ?.mapNotNull { it.toLongOrNull() } ?: emptyList()
         // Indice por id: varrer a biblioteca inteira para cada id da
         // fila, dos recentes e das playlists era quadratico.
-        val songsById = songs.associateBy { it.id }
-        val queue = queueIds.mapNotNull { id -> songsById[id] }
+        val savedQueue = queueIds.mapNotNull { id -> songsById[id] }
         val startId = prefs.getLong("retomar-musica", Long.MIN_VALUE)
-        val start = queue.firstOrNull { it.id == startId } ?: return@LaunchedEffect
-        val items = withContext(Dispatchers.Default) { queue.map { song ->
-            MediaItem.Builder()
-                .setMediaId(song.id.toString())
-                .setUri(song.uri)
-                .setMediaMetadata(
-                    MediaMetadata.Builder()
-                        .setTitle(song.title).setArtist(song.artist)
-                        .setAlbumTitle(song.album).setArtworkUri(song.albumArtUri)
-                        .build()
-                ).build()
-        } }
-        c.shuffleModeEnabled = prefs.getBoolean("retomar-aleatorio", false)
+        val start = savedQueue.firstOrNull { it.id == startId } ?: return@LaunchedEffect
+        // Fila guardada antes da 0.3.39 era a ordem de origem com o
+        // aleatorio do Media3: sem origem guardada e com aleatorio
+        // ligado, embaralha o resto a partir da atual, para a fila
+        // restaurada nao morrer na ultima posicao.
+        val queue = if (sourceIds == null && pb.shuffle) {
+            listOf(start) + savedQueue.filter { it.id != start.id }.shuffled()
+        } else savedQueue
+        val items = withContext(Dispatchers.Default) { queue.map { mediaItemOf(it) } }
+        c.shuffleModeEnabled = false
         c.repeatMode = prefs.getInt("retomar-repetir", Player.REPEAT_MODE_OFF)
         c.setMediaItems(
             items, queue.indexOfFirst { it.id == start.id }.coerceAtLeast(0),
@@ -1122,10 +1329,12 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
         )
         c.prepare()
         c.pause()
+        queueSongs = queue
+        queueSource = sourceIds?.mapNotNull { songsById[it] }
+            ?.takeIf { it.isNotEmpty() } ?: savedQueue
         pb.currentId = start.id
         pb.positionMs = prefs.getLong("retomar-posicao", 0)
         pb.durationMs = start.durationMs
-        pb.shuffle = c.shuffleModeEnabled
         pb.repeat = c.repeatMode
         miniClosed = false
     }
@@ -1298,7 +1507,7 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                     favorites = favorites,
                     onFavorite = { toggleFavorite(it) },
                     onPlay = { song -> playQueue(songs.filter { it.id in favorites }, song) },
-                    onMore = { pickerSong = it }
+                    onMore = { optionsSong = it }
                 )
                 detail is Detail.Playlist -> {
                     val pl = playlists.firstOrNull { it.id == (detail as Detail.Playlist).id }
@@ -1311,7 +1520,7 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                             currentId = highlightId,
                             onBack = { popDetail() },
                             onPlay = { queue, song, sh -> playQueue(queue, song, sh) },
-                            onMore = { pickerSong = it },
+                            onMore = { optionsSong = it },
                             onRemove = { song ->
                                 playlists = playlists.map {
                                     if (it.id == pl.id) it.copy(songIds = it.songIds - song.id) else it
@@ -1332,7 +1541,7 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                     onBack = { popDetail() },
                     onPlay = { queue, song, sh -> playQueue(queue, song, sh) },
                     onAlbum = { pushDetail(Detail.Album(it)) },
-                    onMore = { pickerSong = it }
+                    onMore = { optionsSong = it }
                 )
                 detail is Detail.Album -> AlbumScreen(
                     albumKey = (detail as Detail.Album).key,
@@ -1341,7 +1550,7 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                     onBack = { popDetail() },
                     onPlay = { queue, song, sh -> playQueue(queue, song, sh) },
                     onArtist = { pushDetail(Detail.Artist(it)) },
-                    onMore = { pickerSong = it }
+                    onMore = { optionsSong = it }
                 )
                 detail is Detail.Genre -> GenreScreen(
                     name = (detail as Detail.Genre).name,
@@ -1351,7 +1560,7 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                     onFavorite = { toggleFavorite(it) },
                     onBack = { popDetail() },
                     onPlay = { queue, song, sh -> playQueue(queue, song, sh) },
-                    onMore = { pickerSong = it }
+                    onMore = { optionsSong = it }
                 )
                 searchOpen && query.isNotBlank() -> SearchScreen(
                     query = query,
@@ -1363,7 +1572,7 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                     onArtist = { pushDetail(Detail.Artist(it)) },
                     onAlbum = { pushDetail(Detail.Album(it)) },
                     onPlay = { song -> playQueue(searchData.songs, song) },
-                    onMore = { pickerSong = it }
+                    onMore = { optionsSong = it }
                 )
                 else -> when (tab) {
                     Tab.Inicio -> HomeScreen(
@@ -1380,7 +1589,7 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                         playlists = playlists,
                         onPlaylist = { pushDetail(Detail.Playlist(it)) },
                         onNewPlaylist = { createForSong = null; creatingPlaylist = true },
-                        onMore = { pickerSong = it }
+                        onMore = { optionsSong = it }
                     )
                     Tab.Musicas -> SongList(
                         title = "Músicas",
@@ -1392,7 +1601,7 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                         onPlay = { song -> playQueue(songs, song) },
                         onPlayAll = { playQueue(songs, songs.first(), false) },
                         onShuffle = { playQueue(songs, songs.random(), true) },
-                        onMore = { pickerSong = it }
+                        onMore = { optionsSong = it }
                     )
                     Tab.Albuns -> AlbumsScreen(songs) { pushDetail(Detail.Album(it)) }
                     Tab.Artistas -> ArtistsScreen(songs) { pushDetail(Detail.Artist(it)) }
@@ -1631,7 +1840,8 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                 onNext = { controller?.seekToNextMediaItem() },
                 onPrevious = { controller?.seekToPreviousMediaItem() },
                 onSeek = { controller?.seekTo(it) },
-                onShuffle = { controller?.shuffleModeEnabled = !pb.shuffle },
+                onShuffle = { toggleShuffle() },
+                onQueue = { queueOpen = true },
                 onRepeat = {
                     controller?.repeatMode = when (pb.repeat) {
                         Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ALL
@@ -1646,6 +1856,55 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                 onDragChange = { playerDrag = it }
             )
         }
+        // Menu completo da musica e folha da fila, no desenho da
+        // WebView aprovada, por cima de tudo inclusive do reprodutor.
+        val optSong = optionsSong
+        if (optSong != null) {
+            SongOptionsSheet(
+                song = optSong,
+                favorite = optSong.id in favorites,
+                onDismiss = { optionsSong = null },
+                onPlayNow = { optionsSong = null; playNow(optSong) },
+                onPlayNext = { optionsSong = null; queueInsert(optSong, next = true) },
+                onAddToQueue = { optionsSong = null; queueInsert(optSong, next = false) },
+                onPlaylist = { optionsSong = null; pickerSong = optSong },
+                onFavorite = { optionsSong = null; toggleFavorite(optSong) },
+                onAlbum = {
+                    optionsSong = null
+                    if ((detail as? Detail.Album)?.key != optSong.albumKey) {
+                        pushDetail(Detail.Album(optSong.albumKey))
+                    }
+                },
+                onArtist = {
+                    optionsSong = null
+                    if ((detail as? Detail.Artist)?.name != optSong.artist) {
+                        pushDetail(Detail.Artist(optSong.artist))
+                    }
+                },
+                onShare = {
+                    optionsSong = null
+                    try {
+                        val send = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(Intent.EXTRA_TEXT, "${optSong.title}, ${optSong.artist}")
+                        }
+                        context.startActivity(Intent.createChooser(send, null))
+                    } catch (_: Exception) {}
+                }
+            )
+        }
+        if (queueOpen) {
+            QueueSheet(
+                queue = queueSongs,
+                currentId = pb.currentId,
+                repeatMode = pb.repeat,
+                onDismiss = { queueOpen = false },
+                onJump = { song -> queueOpen = false; playNow(song) },
+                onRemove = { removeFromQueue(it) },
+                onClear = { clearUpcoming() },
+                onMove = { from, to -> moveInQueue(from, to) }
+            )
+        }
         // Folha de playlist por cima de tudo, no desenho do aprovado,
         // nada de dialogo generico do sistema.
         val sheetSong = pickerSong
@@ -1655,7 +1914,11 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                 playlists = playlists,
                 onDismiss = { pickerSong = null },
                 onNew = { createForSong = sheetSong; pickerSong = null; creatingPlaylist = true },
-                onPick = { pl -> addToPlaylist(pl, sheetSong); pickerSong = null }
+                onPick = { pl ->
+                    notice = if (sheetSong.id in pl.songIds) "Já está em ${pl.name}"
+                        else "Adicionada a ${pl.name}"
+                    addToPlaylist(pl, sheetSong); pickerSong = null
+                }
             )
         }
         if (creatingPlaylist) {
@@ -1689,6 +1952,29 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                     renameTarget = null
                 }
             )
+        }
+        AnimatedVisibility(
+            visible = notice != null,
+            enter = fadeIn(tween(300)) +
+                slideInVertically(spring(dampingRatio = 0.82f, stiffness = 340f)) { it / 2 },
+            exit = fadeOut(tween(240)) + slideOutVertically(tween(240)) { it / 2 },
+            modifier = Modifier.align(Alignment.BottomCenter)
+                .padding(bottom = if (playerOpen) 118.dp else bottomPad + 14.dp)
+        ) {
+            Row(
+                modifier = Modifier.clip(RoundedCornerShape(999.dp))
+                    .background(Color(0xEB16191F))
+                    .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(999.dp))
+                    .padding(horizontal = 18.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                LineIcon(LineIcons.check, TintState.accent, Modifier.size(17.dp), 2.2f)
+                Text(
+                    lastNotice, color = Color.White, fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold, fontFamily = EmeryFont,
+                    modifier = Modifier.padding(start = 9.dp)
+                )
+            }
         }
         val deleting = deleteTarget
         if (deleting != null) {
@@ -2030,7 +2316,7 @@ private fun SettingsScreen(
                         },
                         fontSize = 34.sp, letterSpacing = (-1.19).sp, fontFamily = EmeryFont
                     )
-                    Text("Versão 0.3.38", color = c.muted, fontSize = 13.5.sp, fontWeight = FontWeight.Medium, fontFamily = EmeryFont, modifier = Modifier.padding(top = 10.dp))
+                    Text("Versão 0.3.39", color = c.muted, fontSize = 13.5.sp, fontWeight = FontWeight.Medium, fontFamily = EmeryFont, modifier = Modifier.padding(top = 10.dp))
                 }
             }
         }
@@ -3786,6 +4072,204 @@ private fun PlaylistPickerSheet(
     }
 }
 
+/** Menu completo da musica, o mesmo da WebView aprovada: tocar
+ *  agora, tocar a seguir, adicionar a fila, playlist, favorita,
+ *  album, artista e compartilhar. Toda opcao funciona. */
+@Composable
+private fun SongOptionsSheet(
+    song: Song,
+    favorite: Boolean,
+    onDismiss: () -> Unit,
+    onPlayNow: () -> Unit,
+    onPlayNext: () -> Unit,
+    onAddToQueue: () -> Unit,
+    onPlaylist: () -> Unit,
+    onFavorite: () -> Unit,
+    onAlbum: () -> Unit,
+    onArtist: () -> Unit,
+    onShare: () -> Unit
+) {
+    BottomSheet(onDismiss) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            SizedImage(song.albumArtUri, 150, Modifier.size(44.dp).clip(RoundedCornerShape(10.dp)).background(ThemeState.colors.surface2))
+            Column(modifier = Modifier.padding(start = 12.dp)) {
+                Text(song.title, color = ThemeState.colors.text, fontSize = 15.sp, fontWeight = FontWeight.Bold,
+                    fontFamily = EmeryFont, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(
+                    "${song.artist} · ${song.album} · ${formatDuration(song.durationMs)}",
+                    color = ThemeState.colors.muted, fontSize = 13.sp, fontWeight = FontWeight.Medium,
+                    fontFamily = EmeryFont, maxLines = 1, overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+        Spacer(Modifier.height(14.dp))
+        SheetItem(LineIcons.playNow, "Tocar agora") { onPlayNow() }
+        SheetItem(LineIcons.listPlay, "Tocar a seguir") { onPlayNext() }
+        SheetItem(LineIcons.queueAdd, "Adicionar à fila") { onAddToQueue() }
+        SheetItem(LineIcons.plus, "Adicionar à playlist") { onPlaylist() }
+        SheetItem(
+            if (favorite) LineIcons.heartFill else LineIcons.heart,
+            if (favorite) "Remover das Favoritas" else "Adicionar às Favoritas"
+        ) { onFavorite() }
+        SheetItem(LineIcons.album, "Ir para o álbum") { onAlbum() }
+        SheetItem(LineIcons.person, "Ir para o artista") { onArtist() }
+        SheetItem(LineIcons.share, "Compartilhar") { onShare() }
+    }
+}
+
+/** Fila atual, a folha A seguir da WebView aprovada: atual em
+ *  destaque, tocar numa seguinte pula para ela, arrastar pela
+ *  pegada reordena, o xis remove e Limpar a seguir esvazia o
+ *  resto, como nos players de referencia. */
+@Composable
+private fun QueueSheet(
+    queue: List<Song>,
+    currentId: Long,
+    repeatMode: Int,
+    onDismiss: () -> Unit,
+    onJump: (Song) -> Unit,
+    onRemove: (Song) -> Unit,
+    onClear: () -> Unit,
+    onMove: (Int, Int) -> Unit
+) {
+    val currentIndex = queue.indexOfFirst { it.id == currentId }
+    val current = queue.getOrNull(currentIndex)
+    val upcoming = if (currentIndex >= 0) queue.drop(currentIndex + 1) else emptyList()
+    var dragId by remember { mutableStateOf<Long?>(null) }
+    var dragOffset by remember { mutableFloatStateOf(0f) }
+    val rowHeight = 62.dp
+    // A fila muda a cada troca durante o arrasto: ler a viva, nao a
+    // capturada quando o gesto comecou, senao a segunda troca usa
+    // posicao velha e move a musica errada.
+    val liveQueue by rememberUpdatedState(queue)
+    val liveCurrentIndex by rememberUpdatedState(currentIndex)
+    BottomSheet(onDismiss) {
+        SheetTitle("A seguir")
+        Text(
+            when {
+                upcoming.size == 1 -> "1 música depois desta"
+                upcoming.isNotEmpty() -> "${upcoming.size} músicas depois desta"
+                repeatMode == Player.REPEAT_MODE_ALL && queue.size > 1 ->
+                    "A fila recomeça depois desta"
+                else -> "Nada depois desta música"
+            },
+            color = ThemeState.colors.muted, fontSize = 13.5.sp,
+            fontWeight = FontWeight.Medium, fontFamily = EmeryFont,
+            modifier = Modifier.padding(top = 5.dp, bottom = 10.dp)
+        )
+        if (current != null) {
+            QueueRow(current, current = true, dragging = false, dragOffset = 0f,
+                onTap = {}, onRemove = null, dragModifier = Modifier)
+        }
+        LazyColumn(modifier = Modifier.fillMaxWidth().heightIn(max = 434.dp)) {
+            items(upcoming, key = { it.id }) { song ->
+                val dragging = dragId == song.id
+                QueueRow(
+                    song, current = false, dragging = dragging,
+                    dragOffset = if (dragging) dragOffset else 0f,
+                    onTap = { onJump(song) },
+                    onRemove = { onRemove(song) },
+                    dragModifier = Modifier.pointerInput(song.id, currentIndex) {
+                        detectVerticalDragGestures(
+                            onDragStart = { dragId = song.id; dragOffset = 0f },
+                            onDragEnd = { dragId = null; dragOffset = 0f },
+                            onDragCancel = { dragId = null; dragOffset = 0f }
+                        ) { change, dragAmount ->
+                            change.consume()
+                            dragOffset += dragAmount
+                            val rowPx = rowHeight.toPx()
+                            // Passou da metade da linha vizinha,
+                            // troca de lugar e o dedo continua.
+                            while (dragOffset > rowPx / 2) {
+                                val from = liveQueue.indexOfFirst { it.id == song.id }
+                                if (from < 0 || from >= liveQueue.lastIndex) break
+                                onMove(from, from + 1)
+                                dragOffset -= rowPx
+                            }
+                            while (dragOffset < -rowPx / 2) {
+                                val from = liveQueue.indexOfFirst { it.id == song.id }
+                                if (from <= liveCurrentIndex + 1) break
+                                onMove(from, from - 1)
+                                dragOffset += rowPx
+                            }
+                        }
+                    }
+                )
+            }
+        }
+        if (upcoming.isNotEmpty()) {
+            Row(
+                modifier = Modifier.align(Alignment.CenterHorizontally)
+                    .clip(RoundedCornerShape(999.dp)).tap { onClear() }
+                    .padding(horizontal = 18.dp, vertical = 11.dp)
+            ) {
+                Text(
+                    "Limpar a seguir", color = ThemeState.colors.muted,
+                    fontSize = 14.sp, fontWeight = FontWeight.Bold, fontFamily = EmeryFont
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun QueueRow(
+    song: Song,
+    current: Boolean,
+    dragging: Boolean,
+    dragOffset: Float,
+    onTap: () -> Unit,
+    onRemove: (() -> Unit)?,
+    dragModifier: Modifier
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth().height(62.dp)
+            .graphicsLayer {
+                translationY = dragOffset
+                shadowElevation = if (dragging) 18f else 0f
+                shape = RoundedCornerShape(16.dp)
+                clip = dragging
+            }
+            .clip(RoundedCornerShape(16.dp))
+            .background(if (dragging) ThemeState.colors.surface2 else Color.Transparent)
+            .tap(enabled = !current) { onTap() }
+            .padding(horizontal = 8.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        SizedImage(song.albumArtUri, 144, Modifier.size(48.dp).clip(RoundedCornerShape(11.dp)).background(ThemeState.colors.surface2))
+        Column(modifier = Modifier.weight(1f).padding(start = 13.dp, end = 10.dp)) {
+            Text(
+                song.title,
+                color = if (current) TintState.accent else ThemeState.colors.text,
+                fontSize = 15.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.15).sp,
+                fontFamily = EmeryFont, maxLines = 1, overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                if (current) "${song.artist} · Tocando agora" else song.artist,
+                color = ThemeState.colors.muted, fontSize = 13.sp,
+                fontWeight = FontWeight.Medium, fontFamily = EmeryFont,
+                maxLines = 1, overflow = TextOverflow.Ellipsis
+            )
+        }
+        Text(
+            formatDuration(song.durationMs), color = ThemeState.colors.faint,
+            fontSize = 13.sp, fontWeight = FontWeight.SemiBold, fontFamily = EmeryFont
+        )
+        if (!current) {
+            Box(
+                modifier = Modifier.size(width = 36.dp, height = 44.dp)
+                    .then(dragModifier),
+                contentAlignment = Alignment.Center
+            ) { LineIcon(LineIcons.grip, ThemeState.colors.faint, Modifier.size(19.dp), 1.8f) }
+            if (onRemove != null) Box(
+                modifier = Modifier.size(width = 36.dp, height = 44.dp)
+                    .clip(CircleShape).tap { onRemove() },
+                contentAlignment = Alignment.Center
+            ) { LineIcon(LineIcons.close, ThemeState.colors.muted, Modifier.size(16.dp), 2f) }
+        }
+    }
+}
+
 @Composable
 private fun PlaylistNameSheet(
     title: String,
@@ -4144,6 +4628,7 @@ private fun PlayerScreen(
     onRepeat: () -> Unit,
     onFavorite: () -> Unit,
     onLyrics: () -> Unit,
+    onQueue: () -> Unit = {},
     onArtist: () -> Unit,
     onAlbum: () -> Unit,
     onDragChange: (Float) -> Unit = {}
@@ -4402,6 +4887,10 @@ private fun PlayerScreen(
                         contentAlignment = Alignment.Center
                     ) { LineIcon(LineIcons.book, Color.White, Modifier.size(23.dp), 1.7f) }
                 }
+                Box(
+                    modifier = Modifier.size(44.dp).clip(CircleShape).tap(enabled = controlsVisible) { userTouched(); onQueue() },
+                    contentAlignment = Alignment.Center
+                ) { LineIcon(LineIcons.listPlay, Color.White, Modifier.size(23.dp), 1.7f) }
                 Box(
                     modifier = Modifier.size(44.dp).clip(CircleShape).tap(enabled = controlsVisible) { userTouched(); onFavorite() },
                     contentAlignment = Alignment.Center
