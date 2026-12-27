@@ -12,6 +12,7 @@ import android.os.Bundle
 import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -620,7 +621,13 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
     var songs by remember { mutableStateOf<List<Song>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
     var tab by remember { mutableStateOf(Tab.Inicio) }
-    var detail by remember { mutableStateOf<Detail?>(null) }
+    // Pilha de navegacao de verdade: artista -> album -> artista
+    // volta um degrau de cada vez, nao fecha o aplicativo.
+    var detailStack by remember { mutableStateOf<List<Detail>>(emptyList()) }
+    val detail: Detail? = detailStack.lastOrNull()
+    fun pushDetail(d: Detail) { detailStack = detailStack + d }
+    fun popDetail() { detailStack = detailStack.dropLast(1) }
+    fun clearDetail() { detailStack = emptyList() }
     var searchOpen by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
     var playerOpen by remember { mutableStateOf(false) }
@@ -666,6 +673,27 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
         if (song.id in pl.songIds) return
         playlists = playlists.map { if (it.id == pl.id) it.copy(songIds = it.songIds + song.id) else it }
         savePlaylists()
+    }
+
+    // Voltar do Android na ordem certa: folha, letra, reprodutor,
+    // busca, pagina de detalhe, aba inicial. So fecha o aplicativo
+    // na tela inicial sem nada aberto.
+    BackHandler(
+        enabled = pickerSong != null || creatingPlaylist || renameTarget != null ||
+            deleteTarget != null || lyricsOpen || playerOpen || searchOpen ||
+            detailStack.isNotEmpty() || tab != Tab.Inicio
+    ) {
+        when {
+            pickerSong != null -> pickerSong = null
+            creatingPlaylist -> { creatingPlaylist = false; createForSong = null }
+            renameTarget != null -> renameTarget = null
+            deleteTarget != null -> deleteTarget = null
+            lyricsOpen -> lyricsOpen = false
+            playerOpen -> { playerOpen = false; playerDrag = 0f }
+            searchOpen -> { searchOpen = false; query = "" }
+            detailStack.isNotEmpty() -> popDetail()
+            tab != Tab.Inicio -> tab = Tab.Inicio
+        }
     }
 
     val config = remember {
@@ -979,7 +1007,7 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                 detail is Detail.Settings -> SettingsScreen(
                         config = config,
                         onChanged = { saveConfig() },
-                    onBack = { detail = null },
+                    onBack = { popDetail() },
                     onFolder = { folderLauncher.launch(null) },
                     songCount = songs.size
                 )
@@ -996,13 +1024,13 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                 detail is Detail.Playlist -> {
                     val pl = playlists.firstOrNull { it.id == (detail as Detail.Playlist).id }
                     if (pl == null) {
-                        LaunchedEffect(Unit) { detail = null }
+                        LaunchedEffect(Unit) { popDetail() }
                     } else {
                         PlaylistScreen(
                             playlist = pl,
                             songs = songs,
                             currentId = highlightId,
-                            onBack = { detail = null },
+                            onBack = { popDetail() },
                             onPlay = { queue, song, sh -> playQueue(queue, song, sh) },
                             onMore = { pickerSong = it },
                             onRemove = { song ->
@@ -1022,18 +1050,18 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                     currentId = highlightId,
                     favorites = favorites,
                     onFavorite = { toggleFavorite(it) },
-                    onBack = { detail = null },
+                    onBack = { popDetail() },
                     onPlay = { queue, song, sh -> playQueue(queue, song, sh) },
-                    onAlbum = { detail = Detail.Album(it) },
+                    onAlbum = { pushDetail(Detail.Album(it)) },
                     onMore = { pickerSong = it }
                 )
                 detail is Detail.Album -> AlbumScreen(
                     albumKey = (detail as Detail.Album).key,
                     songs = songs,
                     currentId = highlightId,
-                    onBack = { detail = null },
+                    onBack = { popDetail() },
                     onPlay = { queue, song, sh -> playQueue(queue, song, sh) },
-                    onArtist = { detail = Detail.Artist(it) },
+                    onArtist = { pushDetail(Detail.Artist(it)) },
                     onMore = { pickerSong = it }
                 )
                 detail is Detail.Genre -> GenreScreen(
@@ -1042,7 +1070,7 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                     currentId = highlightId,
                     favorites = favorites,
                     onFavorite = { toggleFavorite(it) },
-                    onBack = { detail = null },
+                    onBack = { popDetail() },
                     onPlay = { queue, song, sh -> playQueue(queue, song, sh) },
                     onMore = { pickerSong = it }
                 )
@@ -1061,14 +1089,14 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                         favorites = favorites,
                         currentId = highlightId,
                         onPlay = { queue, song, sh -> playQueue(queue, song, sh) },
-                        onAlbum = { detail = Detail.Album(it) },
-                        onArtist = { detail = Detail.Artist(it) },
+                        onAlbum = { pushDetail(Detail.Album(it)) },
+                        onArtist = { pushDetail(Detail.Artist(it)) },
                         onFavorite = { toggleFavorite(it) },
                         onSeeAll = { tab = it },
-                        onFavorites = { detail = Detail.Favorites },
+                        onFavorites = { pushDetail(Detail.Favorites) },
                         recents = recentSongs,
                         playlists = playlists,
-                        onPlaylist = { detail = Detail.Playlist(it) },
+                        onPlaylist = { pushDetail(Detail.Playlist(it)) },
                         onNewPlaylist = { createForSong = null; creatingPlaylist = true },
                         onMore = { pickerSong = it }
                     )
@@ -1084,9 +1112,9 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                         onShuffle = { playQueue(songs, songs.random(), true) },
                         onMore = { pickerSong = it }
                     )
-                    Tab.Albuns -> AlbumsScreen(songs) { detail = Detail.Album(it) }
-                    Tab.Artistas -> ArtistsScreen(songs) { detail = Detail.Artist(it) }
-                    Tab.Generos -> GenresScreen(songs) { detail = Detail.Genre(it) }
+                    Tab.Albuns -> AlbumsScreen(songs) { pushDetail(Detail.Album(it)) }
+                    Tab.Artistas -> ArtistsScreen(songs) { pushDetail(Detail.Artist(it)) }
+                    Tab.Generos -> GenresScreen(songs) { pushDetail(Detail.Genre(it)) }
                 }
             }
         }
@@ -1124,9 +1152,9 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                     onSearch = {
                         searchOpen = !searchOpen
                         if (!searchOpen) query = ""
-                        detail = null
+                        clearDetail()
                     },
-                    onSettings = { searchOpen = false; query = ""; detail = Detail.Settings }
+                    onSettings = { searchOpen = false; query = ""; pushDetail(Detail.Settings) }
                 )
                 AnimatedVisibility(
                     visible = searchOpen,
@@ -1222,7 +1250,7 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                 }
             }
             BottomBar(tab = tab, detailOpen = detail != null) { item ->
-                tab = item; detail = null; searchOpen = false; query = ""
+                tab = item; clearDetail(); searchOpen = false; query = ""
             }
         }
 
@@ -1258,8 +1286,8 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                 },
                 onFavorite = { toggleFavorite(currentSong) },
                 onLyrics = { lyricsOpen = !lyricsOpen },
-                onArtist = { playerOpen = false; lyricsOpen = false; detail = Detail.Artist(currentSong.artist) },
-                onAlbum = { playerOpen = false; lyricsOpen = false; detail = Detail.Album(currentSong.albumKey) },
+                onArtist = { playerOpen = false; lyricsOpen = false; pushDetail(Detail.Artist(currentSong.artist)) },
+                onAlbum = { playerOpen = false; lyricsOpen = false; pushDetail(Detail.Album(currentSong.albumKey)) },
                 onDragChange = { playerDrag = it }
             )
         }
@@ -1316,7 +1344,7 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                     playlists = playlists.filter { it.id != deleting.id }
                     savePlaylists()
                     deleteTarget = null
-                    detail = null
+                    popDetail()
                 }
             )
         }
