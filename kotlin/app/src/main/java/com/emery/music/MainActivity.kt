@@ -3701,7 +3701,8 @@ private fun PlayerScreen(
  * lentos numa direcao so, e depois desaparece em fade com blur suave
  * enquanto a proxima entra do mesmo jeito. Nada volta para tras, nada
  * reinicia no meio da troca, e o cruzamento e longo: comeca a cada
- * 10s e leva 2,8s, entao a imagem fica nitida por cerca de 7s.
+ * 15s e leva 2,8s, entao cada imagem fica cerca de 12s nitida
+ * antes de comecar a transitar para a proxima.
  */
 private data class GrooveLayer(
     val file: File,
@@ -3734,7 +3735,7 @@ private fun GrooveArtistPhoto(allPhotos: List<File>, song: Song) {
         var current = GrooveLayer(photos[0], 0, System.currentTimeMillis(), initial = true)
         layers = listOf(current)
         while (photos.size > 1) {
-            delay(10000)
+            delay(15000)
             index = (index + 1) % photos.size
             val outgoing = current.copy(fadeOutStart = System.currentTimeMillis())
             val incoming = GrooveLayer(photos[index], index, System.currentTimeMillis())
@@ -3781,7 +3782,7 @@ private fun GrooveArtistPhoto(allPhotos: List<File>, song: Song) {
         // Zoom e deriva proprios, numa direcao so durante a vida inteira
         // da imagem, entrada, permanencia e saida. Direcao alterna por
         // imagem para a galeria nao andar sempre para o mesmo lado.
-        val life = (ageSec / 12.8f).coerceIn(0f, 1f)
+        val life = (ageSec / 17.8f).coerceIn(0f, 1f)
         val scale = 1.0f + life * 0.028f
         val direction = if (layer.index % 2 == 0) 1f else -1f
         val panX = direction * (-6f + life * 12f)
