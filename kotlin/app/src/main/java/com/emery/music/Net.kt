@@ -17,7 +17,7 @@ private fun httpGet(url: String): String? = try {
     val conn = URL(url).openConnection() as HttpURLConnection
     conn.connectTimeout = 10000
     conn.readTimeout = 15000
-    conn.setRequestProperty("User-Agent", "emery-music/0.3.12 (Android)")
+    conn.setRequestProperty("User-Agent", "emery-music/0.3.13 (Android)")
     conn.inputStream.bufferedReader().use { it.readText() }
 } catch (_: Exception) {
     null
@@ -49,7 +49,7 @@ private fun downloadPhoto(
     val conn = URL(url).openConnection() as HttpURLConnection
     conn.connectTimeout = 10000
     conn.readTimeout = 20000
-    conn.setRequestProperty("User-Agent", "emery-music/0.3.12 (Android)")
+    conn.setRequestProperty("User-Agent", "emery-music/0.3.13 (Android)")
     val tmp = File(file.parentFile, file.name + ".tmp")
     conn.inputStream.use { input -> tmp.outputStream().use { input.copyTo(it) } }
     if (tmp.length() <= 8000) { tmp.delete(); return null }

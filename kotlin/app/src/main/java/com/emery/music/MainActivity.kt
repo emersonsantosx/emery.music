@@ -139,6 +139,7 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
@@ -1762,7 +1763,7 @@ private fun SettingsScreen(
                         },
                         fontSize = 34.sp, letterSpacing = (-1.19).sp, fontFamily = EmeryFont
                     )
-                    Text("Versão 0.3.12", color = c.muted, fontSize = 13.5.sp, fontWeight = FontWeight.Medium, fontFamily = EmeryFont, modifier = Modifier.padding(top = 10.dp))
+                    Text("Versão 0.3.13", color = c.muted, fontSize = 13.5.sp, fontWeight = FontWeight.Medium, fontFamily = EmeryFont, modifier = Modifier.padding(top = 10.dp))
                 }
             }
         }
@@ -2430,6 +2431,27 @@ private fun GenresScreen(songs: List<Song>, onGenre: (String) -> Unit) {
     }
 }
 
+/** Cor media da parte de baixo da foto: o fundo da pagina continua a imagem. */
+private fun extractPhotoColor(file: File): Color? = try {
+    val bitmap = BitmapFactory.decodeFile(
+        file.absolutePath, BitmapFactory.Options().apply { inSampleSize = 8 }
+    )
+    bitmap?.let {
+        var r = 0L; var g = 0L; var b = 0L; var n = 0L
+        for (y in (it.height * 2 / 3) until it.height step 2) {
+            for (x in 0 until it.width step 2) {
+                val p = it.getPixel(x, y)
+                r += android.graphics.Color.red(p)
+                g += android.graphics.Color.green(p)
+                b += android.graphics.Color.blue(p)
+                n++
+            }
+        }
+        it.recycle()
+        if (n > 0) Color((r / n).toInt(), (g / n).toInt(), (b / n).toInt()) else null
+    }
+} catch (_: Exception) { null }
+
 @Composable
 private fun ArtistScreen(
     name: String,
@@ -2443,14 +2465,17 @@ private fun ArtistScreen(
     onMore: ((Song) -> Unit)? = null
 ) {
     val context = LocalContext.current
-    val artistSongs = remember(songs, name) {
-        songs.filter { it.artist == name }.distinctBy { it.id }
-            .sortedWith(compareBy({ normalize(it.album) }, { it.track }))
+    // Album mais novo primeiro; sem ano fica no fim. Faixas na ordem do disco.
+    val albums = remember(songs, name) {
+        songs.filter { it.artist == name }.distinctBy { it.albumKey }
+            .sortedWith(compareByDescending<Song> { it.year }.thenBy { normalize(it.album) })
     }
-    val albums = remember(artistSongs) { artistSongs.distinctBy { it.albumKey } }
-    // Foto e biografia nunca derrubam a pagina: qualquer excecao na
-    // busca vira ausencia, nao fechamento do aplicativo. Antes as
-    // excecoes de arquivo/rede subiam pelo produceState sem tratamento.
+    val artistSongs = remember(songs, name, albums) {
+        val order = albums.mapIndexed { index, song -> song.albumKey to index }.toMap()
+        songs.filter { it.artist == name }.distinctBy { it.id }
+            .sortedWith(compareBy<Song> { order[it.albumKey] ?: 0 }.thenBy { it.track })
+    }
+    // Foto e biografia nunca derrubam a pagina: erro vira ausencia.
     val photos by produceState<List<File>>(
         try { ArtistArt.cachedPhotos(context, name) } catch (_: Exception) { emptyList() },
         name
@@ -2459,13 +2484,14 @@ private fun ArtistScreen(
             withContext(Dispatchers.IO) { ArtistArt.photos(context, name) }
         } catch (_: Exception) { value }
     }
-    // Pagina do artista: uma unica imagem atualizada encaixada no
-    // quadrado, como Spotify, Deezer e YouTube Music. A galeria
-    // vertical e horizontal e so do reprodutor, nao daqui.
-    val squarePhoto by produceState<File?>(null, name) {
+    val mainPhoto by produceState<File?>(null, name) {
         value = try {
             withContext(Dispatchers.IO) { ArtistArt.thumb(context, name) }
         } catch (_: Exception) { null }
+    }
+    val hero = mainPhoto ?: photosForOrientation(photos, landscape = false).firstOrNull()
+    val photoColor by produceState<Color?>(null, hero) {
+        value = withContext(Dispatchers.IO) { hero?.let { extractPhotoColor(it) } }
     }
     val biography by produceState<String?>(null, name) {
         value = try {
@@ -2473,150 +2499,178 @@ private fun ArtistScreen(
         } catch (_: Exception) { null }
     }
     var expanded by remember(name) { mutableStateOf(false) }
+    var allSongs by remember(name) { mutableStateOf(false) }
 
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(bottom = LayoutState.bottomPad + 18.dp)
-    ) {
-        item {
-            Box(modifier = Modifier.fillMaxWidth().aspectRatio(1f).background(ThemeState.colors.bg)) {
-                val hero = squarePhoto ?: photosForOrientation(photos, landscape = false).firstOrNull()
-                if (hero != null) {
-                    SizedImage(
-                        hero, 1080, Modifier.fillMaxSize(), name,
-                        contentScale = ContentScale.Crop, alignment = Alignment.Center
-                    )
-                } else {
-                    Box(modifier = Modifier.fillMaxSize().background(ThemeState.colors.card))
-                }
-                // Referencias Apple Music, Spotify, Deezer e YouTube
-                // Music: foto quadrada limpa, sem degradezao preto sob
-                // o nome. So um veu curto no topo para a seta e a barra
-                // de status lerem sobre foto clara.
-                Box(
-                    modifier = Modifier.fillMaxWidth().height(110.dp).background(
-                        Brush.verticalGradient(
-                            0f to Color.Black.copy(alpha = 0.26f),
-                            1f to Color.Transparent
-                        )
-                    )
-                )
-                Box(
-                    modifier = Modifier.align(Alignment.TopStart)
-                        .statusBarsPadding().padding(start = 16.dp, top = 14.dp)
-                        .size(48.dp)
-                        .tap { onBack() },
-                    contentAlignment = Alignment.Center
-                ) {
-                    // Limpo e solto: nenhuma bolinha atras, so a seta
-                    // branca com uma sombra suave para ler sobre a foto.
-                    Box(contentAlignment = Alignment.Center) {
-                        LineIcon(
-                            LineIcons.chevronLeft, Color.Black.copy(alpha = 0.38f),
-                            Modifier.size(25.dp).offset(y = 1.dp), 2.1f
-                        )
-                        LineIcon(LineIcons.chevronLeft, Color.White, Modifier.size(25.dp), 2.1f)
-                    }
-                }
-            }
-            // Nome abaixo da foto, no fundo do tema, como nas
-            // referencias: legivel no claro e no escuro, sem faixa
-            // gigante entre a foto e o conteudo.
-            Column(modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 18.dp, bottom = 4.dp)) {
-                Text(name, color = ThemeState.colors.text, fontSize = 40.sp, lineHeight = 45.sp, letterSpacing = (-1.4).sp, fontWeight = FontWeight.Bold, fontFamily = EmeryFont)
-                Text(
-                    listOf(
-                        artistSongs.firstOrNull()?.genre ?: "",
-                        "${artistSongs.size} músicas",
-                        "${albums.size} álbuns"
-                    ).filter { it.isNotBlank() }.joinToString(" · "),
-                    color = ThemeState.colors.muted,
-                    fontSize = 14.sp, fontWeight = FontWeight.SemiBold, fontFamily = EmeryFont,
-                    modifier = Modifier.padding(top = 5.dp)
-                )
-            }
-            if (artistSongs.isNotEmpty()) {
-                PlayButtons(
-                    onPlay = { onPlay(artistSongs, artistSongs.first(), false) },
-                    onShuffle = { onPlay(artistSongs, artistSongs.random(), true) },
-                    tall = true
-                )
-            }
-            Spacer(Modifier.height(30.dp))
-            SectionHead("Álbuns")
-            Spacer(Modifier.height(12.dp))
-        }
-        // Albuns em linhas preguiçosas: antes todos os albuns do artista
-        // moravam num unico item gigante, medido e decodificado de uma
-        // vez ao abrir a pagina, junto do hero e da biografia integral.
-        items(albums.chunked(2), key = { row -> row.first().albumKey }) { rowAlbums ->
-            Row(
-                modifier = Modifier.padding(horizontal = 20.dp, vertical = 11.dp),
-                horizontalArrangement = Arrangement.spacedBy(16.dp)
-            ) {
-                rowAlbums.forEach { song ->
-                    Column(modifier = Modifier.weight(1f).tap { onAlbum(song.albumKey) }) {
-                        SizedImage(song.albumArtUri, 540, Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(18.dp)).background(ThemeState.colors.surface2), song.album)
-                        Text(song.album, color = ThemeState.colors.text, fontWeight = FontWeight.Bold, fontSize = 15.sp, letterSpacing = (-0.15).sp, fontFamily = EmeryFont, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 11.dp))
-                        if (song.year > 0) Text(song.year.toString(), color = ThemeState.colors.muted, fontSize = 13.sp, fontWeight = FontWeight.Medium, fontFamily = EmeryFont, modifier = Modifier.padding(top = 1.dp))
-                    }
-                }
-                if (rowAlbums.size == 1) Spacer(Modifier.weight(1f))
-            }
-        }
-        item {
-            Spacer(Modifier.height(30.dp))
-            SectionHead("Músicas")
-            Spacer(Modifier.height(12.dp))
-        }
-        items(artistSongs, key = { it.id }) { song ->
-            SongRow(song, song.id == currentId, song.id in favorites, { onFavorite(song) }, { onPlay(artistSongs, song, false) },
-                onMore = onMore?.let { more -> { more(song) } })
-        }
-        item {
-            val bio = biography
-            if (!bio.isNullOrBlank()) {
-                Column(modifier = Modifier.padding(top = 30.dp, bottom = 20.dp)) {
-                    SectionHead("Sobre")
-                    Spacer(Modifier.height(10.dp))
-                    Box(
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp).clip(RoundedCornerShape(22.dp))
-                            .background(ThemeState.colors.surface).border(1.dp, ThemeState.colors.line, RoundedCornerShape(22.dp)).tap { expanded = !expanded }.padding(20.dp)
-                    ) {
-                        Column {
-                            Text(
-                                // Paragrafos normalizados: a Wikipedia
-                                // traz linhas vazias que viravam um vao
-                                // enorme entre paragrafos.
-                                bio.take(5000).split(Regex("\\n\\s*\\n"))
-                                    .map { it.trim().replace(Regex("\\s*\\n\\s*"), " ") }
-                                    .filter { it.isNotBlank() }
-                                    .joinToString("\n\n"),
-                                color = ThemeState.colors.muted, fontSize = 15.5.sp, lineHeight = 23.5.sp, fontWeight = FontWeight.Medium,
-                                maxLines = if (expanded) Int.MAX_VALUE else 4,
-                                overflow = TextOverflow.Ellipsis
+    val c = ThemeState.colors
+    val light = ThemeState.light
+    val target = photoColor?.let {
+        lerp(c.bg, adjustedTint(it, light, deep = true), if (light) 0.16f else 0.34f)
+    } ?: c.bg
+    val page by animateColorAsState(target, tween(520), label = "fundo-artista")
+    val listState = rememberLazyListState()
+    val scrolled by remember { derivedStateOf { listState.firstVisibleItemIndex > 0 } }
+    val barAlpha by animateFloatAsState(if (scrolled) 1f else 0f, tween(220), label = "barra-artista")
+
+    Box(modifier = Modifier.fillMaxSize().background(page)) {
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(bottom = LayoutState.bottomPad + 18.dp)
+        ) {
+            item {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    // Foto alta que se desfaz na cor dela, com o nome por cima.
+                    Box(modifier = Modifier.fillMaxWidth().aspectRatio(0.9f)) {
+                        val image = hero
+                        if (image != null) {
+                            SizedImage(image, 1200, Modifier.fillMaxSize(), name)
+                        } else {
+                            Box(modifier = Modifier.fillMaxSize().background(c.card))
+                        }
+                        Box(
+                            modifier = Modifier.fillMaxSize().background(
+                                Brush.verticalGradient(
+                                    0.55f to Color.Transparent,
+                                    0.82f to page.copy(alpha = 0.72f),
+                                    1f to page
+                                )
                             )
+                        )
+                        Text(
+                            name, color = c.text, fontSize = 40.sp, lineHeight = 46.sp,
+                            letterSpacing = (-1.2).sp, fontWeight = FontWeight.ExtraBold,
+                            fontFamily = EmeryFont, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                                .padding(horizontal = 20.dp)
+                        )
+                    }
+                    Text(
+                        listOf(
+                            artistSongs.firstOrNull()?.genre ?: "",
+                            if (artistSongs.size == 1) "1 música" else "${artistSongs.size} músicas",
+                            if (albums.size == 1) "1 álbum" else "${albums.size} álbuns"
+                        ).filter { it.isNotBlank() }.joinToString(" · "),
+                        color = c.muted, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold,
+                        fontFamily = EmeryFont, modifier = Modifier.padding(top = 4.dp)
+                    )
+                    if (artistSongs.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier.padding(top = 16.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
                             Row(
-                                modifier = Modifier.padding(top = 8.dp),
+                                modifier = Modifier.height(48.dp).width(156.dp)
+                                    .clip(RoundedCornerShape(999.dp)).background(c.text)
+                                    .tap { onPlay(artistSongs, artistSongs.first(), false) },
+                                horizontalArrangement = Arrangement.Center,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
+                                OutlinePlayPause(false, Modifier.size(18.dp), c.bg)
                                 Text(
-                                    if (expanded) "Ler menos" else "Ler mais",
-                                    color = TintState.accent,
-                                    fontSize = 14.5.sp, fontWeight = FontWeight.Bold, fontFamily = EmeryFont
-                                )
-                                Spacer(Modifier.size(4.dp))
-                                LineIcon(
-                                    if (expanded) LineIcons.chevronDown else LineIcons.chevronRight,
-                                    TintState.accent,
-                                    Modifier.size(16.dp), 2f
+                                    "Tocar", color = c.bg, fontSize = 15.5.sp, fontWeight = FontWeight.Bold,
+                                    fontFamily = EmeryFont, modifier = Modifier.padding(start = 10.dp)
                                 )
                             }
+                            Box(
+                                modifier = Modifier.size(48.dp).clip(CircleShape)
+                                    .background(c.text.copy(alpha = 0.10f))
+                                    .tap { onPlay(artistSongs, artistSongs.random(), true) },
+                                contentAlignment = Alignment.Center
+                            ) { LineIcon(LineIcons.shuffle, c.text, Modifier.size(20.dp), 1.8f) }
+                        }
+                    }
+                    Spacer(Modifier.height(28.dp))
+                }
+            }
+            item {
+                SectionHead(
+                    "Músicas",
+                    actionLabel = if (allSongs) "Mostrar menos" else "Ver todas",
+                    onSeeAll = if (artistSongs.size > 5) ({ allSongs = !allSongs }) else null
+                )
+                Spacer(Modifier.height(8.dp))
+            }
+            items(if (allSongs) artistSongs else artistSongs.take(5), key = { it.id }) { song ->
+                SongRow(song, song.id == currentId, song.id in favorites, { onFavorite(song) },
+                    { onPlay(artistSongs, song, false) },
+                    onMore = onMore?.let { more -> { more(song) } })
+            }
+            item {
+                Spacer(Modifier.height(28.dp))
+                SectionHead("Álbuns")
+                Spacer(Modifier.height(12.dp))
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 20.dp),
+                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    items(albums, key = { it.albumKey }) { song ->
+                        Column(modifier = Modifier.width(158.dp).tap { onAlbum(song.albumKey) }) {
+                            SizedImage(
+                                song.albumArtUri, 480,
+                                Modifier.size(158.dp).clip(RoundedCornerShape(14.dp)).background(c.surface2),
+                                song.album
+                            )
+                            Text(song.album, color = c.text, fontWeight = FontWeight.Bold, fontSize = 14.sp, fontFamily = EmeryFont, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 9.dp))
+                            if (song.year > 0) Text(song.year.toString(), color = c.muted, fontSize = 12.5.sp, fontWeight = FontWeight.Medium, fontFamily = EmeryFont)
                         }
                     }
                 }
             }
-            Spacer(Modifier.height(30.dp))
+            item {
+                val bio = biography
+                if (!bio.isNullOrBlank()) {
+                    Column(
+                        modifier = Modifier.padding(top = 28.dp).tap { expanded = !expanded }
+                    ) {
+                        SectionHead("Sobre")
+                        Text(
+                            bio.take(5000).split(Regex("\\n\\s*\\n"))
+                                .map { it.trim().replace(Regex("\\s*\\n\\s*"), " ") }
+                                .filter { it.isNotBlank() }
+                                .joinToString("\n\n"),
+                            color = c.muted, fontSize = 15.sp, lineHeight = 23.sp,
+                            fontWeight = FontWeight.Medium, fontFamily = EmeryFont,
+                            maxLines = if (expanded) Int.MAX_VALUE else 4,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 10.dp)
+                        )
+                        Text(
+                            if (expanded) "Ler menos" else "Ler mais",
+                            color = c.text, fontSize = 14.sp, fontWeight = FontWeight.Bold,
+                            fontFamily = EmeryFont,
+                            modifier = Modifier.padding(start = 20.dp, top = 8.dp, bottom = 8.dp)
+                        )
+                    }
+                }
+                Spacer(Modifier.height(30.dp))
+            }
+        }
+        // Barra que surge ao rolar, com o nome do artista.
+        Box(
+            modifier = Modifier.fillMaxWidth()
+                .background(page.copy(alpha = 0.97f * barAlpha))
+                .statusBarsPadding().height(60.dp)
+        ) {
+            Text(
+                name, color = c.text.copy(alpha = barAlpha), fontSize = 17.sp,
+                fontWeight = FontWeight.Bold, fontFamily = EmeryFont, maxLines = 1,
+                overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center,
+                modifier = Modifier.align(Alignment.Center).fillMaxWidth().padding(horizontal = 68.dp)
+            )
+            Box(
+                modifier = Modifier.align(Alignment.CenterStart).padding(start = 14.dp)
+                    .size(44.dp).clip(CircleShape)
+                    .background(Color.Black.copy(alpha = 0.34f * (1f - barAlpha)))
+                    .tap { onBack() },
+                contentAlignment = Alignment.Center
+            ) {
+                LineIcon(
+                    LineIcons.chevronLeft, lerp(Color.White, c.text, barAlpha),
+                    Modifier.size(23.dp), 2.1f
+                )
+            }
         }
     }
 }
@@ -4135,4 +4189,4 @@ private fun LyricLineText(
     )
 }
 
-// 0.3.12
+// 0.3.13
