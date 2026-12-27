@@ -2489,16 +2489,15 @@ private fun ArtistScreen(
                 } else {
                     Box(modifier = Modifier.fillMaxSize().background(ThemeState.colors.card))
                 }
-                // Veu curto e suave so atras do nome, escuro nos dois
-                // temas, nascendo e morrendo sem emenda: nada de faixa
-                // branca nem degradê ocupando metade da foto.
+                // Referencias Apple Music, Spotify, Deezer e YouTube
+                // Music: foto quadrada limpa, sem degradezao preto sob
+                // o nome. So um veu curto no topo para a seta e a barra
+                // de status lerem sobre foto clara.
                 Box(
-                    modifier = Modifier.fillMaxSize().background(
+                    modifier = Modifier.fillMaxWidth().height(110.dp).background(
                         Brush.verticalGradient(
-                            0f to Color.Black.copy(alpha = 0.28f),
-                            0.22f to Color.Transparent,
-                            0.62f to Color.Transparent,
-                            1f to Color.Black.copy(alpha = 0.62f)
+                            0f to Color.Black.copy(alpha = 0.26f),
+                            1f to Color.Transparent
                         )
                     )
                 )
@@ -2519,15 +2518,22 @@ private fun ArtistScreen(
                         LineIcon(LineIcons.chevronLeft, Color.White, Modifier.size(25.dp), 2.1f)
                     }
                 }
-                Column(modifier = Modifier.align(Alignment.BottomStart).padding(start = 20.dp, end = 20.dp, bottom = 20.dp)) {
-                    Text(name, color = Color.White, fontSize = 52.sp, lineHeight = 57.sp, letterSpacing = (-1.82).sp, fontWeight = FontWeight.Bold, fontFamily = EmeryFont)
-                    Text(
-                        "${artistSongs.firstOrNull()?.genre ?: ""} · ${artistSongs.size} músicas · ${albums.size} álbuns",
-                        color = Color.White.copy(alpha = 0.82f),
-                        fontSize = 14.sp, fontWeight = FontWeight.SemiBold, fontFamily = EmeryFont,
-                        modifier = Modifier.padding(top = 6.dp)
-                    )
-                }
+            }
+            // Nome abaixo da foto, no fundo do tema, como nas
+            // referencias: legivel no claro e no escuro, sem faixa
+            // gigante entre a foto e o conteudo.
+            Column(modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 18.dp, bottom = 4.dp)) {
+                Text(name, color = ThemeState.colors.text, fontSize = 40.sp, lineHeight = 45.sp, letterSpacing = (-1.4).sp, fontWeight = FontWeight.Bold, fontFamily = EmeryFont)
+                Text(
+                    listOf(
+                        artistSongs.firstOrNull()?.genre ?: "",
+                        "${artistSongs.size} músicas",
+                        "${albums.size} álbuns"
+                    ).filter { it.isNotBlank() }.joinToString(" · "),
+                    color = ThemeState.colors.muted,
+                    fontSize = 14.sp, fontWeight = FontWeight.SemiBold, fontFamily = EmeryFont,
+                    modifier = Modifier.padding(top = 5.dp)
+                )
             }
             if (artistSongs.isNotEmpty()) {
                 PlayButtons(
