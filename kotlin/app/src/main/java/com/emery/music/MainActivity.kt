@@ -44,6 +44,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -1244,6 +1245,7 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                         pb = pb,
                         onToggle = { if (pb.playing) controller?.pause() else controller?.play() },
                         onNext = { controller?.seekToNextMediaItem() },
+                        onPrevious = { controller?.seekToPreviousMediaItem() },
                         onOpen = { playerOpen = true },
                         onDismiss = { controller?.pause(); miniClosed = true }
                     )
@@ -2916,12 +2918,14 @@ private fun MiniPlayer(
     pb: PlaybackState,
     onToggle: () -> Unit,
     onNext: () -> Unit,
+    onPrevious: () -> Unit = {},
     onOpen: () -> Unit,
     onDismiss: () -> Unit = {}
 ) {
     // Arrastar o card para baixo fecha, seguindo o dedo, com retorno
     // por mola no arrasto curto, como no WebView aprovado.
     val dragY = remember { Animatable(0f) }
+    val dragX = remember { Animatable(0f) }
     val enterY = remember { Animatable(90f) }
     LaunchedEffect(Unit) {
         enterY.animateTo(0f, spring(dampingRatio = 0.78f, stiffness = 340f))
@@ -2931,9 +2935,11 @@ private fun MiniPlayer(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)
             .graphicsLayer {
                 translationY = dragY.value + enterY.value
+                translationX = dragX.value
                 val shrink = 1f - (dragY.value / 900f).coerceIn(0f, 0.04f)
                 scaleX = shrink; scaleY = shrink
-                alpha = 1f - (dragY.value / 420f).coerceIn(0f, 0.75f)
+                alpha = (1f - (dragY.value / 420f).coerceIn(0f, 0.75f)) *
+                    (1f - (kotlin.math.abs(dragX.value) / 520f).coerceIn(0f, 0.45f))
                 // Sombra na mesma camada do gesto: acompanha o arrasto
                 // e desvanece junto, sem sumir cortada na barra.
                 shadowElevation = 20.dp.toPx() * alpha
@@ -2945,23 +2951,56 @@ private fun MiniPlayer(
             .background(ThemeState.colors.glass.copy(alpha = 0.72f))
             .border(1.dp, if (TintState.active) TintState.accent.copy(alpha = 0.28f) else ThemeState.colors.line, RoundedCornerShape(20.dp))
             .pointerInput(Unit) {
-                detectVerticalDragGestures(
-                    onVerticalDrag = { change, amount ->
+                // Um gesto so, com eixo travado pelo primeiro movimento:
+                // baixo para parar, esquerda proxima, direita anterior,
+                // seguindo o dedo e voltando por mola no arrasto curto.
+                var axis = 0
+                detectDragGestures(
+                    onDragStart = { axis = 0 },
+                    onDrag = { change, amount ->
                         change.consume()
-                        scope.launch { dragY.snapTo((dragY.value + amount).coerceAtLeast(0f)) }
+                        if (axis == 0) {
+                            axis = if (kotlin.math.abs(amount.x) > kotlin.math.abs(amount.y)) 1 else 2
+                        }
+                        scope.launch {
+                            if (axis == 1) {
+                                dragX.snapTo((dragX.value + amount.x).coerceIn(-220f, 220f))
+                            } else {
+                                dragY.snapTo((dragY.value + amount.y).coerceAtLeast(0f))
+                            }
+                        }
                     },
                     onDragEnd = {
                         scope.launch {
-                            if (dragY.value > 110f) {
-                                dragY.animateTo(340f, spring(dampingRatio = 0.9f, stiffness = 320f))
-                                onDismiss()
-                            } else {
-                                dragY.animateTo(0f, spring(dampingRatio = 0.72f, stiffness = 380f))
+                            when {
+                                dragY.value > 110f -> {
+                                    dragY.animateTo(340f, spring(dampingRatio = 0.9f, stiffness = 320f))
+                                    onDismiss()
+                                }
+                                dragX.value < -90f -> {
+                                    dragX.animateTo(-180f, spring(dampingRatio = 0.9f, stiffness = 340f))
+                                    onNext()
+                                    dragX.snapTo(120f)
+                                    dragX.animateTo(0f, spring(dampingRatio = 0.78f, stiffness = 340f))
+                                }
+                                dragX.value > 90f -> {
+                                    dragX.animateTo(180f, spring(dampingRatio = 0.9f, stiffness = 340f))
+                                    onPrevious()
+                                    dragX.snapTo(-120f)
+                                    dragX.animateTo(0f, spring(dampingRatio = 0.78f, stiffness = 340f))
+                                }
+                                else -> {
+                                    launch { dragY.animateTo(0f, spring(dampingRatio = 0.72f, stiffness = 380f)) }
+                                    dragX.animateTo(0f, spring(dampingRatio = 0.72f, stiffness = 380f))
+                                }
                             }
                         }
                     },
                     onDragCancel = {
-                        scope.launch { dragY.animateTo(0f, spring(dampingRatio = 0.72f, stiffness = 380f)) }
+                        scope.launch {
+                            launch { dragY.animateTo(0f, spring(dampingRatio = 0.72f, stiffness = 380f)) }
+                            dragX.animateTo(0f, spring(dampingRatio = 0.72f, stiffness = 380f))
+                        }
                     }
                 )
             }
