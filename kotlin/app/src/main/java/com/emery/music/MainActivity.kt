@@ -2398,7 +2398,7 @@ private fun ArtistScreen(
                 Box(
                     modifier = Modifier.align(Alignment.TopStart)
                         .statusBarsPadding().padding(start = 16.dp, top = 14.dp)
-                        .size(42.dp).shadow(8.dp, CircleShape).clip(CircleShape)
+                        .size(42.dp).clip(CircleShape)
                         .background(Color(0xFF0A0C10).copy(alpha = 0.36f))
                         .border(1.dp, Color.White.copy(alpha = 0.17f), CircleShape)
                         .tap { onBack() },
@@ -2464,8 +2464,14 @@ private fun ArtistScreen(
                     ) {
                         Column {
                             Text(
-                                bio.take(5000),
-                                color = ThemeState.colors.muted, fontSize = 15.5.sp, lineHeight = 26.sp, fontWeight = FontWeight.Medium,
+                                // Paragrafos normalizados: a Wikipedia
+                                // traz linhas vazias que viravam um vao
+                                // enorme entre paragrafos.
+                                bio.take(5000).split(Regex("\\n\\s*\\n"))
+                                    .map { it.trim().replace(Regex("\\s*\\n\\s*"), " ") }
+                                    .filter { it.isNotBlank() }
+                                    .joinToString("\n\n"),
+                                color = ThemeState.colors.muted, fontSize = 15.5.sp, lineHeight = 23.5.sp, fontWeight = FontWeight.Medium,
                                 maxLines = if (expanded) Int.MAX_VALUE else 4,
                                 overflow = TextOverflow.Ellipsis
                             )
