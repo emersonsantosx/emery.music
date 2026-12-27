@@ -97,6 +97,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -1804,7 +1805,7 @@ private fun SettingsScreen(
                         },
                         fontSize = 34.sp, letterSpacing = (-1.19).sp, fontFamily = EmeryFont
                     )
-                    Text("Versão 0.3.20", color = c.muted, fontSize = 13.5.sp, fontWeight = FontWeight.Medium, fontFamily = EmeryFont, modifier = Modifier.padding(top = 10.dp))
+                    Text("Versão 0.3.21", color = c.muted, fontSize = 13.5.sp, fontWeight = FontWeight.Medium, fontFamily = EmeryFont, modifier = Modifier.padding(top = 10.dp))
                 }
             }
         }
@@ -3886,35 +3887,52 @@ private fun PlayerScreen(
 }
 
 /**
- * Transicao do Groove Music, nos valores da previa aprovada pelo
- * Emerson na velocidade Calma nas duas orientacoes: foto oficial
- * preenchendo a tela inteira, movimento calmo e constante ate o
- * limite do percurso e, ao encostar no limite, a proxima entra em
- * fade suave de 1,8s, independente dos segundos, sem parada e sem
- * retorno, sentido alternando a cada foto.
+ * Transicao do Groove Music reproduzindo a previa aprovada pelo
+ * Emerson na velocidade Calma nas duas orientacoes, linha a linha:
+ * foto preenchendo a tela inteira, tamanho fixo durante toda a
+ * vida da camada (a previa nao tem zoom animado nem deslocamento
+ * por rosto, so o zoom leve fixo da horizontal que garante corte
+ * vertical de pelo menos 52% da altura), movimento calmo e
+ * constante ate o limite do percurso e, ao encostar no limite, a
+ * proxima entra em fade suave de 1,8s, independente dos segundos,
+ * sem parada e sem retorno, sentido alternando a cada foto.
  *
- * Valores exatos da previa (escala 390x844): velocidade Calma de
- * 16 px/s, fator 3 no percurso lateral da vertical e 0,62 no
- * percurso vertical da horizontal, escalados pelo lado maior da
- * tela sobre 844. Percurso e a parte cortada menos a distancia do
- * fade nas duas pontas, entao a foto que entra nasce encostada no
- * limite dela e a que sai passa do limite na mesma velocidade
- * durante o fade. Na vertical o percurso completo leva cerca de
- * 19,5s e na horizontal cerca de 16,8s, equilibrados. Na
- * horizontal um zoom leve garante corte vertical de pelo menos
- * 52% da altura, para haver percurso de verdade. Alfa da que
- * entra em smootherstep e blur de 7dp sumindo com o fade, como
- * na previa. Zoom lento de 1,0 a 1,12 ao longo do percurso e
- * enquadramento nos rostos do ML Kit seguem valendo, fotografados
- * no nascimento da camada.
+ * Valores exatos da previa (escala 390x844, foto 1280x720):
+ * velocidade Calma de 16 px/s, fator 3 no percurso lateral da
+ * vertical e 0,62 no percurso vertical da horizontal, escalados
+ * pelo lado maior da tela sobre 844. Percurso e a parte cortada
+ * menos a distancia do fade nas duas pontas, entao a foto que
+ * entra nasce encostada no limite dela (s negativo) e a que sai
+ * passa de 1 na mesma velocidade durante o fade. Alfa da que
+ * entra em smootherstep e blur de 7dp sumindo com o fade; a que
+ * sai fica opaca e sem blur por baixo. Primeira foto nasce em
+ * s = 0,1 sem fade. Girar mantem a foto e o ponto do percurso,
+ * so muda o eixo, e um fade em andamento e cancelado como na
+ * previa. Na vertical o percurso completo leva cerca de 19,5s e
+ * na horizontal cerca de 16,8s para foto 16:9.
+ *
+ * Um relogio so, como o requestAnimationFrame da previa: cada
+ * quadro soma dt (limitado a 0,05s, igual a previa) em todas as
+ * camadas e no fade. A 0.3.20 tinha tres relogios separados
+ * (Animatable do percurso, delay do limite e Animatable do fade)
+ * mais zoom de 1,0 a 1,12 e centro deslocado pelos rostos, que a
+ * previa nao tem: a velocidade aparente variava ao longo da foto
+ * e quadros atrasados faziam a posicao saltar para compensar.
  */
-private data class GrooveLayer(
+private class GrooveLayer(
     val file: File,
     val index: Int,
     val bornAt: Long,
-    val startS: Float,
-    val initial: Boolean = false
-)
+    val initial: Boolean,
+    startS: Float
+) {
+    // s = fracao do percurso: 0 no inicio, 1 ao encostar no limite.
+    // Lido so dentro da camada grafica, entao escrever a cada quadro
+    // nao recompoe a tela.
+    var s by mutableFloatStateOf(startS)
+    // Tempo do fade de entrada; a primeira foto ja nasce visivel.
+    var fadeT by mutableFloatStateOf(if (initial) 1.8f else 0f)
+}
 
 private data class GrooveGeometry(
     val displayW: Float,
@@ -3925,10 +3943,7 @@ private data class GrooveGeometry(
     val speed: Float,
     val fadeDist: Float,
     val travel: Float
-) {
-    val travelSeconds: Float get() = travel / speed
-    val endS: Float get() = 1f + fadeDist / travel
-}
+)
 
 private fun grooveGeometry(widthPx: Float, heightPx: Float, aspect: Float): GrooveGeometry {
     val axisX = heightPx >= widthPx
@@ -3951,19 +3966,7 @@ private fun GrooveArtistPhoto(allPhotos: List<File>, song: Song) {
     val photos = remember(allPhotos.map { it.absolutePath }) { photosForRotation(allPhotos) }
     var layers by remember(song.artist) { mutableStateOf<List<GrooveLayer>>(emptyList()) }
     var cycle by remember(song.artist) { mutableStateOf(0) }
-    var handledBornAt by remember(song.artist) { mutableStateOf(0L) }
-    val scope = rememberCoroutineScope()
-    // Rostos da galeria detectados em segundo plano, um por vez, para
-    // cada foto ja entrar enquadrada quando chegar a vez dela.
-    LaunchedEffect(photos) {
-        if (photos.isNotEmpty()) {
-            withContext(Dispatchers.IO) {
-                for (photo in photos) {
-                    try { FaceFocusCache.focus(context, photo) } catch (_: Exception) {}
-                }
-            }
-        }
-    }
+    var fading by remember(song.artist) { mutableStateOf(false) }
     // A lista pode crescer quando a busca termina (cache parcial
     // virando galeria completa) sem reiniciar a foto atual: a lista
     // nova entra na proxima troca, lida pelo estado atualizado.
@@ -3983,50 +3986,91 @@ private fun GrooveArtistPhoto(allPhotos: List<File>, song: Song) {
     LaunchedEffect(song.artist, photos.isEmpty()) {
         if (photos.isEmpty()) {
             layers = emptyList()
+            fading = false
             return@LaunchedEffect
         }
         if (layers.isEmpty()) {
             // Primeira foto ja no inicio do percurso, sem fade,
-            // como na previa (s = 0,1).
+            // como na previa (s = 0,1, sentido -1).
             cycle = 0
-            layers = listOf(GrooveLayer(photos[0], 0, System.currentTimeMillis(), startS = 0.1f, initial = true))
+            fading = false
+            layers = listOf(
+                GrooveLayer(photos[0], 0, System.currentTimeMillis(), initial = true, startS = 0.1f)
+            )
             prefetch(photos[1 % photos.size])
         }
     }
-    // A troca e disparada pela foto atual ao encostar no limite do
-    // percurso, nao por um relogio fixo de segundos.
-    val onLimit by rememberUpdatedState<(GrooveLayer) -> Unit>({ finished ->
-        val current = layers.lastOrNull()
-        val list = latestPhotos
-        if (current != null && current.bornAt == finished.bornAt &&
-            handledBornAt != finished.bornAt && list.isNotEmpty()
-        ) {
-            handledBornAt = finished.bornAt
-            val currentIndex = list.indexOfFirst {
-                it.absolutePath == current.file.absolutePath
-            }
-            val nextIndex = if (currentIndex >= 0) (currentIndex + 1) % list.size else 0
-            cycle += 1
-            // A que entra nasce encostada no limite dela (s negativo
-            // na distancia do fade) e chega em s = 0 quando o fade
-            // termina, sem parada e sem retorno. Com uma foto so,
-            // ela transita para si mesma no sentido contrario.
-            val incoming = GrooveLayer(
-                list[nextIndex], cycle, System.currentTimeMillis(), startS = Float.NaN
-            )
-            layers = listOf(current, incoming)
-            prefetch(list[(nextIndex + 1) % list.size])
-            scope.launch {
-                delay(1800)
-                if (layers.size == 2 && layers[1].bornAt == incoming.bornAt) {
-                    layers = listOf(incoming)
-                }
-            }
-        }
-    })
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val widthPx = with(LocalDensity.current) { maxWidth.toPx() }
         val heightPx = with(LocalDensity.current) { maxHeight.toPx() }
+        val latestWidth by rememberUpdatedState(widthPx)
+        val latestHeight by rememberUpdatedState(heightPx)
+        // O tick da previa: um relogio so avanca todas as camadas e
+        // o fade com o mesmo dt, limitado a 0,05s. Quadro atrasado
+        // nao faz a foto saltar para compensar o tempo perdido.
+        LaunchedEffect(song.artist) {
+            var lastNow = -1L
+            var lastAxisX: Boolean? = null
+            while (true) {
+                withFrameNanos { now ->
+                    val dt = if (lastNow < 0L) 0f
+                        else minOf(0.05f, (now - lastNow) / 1_000_000_000f)
+                    lastNow = now
+                    val w = latestWidth
+                    val h = latestHeight
+                    if (w <= 0f || h <= 0f || layers.isEmpty()) return@withFrameNanos
+                    val axisX = h >= w
+                    if (lastAxisX != null && lastAxisX != axisX && fading) {
+                        // Girar no meio do fade cancela a troca, como
+                        // na previa: sai a que estava saindo e a que
+                        // entrava segue do ponto em que esta.
+                        val incoming = layers.last()
+                        incoming.s = maxOf(0f, incoming.s)
+                        incoming.fadeT = 1.8f
+                        layers = listOf(incoming)
+                        fading = false
+                    }
+                    lastAxisX = axisX
+                    for (layer in layers) {
+                        val g = grooveGeometry(
+                            w, h, photoAspect(layer.file).coerceAtLeast(0.2f)
+                        )
+                        layer.s += g.speed * dt / g.travel
+                        if (layer.fadeT < 1.8f) layer.fadeT += dt
+                    }
+                    if (fading) {
+                        if (layers.last().fadeT >= 1.8f) {
+                            layers = listOf(layers.last())
+                            fading = false
+                        }
+                    } else if (layers.last().s >= 1f) {
+                        // Encostou no limite: a proxima entra na hora,
+                        // independente dos segundos que o percurso levou.
+                        val current = layers.last()
+                        val list = latestPhotos
+                        if (list.isNotEmpty()) {
+                            val currentIndex = list.indexOfFirst {
+                                it.absolutePath == current.file.absolutePath
+                            }
+                            val nextIndex =
+                                if (currentIndex >= 0) (currentIndex + 1) % list.size else 0
+                            cycle += 1
+                            val nextFile = list[nextIndex]
+                            val g = grooveGeometry(
+                                w, h, photoAspect(nextFile).coerceAtLeast(0.2f)
+                            )
+                            val incoming = GrooveLayer(
+                                nextFile, cycle, System.currentTimeMillis(),
+                                initial = false, startS = -g.fadeDist / g.travel
+                            )
+                            layers = listOf(current, incoming)
+                            fading = true
+                            prefetch(list[(nextIndex + 1) % list.size])
+                        }
+                    }
+                }
+            }
+        }
         if (layers.isEmpty()) {
             // Ultimo recurso enquanto a foto oficial nao chega, ou
             // quando o artista nao tem nenhuma: capa desfocada e
@@ -4040,7 +4084,7 @@ private fun GrooveArtistPhoto(allPhotos: List<File>, song: Song) {
             )
             return@BoxWithConstraints
         }
-        for ((position, layer) in layers.withIndex()) {
+        for (layer in layers) {
             // Identidade pela camada, nao pela posicao na lista: quando
             // a que sai some, a que entrou nao renasce do zero.
             key(layer.bornAt) {
@@ -4048,9 +4092,7 @@ private fun GrooveArtistPhoto(allPhotos: List<File>, song: Song) {
                     layer = layer,
                     widthPx = widthPx,
                     heightPx = heightPx,
-                    description = song.artist,
-                    isCurrent = position == layers.lastIndex,
-                    onLimit = onLimit
+                    description = song.artist
                 )
             }
         }
@@ -4062,60 +4104,14 @@ private fun androidx.compose.foundation.layout.BoxScope.GrooveLayerPhoto(
     layer: GrooveLayer,
     widthPx: Float,
     heightPx: Float,
-    description: String,
-    isCurrent: Boolean,
-    onLimit: (GrooveLayer) -> Unit
+    description: String
 ) {
-    val context = LocalContext.current
     val aspect = remember(layer.file) { photoAspect(layer.file).coerceAtLeast(0.2f) }
     val geometry = grooveGeometry(widthPx, heightPx, aspect)
-    // Foco fotografado no nascimento da camada, so do cache: foco
-    // que chega depois vale para o proximo ciclo, sem deslizar o
-    // enquadramento no meio da foto.
-    val focus = remember(layer.bornAt) {
-        FaceFocusCache.cached(context, layer.file) ?: FaceFocus.Default
-    }
     val direction = if (layer.index % 2 == 0) -1f else 1f
-    // s = fracao do percurso: 0 no inicio, 1 ao encostar no limite.
-    // A que entra nasce em s negativo, na distancia do fade.
-    val startS = if (layer.startS.isNaN()) -geometry.fadeDist / geometry.travel else layer.startS
-    val progressAnim = remember(layer.bornAt) { Animatable(startS) }
-    // Movimento linear na velocidade Calma da previa, lido so na
-    // camada grafica. Girar o aparelho mantem a foto e o ponto do
-    // percurso, so muda o eixo e o tempo restante e recalculado
-    // a partir do s atual, sem salto.
-    LaunchedEffect(layer.bornAt, geometry.axisX) {
-        val remainingS = (geometry.endS - progressAnim.value).coerceAtLeast(0f)
-        progressAnim.animateTo(
-            geometry.endS,
-            tween((remainingS * geometry.travelSeconds * 1000f).toInt().coerceAtLeast(1), easing = LinearEasing)
-        )
-    }
-    // Ao encostar no limite (s = 1), a proxima entra em fade na
-    // hora, independente dos segundos que o percurso levou.
-    LaunchedEffect(layer.bornAt, geometry.axisX, isCurrent) {
-        if (isCurrent) {
-            val remainingS = (1f - progressAnim.value).coerceAtLeast(0f)
-            delay((remainingS * geometry.travelSeconds * 1000f).toLong())
-            onLimit(layer)
-        }
-    }
-    val enterAnim = remember(layer.bornAt) { Animatable(0f) }
-    LaunchedEffect(layer.bornAt) {
-        enterAnim.animateTo(1f, tween(1800, easing = LinearEasing))
-    }
     val density = LocalDensity.current
     val blurPxPerDp = with(density) { 1.dp.toPx() }
     val initial = layer.initial
-    // Centro do percurso no enquadramento dos rostos, preso para o
-    // nascimento encostado no limite e o fim do fade caberem no
-    // corte sem revelar borda: so desloca no sentido do movimento
-    // e no maximo o corte que o zoom cria.
-    val displayAxis = if (geometry.axisX) geometry.displayW else geometry.displayH
-    val focusAxis = if (geometry.axisX) focus.x else focus.y
-    val zoomGain = displayAxis * geometry.baseScale * 0.12f / 2f
-    val desiredCenter = displayAxis * geometry.baseScale * (0.5f - focusAxis)
-    val center = direction * (direction * desiredCenter).coerceIn(0f, zoomGain)
 
     Box(
         modifier = Modifier.fillMaxSize().graphicsLayer {
@@ -4123,7 +4119,7 @@ private fun androidx.compose.foundation.layout.BoxScope.GrooveLayerPhoto(
             // sumindo junto. A que sai fica opaca por baixo, sem
             // mergulho de opacidade no meio. A primeira imagem
             // nasce visivel, sem fade.
-            val enterRaw = enterAnim.value.coerceIn(0f, 1f)
+            val enterRaw = (layer.fadeT / 1.8f).coerceIn(0f, 1f)
             val f = enterRaw * enterRaw * enterRaw *
                 (enterRaw * (enterRaw * 6f - 15f) + 10f)
             alpha = if (initial) 1f else f
@@ -4143,14 +4139,14 @@ private fun androidx.compose.foundation.layout.BoxScope.GrooveLayerPhoto(
                 )
                 .align(Alignment.Center)
                 .graphicsLayer {
-                    val s = progressAnim.value
-                    val traveled = geometry.fadeDist + s * geometry.travel
-                    val offset = center + direction * (traveled - geometry.overflow / 2f)
-                    // Zoom lento de 1,0 a 1,12 ao longo do percurso,
-                    // continuando na mesma taxa durante o fade.
-                    val zoomProgress = if (initial) s - 0.1f else s + geometry.fadeDist / geometry.travel
-                    val scale = geometry.baseScale * (1f + zoomProgress.coerceAtLeast(0f) * 0.12f)
-                    scaleX = scale; scaleY = scale
+                    // Tamanho fixo, como a imagem da previa: so a
+                    // translacao anda, em velocidade constante, do
+                    // limite de um lado ao limite do outro. O eixo
+                    // sem corte fica centrado.
+                    val traveled = geometry.fadeDist + layer.s * geometry.travel
+                    val offset = direction * (traveled - geometry.overflow / 2f)
+                    scaleX = geometry.baseScale
+                    scaleY = geometry.baseScale
                     translationX = if (geometry.axisX) offset else 0f
                     translationY = if (geometry.axisX) 0f else offset
                 },
