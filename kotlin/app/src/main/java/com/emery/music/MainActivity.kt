@@ -827,7 +827,15 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                 pb.currentId = mediaItem?.mediaId?.toLongOrNull() ?: Long.MIN_VALUE
                 pb.positionMs = 0
             }
-            override fun onIsPlayingChanged(isPlaying: Boolean) { pb.playing = isPlaying }
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                pb.playing = isPlaying
+                if (!isPlaying) controller?.let { c ->
+                    prefs.edit()
+                        .putLong("retomar-posicao", c.currentPosition.coerceAtLeast(0))
+                        .putLong("retomar-musica", pb.currentId)
+                        .apply()
+                }
+            }
             override fun onShuffleModeEnabledChanged(enabled: Boolean) { pb.shuffle = enabled }
             override fun onRepeatModeChanged(mode: Int) { pb.repeat = mode }
         }
@@ -846,11 +854,22 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
     }
 
     LaunchedEffect(playerOpen) {
+        var ticks = 0
         while (true) {
             controller?.let {
                 if (it.isPlaying || playerOpen) {
                     pb.positionMs = it.currentPosition.coerceAtLeast(0)
                     pb.durationMs = it.duration.takeIf { d -> d > 0 } ?: 0
+                }
+                // Retomar onde parou: posicao guardada a cada poucos
+                // segundos e ao pausar, para fechar o app nao perder.
+                if (++ticks % 10 == 0 && pb.currentId != Long.MIN_VALUE) {
+                    prefs.edit()
+                        .putLong("retomar-posicao", it.currentPosition.coerceAtLeast(0))
+                        .putLong("retomar-musica", pb.currentId)
+                        .putBoolean("retomar-aleatorio", pb.shuffle)
+                        .putInt("retomar-repetir", pb.repeat)
+                        .apply()
                 }
             }
             delay(if (playerOpen) 100 else 500)
@@ -877,6 +896,12 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                 .build()
             } }
             val index = queue.indexOfFirst { it.id == start.id }.coerceAtLeast(0)
+            prefs.edit()
+                .putString("retomar-fila", queue.joinToString(",") { it.id.toString() })
+                .putLong("retomar-musica", start.id)
+                .putLong("retomar-posicao", 0)
+                .putBoolean("retomar-aleatorio", shuffleStart)
+                .apply()
             c.shuffleModeEnabled = shuffleStart
             c.setMediaItems(items, index, 0)
             c.prepare()
@@ -884,6 +909,46 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
             pb.currentId = start.id
             miniClosed = false
         }
+    }
+
+    // Restaurar ao reabrir: fila, musica, posicao, aleatorio e
+    // repetir, com o mini player pronto para tocar, sem tocar sozinho.
+    var restored by remember { mutableStateOf(false) }
+    LaunchedEffect(controller, songs) {
+        val c = controller ?: return@LaunchedEffect
+        if (restored || songs.isEmpty()) return@LaunchedEffect
+        restored = true
+        if (c.currentMediaItem != null) return@LaunchedEffect
+        val queueIds = prefs.getString("retomar-fila", "")?.split(",")
+            ?.mapNotNull { it.toLongOrNull() } ?: emptyList()
+        val queue = queueIds.mapNotNull { id -> songs.firstOrNull { it.id == id } }
+        val startId = prefs.getLong("retomar-musica", Long.MIN_VALUE)
+        val start = queue.firstOrNull { it.id == startId } ?: return@LaunchedEffect
+        val items = withContext(Dispatchers.Default) { queue.map { song ->
+            MediaItem.Builder()
+                .setMediaId(song.id.toString())
+                .setUri(song.uri)
+                .setMediaMetadata(
+                    MediaMetadata.Builder()
+                        .setTitle(song.title).setArtist(song.artist)
+                        .setAlbumTitle(song.album).setArtworkUri(song.albumArtUri)
+                        .build()
+                ).build()
+        } }
+        c.shuffleModeEnabled = prefs.getBoolean("retomar-aleatorio", false)
+        c.repeatMode = prefs.getInt("retomar-repetir", Player.REPEAT_MODE_OFF)
+        c.setMediaItems(
+            items, queue.indexOfFirst { it.id == start.id }.coerceAtLeast(0),
+            prefs.getLong("retomar-posicao", 0)
+        )
+        c.prepare()
+        c.pause()
+        pb.currentId = start.id
+        pb.positionMs = prefs.getLong("retomar-posicao", 0)
+        pb.durationMs = start.durationMs
+        pb.shuffle = c.shuffleModeEnabled
+        pb.repeat = c.repeatMode
+        miniClosed = false
     }
 
     val currentSong = remember(songs, pb.currentId) { songs.firstOrNull { it.id == pb.currentId } }
