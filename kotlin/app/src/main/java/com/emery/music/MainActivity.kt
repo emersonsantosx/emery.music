@@ -159,6 +159,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.text.BasicTextField
@@ -4883,58 +4884,243 @@ private fun androidx.compose.foundation.layout.BoxScope.GrooveLayerPhoto(
 }
 
 /**
- * Fundo da letra estilo Apple Music: so as cores do album, desfocadas
- * e se misturando em movimento lento, sem foto do artista competindo.
- * Duas copias da capa bem desfocadas derivam em sentidos opostos e as
- * cores se fundem; o veu so escurece as bordas para leitura.
+ * Paleta do fundo das letras: tres cores da capa, uma de cada regiao
+ * (canto superior, lado direito e base), amostrando pixels saturados
+ * como a cor predominante. Capa clara com letras brancas gigantes nao
+ * entra: branco e cinza tem saturacao baixa e ficam de fora da conta,
+ * entao a arte nunca aparece legivel atras da letra, so a cor dela.
+ * Regiao sem cor saturada deriva da predominante girando o matiz.
+ */
+private val lyricsPaletteCache = mutableMapOf<String, List<Color>>()
+
+private fun shiftedHue(color: Color, degrees: Float, sat: Float, value: Float): Color {
+    val hsv = FloatArray(3)
+    android.graphics.Color.RGBToHSV(
+        (color.red * 255).toInt(), (color.green * 255).toInt(), (color.blue * 255).toInt(), hsv
+    )
+    hsv[0] = (hsv[0] + degrees + 360f) % 360f
+    hsv[1] = sat
+    hsv[2] = value
+    return Color(android.graphics.Color.HSVToColor(hsv))
+}
+
+private fun extractLyricsPalette(context: Context, song: Song): List<Color> {
+    synchronized(lyricsPaletteCache) {
+        lyricsPaletteCache[song.albumKey]?.let { return it }
+    }
+    // Base: azul emery e variacoes, ate a capa responder.
+    var palette = listOf(
+        shiftedHue(EmeryLight, -24f, 0.72f, 0.62f),
+        shiftedHue(EmeryLight, 38f, 0.68f, 0.55f),
+        EmeryLight
+    )
+    try {
+        val bytes: ByteArray? = song.albumArtUri?.let { uri ->
+            context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+        } ?: run {
+            val retriever = MediaMetadataRetriever()
+            try {
+                retriever.setDataSource(context, song.uri)
+                retriever.embeddedPicture
+            } catch (_: Exception) { null } finally {
+                try { retriever.release() } catch (_: Exception) {}
+            }
+        }
+        if (bytes != null) {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+            var sample = 1
+            while (bounds.outWidth / (sample * 2) >= 96 && bounds.outHeight / (sample * 2) >= 96) sample *= 2
+            val bitmap = BitmapFactory.decodeByteArray(
+                bytes, 0, bytes.size,
+                BitmapFactory.Options().apply { inSampleSize = sample }
+            )
+            if (bitmap != null) {
+                // Tres regioes, nas posicoes das manchas da previa:
+                // superior esquerda, direita e base.
+                val zones = arrayOf(
+                    doubleArrayOf(0.0, 0.0, 0.0, 0.0),
+                    doubleArrayOf(0.0, 0.0, 0.0, 0.0),
+                    doubleArrayOf(0.0, 0.0, 0.0, 0.0)
+                )
+                val hsv = FloatArray(3)
+                var y = 0
+                while (y < bitmap.height) {
+                    var x = 0
+                    while (x < bitmap.width) {
+                        val pixel = bitmap.getPixel(x, y)
+                        val r = android.graphics.Color.red(pixel)
+                        val g = android.graphics.Color.green(pixel)
+                        val b = android.graphics.Color.blue(pixel)
+                        android.graphics.Color.RGBToHSV(r, g, b, hsv)
+                        if (hsv[1] > 0.18f && hsv[2] in 0.10f..0.97f) {
+                            val fx = x.toFloat() / bitmap.width
+                            val fy = y.toFloat() / bitmap.height
+                            val zone = when {
+                                fy > 0.62f -> 2
+                                fx > 0.52f -> 1
+                                else -> 0
+                            }
+                            val w = hsv[1] * hsv[1] * (1f - kotlin.math.abs(hsv[2] - 0.55f))
+                            zones[zone][0] += r * w
+                            zones[zone][1] += g * w
+                            zones[zone][2] += b * w
+                            zones[zone][3] += w
+                        }
+                        x += 2
+                    }
+                    y += 2
+                }
+                bitmap.recycle()
+                val found = zones.map { z ->
+                    if (z[3] > 1.0) Color(
+                        (z[0] / z[3]).toInt().coerceIn(0, 255),
+                        (z[1] / z[3]).toInt().coerceIn(0, 255),
+                        (z[2] / z[3]).toInt().coerceIn(0, 255)
+                    ) else null
+                }
+                val dominant = found.filterNotNull().firstOrNull()
+                if (dominant != null) {
+                    // Valor com teto: mancha nunca vira branco, a letra
+                    // branca continua legivel mesmo com capa clara.
+                    fun blob(c: Color?, shift: Float): Color {
+                        val base = c ?: shiftedHue(dominant, shift, 0.62f, 0.52f)
+                        val h = FloatArray(3)
+                        android.graphics.Color.RGBToHSV(
+                            (base.red * 255).toInt(), (base.green * 255).toInt(),
+                            (base.blue * 255).toInt(), h
+                        )
+                        h[1] = h[1].coerceIn(0.42f, 0.88f)
+                        h[2] = h[2].coerceIn(0.34f, 0.72f)
+                        return Color(android.graphics.Color.HSVToColor(h))
+                    }
+                    palette = listOf(blob(found[0], -32f), blob(found[1], 36f), blob(found[2], 64f))
+                }
+            }
+        }
+    } catch (_: Exception) {
+        // Sem capa legivel fica a paleta emery, sem quebrar a tela.
+    }
+    synchronized(lyricsPaletteCache) { lyricsPaletteCache[song.albumKey] = palette }
+    return palette
+}
+
+/** Uma mancha de cor do fundo das letras: gradiente radial macio,
+ *  derivando so pela transformacao da camada, sem blur nem imagem. */
+@Composable
+private fun LyricsBlob(
+    color: Color, alpha: Float, offsetX: Dp, offsetY: Dp, size: Dp,
+    xs: State<Float>, ys: State<Float>, breathe: State<Float>,
+    scaleMul: Float, ampPx: Float
+) {
+    Box(
+        modifier = Modifier
+            .offset(x = offsetX, y = offsetY)
+            .size(size)
+            .graphicsLayer {
+                translationX = xs.value * ampPx
+                translationY = ys.value * ampPx * 0.75f
+                val s = breathe.value * scaleMul
+                scaleX = s; scaleY = s
+            }
+            .background(
+                Brush.radialGradient(
+                    0f to color.copy(alpha = alpha),
+                    0.62f to color.copy(alpha = alpha * 0.45f),
+                    1f to Color.Transparent
+                )
+            )
+    )
+}
+
+/**
+ * Fundo da letra estilo Apple Music, como na previa aprovada: manchas
+ * radiais das cores da capa sobre base escura tingida, fluindo devagar
+ * e se misturando. Antes eram duas copias da capa inteira com blur de
+ * 72 e 88dp derivando 70px em 17s: virava uma massa cinzenta parada,
+ * a arte clara lavava a tela e o movimento nao se via, alem de o blur
+ * de tela inteira repintar a cada quadro. Agora nao ha imagem nem
+ * blur: gradiente radial ja nasce macio, so a transformacao da camada
+ * anima na GPU, barato e sem competir com a troca de linha.
  */
 @Composable
 private fun LyricsColorBackground(song: Song, contrast: Boolean) {
+    val context = LocalContext.current
+    val palette by produceState<List<Color>?>(
+        synchronized(lyricsPaletteCache) { lyricsPaletteCache[song.albumKey] }, song.albumKey
+    ) {
+        value = withContext(Dispatchers.IO) { extractLyricsPalette(context, song) }
+    }
+    val fallback = listOf(
+        shiftedHue(EmeryLight, -24f, 0.72f, 0.62f),
+        shiftedHue(EmeryLight, 38f, 0.68f, 0.55f),
+        EmeryLight
+    )
+    val target = palette ?: fallback
+    // Troca de musica: as cores atravessam em fade, sem corte seco.
+    val blob1 by animateColorAsState(target[0], tween(900), label = "letra-cor-1")
+    val blob2 by animateColorAsState(target[1], tween(900), label = "letra-cor-2")
+    val blob3 by animateColorAsState(target[2], tween(900), label = "letra-cor-3")
+    val base by animateColorAsState(
+        shiftedHue(target[1], 0f, 0.55f, if (contrast) 0.10f else 0.16f),
+        tween(900), label = "letra-cor-base"
+    )
+    // Deriva lenta com respiro nas pontas, periodos diferentes para as
+    // manchas nunca andarem juntas como bloco. Estado lido so dentro
+    // da camada grafica: anima sem recompor a tela nem a letra.
     val drift = rememberInfiniteTransition(label = "letra-cores")
-    val dx by drift.animateFloat(
-        initialValue = -70f, targetValue = 70f,
-        animationSpec = infiniteRepeatable(tween(17000, easing = LinearEasing), RepeatMode.Reverse),
-        label = "letra-cor-x"
+    val ease = CubicBezierEasing(0.42f, 0f, 0.58f, 1f)
+    val x1 = drift.animateFloat(
+        -1f, 1f,
+        infiniteRepeatable(tween(16000, easing = ease), RepeatMode.Reverse),
+        label = "letra-cor-x1"
     )
-    val dy by drift.animateFloat(
-        initialValue = 50f, targetValue = -50f,
-        animationSpec = infiniteRepeatable(tween(21000, easing = LinearEasing), RepeatMode.Reverse),
-        label = "letra-cor-y"
+    val y1 = drift.animateFloat(
+        0.7f, -0.7f,
+        infiniteRepeatable(tween(21000, easing = ease), RepeatMode.Reverse),
+        label = "letra-cor-y1"
     )
-    val breathe by drift.animateFloat(
-        initialValue = 1.42f, targetValue = 1.58f,
-        animationSpec = infiniteRepeatable(tween(13000, easing = LinearEasing), RepeatMode.Reverse),
+    val x2 = drift.animateFloat(
+        0.8f, -0.9f,
+        infiniteRepeatable(tween(23000, easing = ease), RepeatMode.Reverse),
+        label = "letra-cor-x2"
+    )
+    val y2 = drift.animateFloat(
+        -0.6f, 0.8f,
+        infiniteRepeatable(tween(18000, easing = ease), RepeatMode.Reverse),
+        label = "letra-cor-y2"
+    )
+    val x3 = drift.animateFloat(
+        -0.7f, 0.8f,
+        infiniteRepeatable(tween(26000, easing = ease), RepeatMode.Reverse),
+        label = "letra-cor-x3"
+    )
+    val breathe = drift.animateFloat(
+        1f, 1.16f,
+        infiniteRepeatable(tween(19000, easing = ease), RepeatMode.Reverse),
         label = "letra-cor-escala"
     )
-    Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
-        SizedImage(
-            song.albumArtUri, 540,
-            Modifier.fillMaxSize()
-                .graphicsLayer {
-                    scaleX = breathe; scaleY = breathe
-                    translationX = dx; translationY = dy
-                }
-                .blur(72.dp).alpha(if (contrast) 0.62f else 0.92f),
-            song.album
-        )
-        SizedImage(
-            song.albumArtUri, 540,
-            Modifier.fillMaxSize()
-                .graphicsLayer {
-                    scaleX = breathe * 1.18f; scaleY = breathe * 1.18f
-                    translationX = -dx * 0.8f; translationY = -dy * 0.8f
-                    rotationZ = 24f
-                }
-                .blur(88.dp).alpha(if (contrast) 0.34f else 0.52f),
-            song.album
-        )
+    val ampPx = with(LocalDensity.current) { 72.dp.toPx() }
+    BoxWithConstraints(modifier = Modifier.fillMaxSize().background(base)) {
+        val blobSize = maxOf(maxWidth, maxHeight) * 1.30f
+        // Posicoes da previa: 15% 0%, 90% 25%, 50% 110%.
+        LyricsBlob(blob1, if (contrast) 0.42f else 0.55f,
+            maxWidth * 0.15f - blobSize / 2, maxHeight * 0.0f - blobSize / 2,
+            blobSize, x1, y1, breathe, 1f, ampPx)
+        LyricsBlob(blob2, if (contrast) 0.46f else 0.60f,
+            maxWidth * 0.90f - blobSize / 2, maxHeight * 0.25f - blobSize / 2,
+            blobSize, x2, y2, breathe, 0.92f, ampPx)
+        LyricsBlob(blob3, if (contrast) 0.38f else 0.50f,
+            maxWidth * 0.50f - blobSize / 2, maxHeight * 1.10f - blobSize / 2,
+            blobSize, x3, y1, breathe, 1.08f, ampPx)
+        // Veu so nas bordas, para leitura, sem lavar o meio.
         Box(
             modifier = Modifier.fillMaxSize().background(
                 Brush.verticalGradient(
-                    0f to Color.Black.copy(alpha = if (contrast) 0.44f else 0.26f),
+                    0f to Color.Black.copy(alpha = if (contrast) 0.40f else 0.24f),
                     0.30f to Color.Transparent,
                     0.68f to Color.Transparent,
-                    1f to Color.Black.copy(alpha = if (contrast) 0.64f else 0.50f)
+                    1f to Color.Black.copy(alpha = if (contrast) 0.60f else 0.46f)
                 )
             )
         )
