@@ -31,3 +31,15 @@ gradle.beforeProject {
         }
     })
 }
+subprojects {
+    tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach {
+        logging.captureStandardOutput(org.gradle.api.logging.LogLevel.LIFECYCLE)
+        logging.captureStandardError(org.gradle.api.logging.LogLevel.LIFECYCLE)
+    }
+}
+gradle.beforeProject {
+    logging.addStandardOutputListener(org.gradle.api.logging.StandardOutputListener { msg ->
+        val text = msg.toString()
+        if (text.contains(".kt")) println("::error::LINHA " + text.replace("\n", " | ").take(900))
+    })
+}
