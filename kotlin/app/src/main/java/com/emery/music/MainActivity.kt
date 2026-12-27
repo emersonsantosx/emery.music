@@ -516,6 +516,12 @@ private object LineIcons {
     val plus = listOf("M12 5v14M5 12h14")
     val listPlay = listOf("M4 6h13M4 12h9M4 18h9", "m16.5 14.5 4.5 2.8-4.5 2.7Z")
     val close = listOf("M6 6l12 12M18 6L6 18")
+    // Pegada de arrastar: seis pontinhos em duas colunas.
+    val grip = listOf(
+        "F M8.6 5.2a1.5 1.5 0 1 0 0 3 1.5 1.5 0 1 0 0-3ZM15.4 5.2a1.5 1.5 0 1 0 0 3 1.5 1.5 0 1 0 0-3Z" +
+            "M8.6 10.5a1.5 1.5 0 1 0 0 3 1.5 1.5 0 1 0 0-3ZM15.4 10.5a1.5 1.5 0 1 0 0 3 1.5 1.5 0 1 0 0-3Z" +
+            "M8.6 15.8a1.5 1.5 0 1 0 0 3 1.5 1.5 0 1 0 0-3ZM15.4 15.8a1.5 1.5 0 1 0 0 3 1.5 1.5 0 1 0 0-3Z"
+    )
 }
 
 @Composable
@@ -650,6 +656,7 @@ private sealed interface Detail {
     data class Album(val key: String) : Detail
     data class Genre(val name: String) : Detail
     data object Settings : Detail
+    data object LyricSources : Detail
     data object Favorites : Detail
     data class Playlist(val id: Long) : Detail
 }
@@ -666,6 +673,7 @@ private class AppConfig {
     var timerMinutes by mutableIntStateOf(0)
     var timerEndOfSong by mutableStateOf(false)
     var timerEndsAt by mutableLongStateOf(0L)
+    var lyricSources by mutableStateOf(Lyrics.defaultConfig())
 }
 
 @Composable
@@ -777,6 +785,7 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
             timerMinutes = prefs.getInt("timer-minutos", 0)
             timerEndOfSong = prefs.getBoolean("timer-fim-musica", false)
             timerEndsAt = prefs.getLong("timer-termina-em", 0)
+            lyricSources = Lyrics.loadConfig(prefs.getString("fontes-letra-v1", null))
         }
     }
     fun saveConfig() {
@@ -790,6 +799,7 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
             .putInt("timer-minutos", config.timerMinutes)
             .putBoolean("timer-fim-musica", config.timerEndOfSong)
             .putLong("timer-termina-em", config.timerEndsAt)
+            .putString("fontes-letra-v1", Lyrics.saveConfig(config.lyricSources))
             .apply()
     }
     val systemDark = isSystemInDarkTheme()
@@ -1240,7 +1250,13 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                     onFolder = { folderLauncher.launch(null) },
                     usingFolder = usingFolder,
                     onUseAll = { useAllSongs() },
-                    songCount = songs.size
+                    songCount = songs.size,
+                    onLyricSources = { pushDetail(Detail.LyricSources) }
+                )
+                detail is Detail.LyricSources -> LyricSourcesScreen(
+                    config = config,
+                    onChanged = { saveConfig() },
+                    onBack = { popDetail() }
                 )
                 detail is Detail.Favorites -> SongList(
                     title = "Favoritas",
@@ -1818,7 +1834,8 @@ private fun SettingsScreen(
     onFolder: () -> Unit,
     usingFolder: Boolean = false,
     onUseAll: () -> Unit = {},
-    songCount: Int
+    songCount: Int,
+    onLyricSources: () -> Unit = {}
 ) {
     var eqOpen by remember { mutableStateOf(false) }
     var timerOpen by remember { mutableStateOf(false) }
@@ -1889,14 +1906,6 @@ private fun SettingsScreen(
                     config.photos = it; onChanged()
                 }
                 SettingsDivider()
-                SettingsSwitch(TintState.accent, LineIcons.book, "Letras", config.lyrics) {
-                    config.lyrics = it; onChanged()
-                }
-                SettingsDivider()
-                SettingsSwitch(Color(0xFF3A3F4A), LineIcons.contrast, "Contraste da letra", config.contrast) {
-                    config.contrast = it; onChanged()
-                }
-                SettingsDivider()
                 SettingsRow(Color(0xFF8A3B54), LineIcons.equalizer, "Equalizador", config.eqPreset) { eqOpen = !eqOpen }
                 AnimatedVisibility(
                     visible = eqOpen,
@@ -1951,6 +1960,22 @@ private fun SettingsScreen(
                 }
             }
 
+            SettingsGroup("Letras") {
+                SettingsSwitch(TintState.accent, LineIcons.book, "Letras", config.lyrics) {
+                    config.lyrics = it; onChanged()
+                }
+                SettingsDivider()
+                SettingsSwitch(Color(0xFF3A3F4A), LineIcons.contrast, "Contraste da letra", config.contrast) {
+                    config.contrast = it; onChanged()
+                }
+                SettingsDivider()
+                val firstSource = config.lyricSources.firstOrNull { it.enabled }?.source?.name
+                SettingsRow(
+                    Color(0xFF2E6E5E), LineIcons.listPlay, "Fontes de letras",
+                    firstSource ?: "Desligadas"
+                ) { onLyricSources() }
+            }
+
             SettingsGroup("Biblioteca") {
                 SettingsRow(TintState.accent, LineIcons.folder, "Pasta das músicas", "$songCount músicas") { onFolder() }
                 if (usingFolder) {
@@ -1973,9 +1998,210 @@ private fun SettingsScreen(
                         },
                         fontSize = 34.sp, letterSpacing = (-1.19).sp, fontFamily = EmeryFont
                     )
-                    Text("Versão 0.3.27", color = c.muted, fontSize = 13.5.sp, fontWeight = FontWeight.Medium, fontFamily = EmeryFont, modifier = Modifier.padding(top = 10.dp))
+                    Text("Versão 0.3.28", color = c.muted, fontSize = 13.5.sp, fontWeight = FontWeight.Medium, fontFamily = EmeryFont, modifier = Modifier.padding(top = 10.dp))
                 }
             }
+        }
+    }
+}
+
+
+/** Interruptor azul emery. com mola, o mesmo das Configuracoes. */
+@Composable
+private fun EmerySwitch(checked: Boolean, onChange: (Boolean) -> Unit) {
+    val c = ThemeState.colors
+    val trackColor by animateColorAsState(
+        if (checked) TintState.accent else c.surface2,
+        spring(dampingRatio = 0.9f, stiffness = 380f), label = "interruptor-trilha"
+    )
+    val thumbX by animateDpAsState(
+        if (checked) 21.dp else 0.dp,
+        spring(dampingRatio = 0.68f, stiffness = 460f), label = "interruptor-bolinha"
+    )
+    Box(
+        modifier = Modifier.size(width = 52.dp, height = 31.dp).clip(RoundedCornerShape(999.dp))
+            .background(trackColor)
+            .border(1.dp, if (checked) TintState.accent else c.line, RoundedCornerShape(999.dp))
+            .tap { onChange(!checked) }
+            .padding(2.dp),
+        contentAlignment = Alignment.CenterStart
+    ) {
+        Box(
+            modifier = Modifier.offset(x = thumbX).size(25.dp)
+                .shadow(4.dp, CircleShape).clip(CircleShape).background(Color.White)
+        )
+    }
+}
+
+/**
+ * Fontes de letras em cascata, como na previa aprovada: arrastar
+ * pelo icone reordena, o interruptor liga e desliga, e o emery.
+ * tenta de cima para baixo parando na primeira que entrega. Ordem
+ * e interruptores ficam guardados nas preferencias.
+ */
+@Composable
+private fun LyricSourcesScreen(
+    config: AppConfig,
+    onChanged: () -> Unit,
+    onBack: () -> Unit
+) {
+    val c = ThemeState.colors
+    val topVeilState = rememberLazyListState()
+    ReportTopVeil(topVeilState)
+    var dragId by remember { mutableStateOf<String?>(null) }
+    var dragOffset by remember { mutableFloatStateOf(0f) }
+    val rowHeight = 80.dp
+    fun swap(from: Int, to: Int) {
+        val list = config.lyricSources.toMutableList()
+        if (from !in list.indices || to !in list.indices) return
+        val item = list.removeAt(from)
+        list.add(to, item)
+        config.lyricSources = list
+        onChanged()
+    }
+    LazyColumn(
+        state = topVeilState,
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(
+            start = 20.dp, end = 20.dp,
+            top = LayoutState.topPad + 12.dp, bottom = LayoutState.bottomPad + 36.dp
+        )
+    ) {
+        item {
+            Row(
+                modifier = Modifier.tap { onBack() }.padding(vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                LineIcon(LineIcons.chevronLeft, c.muted, Modifier.size(19.dp), 2f)
+                Text(
+                    "Voltar", color = c.muted, fontSize = 14.5.sp,
+                    fontWeight = FontWeight.Bold, fontFamily = EmeryFont
+                )
+            }
+            Text(
+                "Fontes de letras", color = c.text, fontSize = 38.sp, lineHeight = 46.sp,
+                letterSpacing = (-1.1).sp, fontWeight = FontWeight.ExtraLight,
+                fontFamily = EmeryFont, modifier = Modifier.padding(top = 8.dp)
+            )
+            Text(
+                "Arraste pelo ícone ao lado do nome para reordenar. " +
+                    "O emery. tenta de cima para baixo e para na primeira fonte que entregar.",
+                color = c.muted, fontSize = 14.5.sp, lineHeight = 21.sp,
+                fontFamily = EmeryFont, modifier = Modifier.padding(top = 10.dp, bottom = 22.dp)
+            )
+            Column(
+                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp))
+                    .background(c.surface).border(1.dp, c.line, RoundedCornerShape(20.dp))
+            ) {
+                config.lyricSources.forEachIndexed { index, state ->
+                    androidx.compose.runtime.key(state.source.id) {
+                        val dragging = dragId == state.source.id
+                        Row(
+                            modifier = Modifier.fillMaxWidth().height(rowHeight)
+                                .graphicsLayer {
+                                    translationY = if (dragging) dragOffset else 0f
+                                    shadowElevation = if (dragging) 18f else 0f
+                                    shape = RoundedCornerShape(16.dp)
+                                    clip = dragging
+                                }
+                                .background(if (dragging) c.surface2 else Color.Transparent)
+                                .padding(start = 6.dp, end = 16.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                modifier = Modifier.size(40.dp)
+                                    .pointerInput(state.source.id) {
+                                        detectVerticalDragGestures(
+                                            onDragStart = {
+                                                dragId = state.source.id
+                                                dragOffset = 0f
+                                            },
+                                            onDragEnd = { dragId = null; dragOffset = 0f },
+                                            onDragCancel = { dragId = null; dragOffset = 0f }
+                                        ) { change, dragAmount ->
+                                            change.consume()
+                                            dragOffset += dragAmount
+                                            val rowPx = rowHeight.toPx()
+                                            // Passou da metade da linha
+                                            // vizinha, troca de lugar e o
+                                            // dedo continua de onde esta.
+                                            while (dragOffset > rowPx / 2) {
+                                                val current = config.lyricSources
+                                                    .indexOfFirst { it.source.id == state.source.id }
+                                                if (current >= config.lyricSources.lastIndex) break
+                                                swap(current, current + 1)
+                                                dragOffset -= rowPx
+                                            }
+                                            while (dragOffset < -rowPx / 2) {
+                                                val current = config.lyricSources
+                                                    .indexOfFirst { it.source.id == state.source.id }
+                                                if (current <= 0) break
+                                                swap(current, current - 1)
+                                                dragOffset += rowPx
+                                            }
+                                        }
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                LineIcon(
+                                    LineIcons.grip,
+                                    if (state.enabled) c.faint else c.faint.copy(alpha = 0.45f),
+                                    Modifier.size(20.dp), 1.8f
+                                )
+                            }
+                            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                                Text(
+                                    state.source.name,
+                                    color = if (state.enabled) c.text else c.muted,
+                                    fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold,
+                                    letterSpacing = (-0.16).sp, fontFamily = EmeryFont
+                                )
+                                Text(
+                                    state.source.description,
+                                    color = c.muted.copy(alpha = if (state.enabled) 1f else 0.6f),
+                                    fontSize = 13.sp, lineHeight = 17.sp,
+                                    fontFamily = EmeryFont,
+                                    modifier = Modifier.padding(top = 2.dp)
+                                )
+                            }
+                            EmerySwitch(state.enabled) { enabled ->
+                                config.lyricSources = config.lyricSources.map {
+                                    if (it.source.id == state.source.id) {
+                                        it.copy(enabled = enabled)
+                                    } else it
+                                }
+                                onChanged()
+                            }
+                        }
+                        if (index < config.lyricSources.lastIndex) SettingsDivider()
+                    }
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(top = 18.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .tap {
+                        val enabledById = config.lyricSources
+                            .associate { it.source.id to it.enabled }
+                        config.lyricSources = Lyrics.defaultConfig().map {
+                            it.copy(enabled = enabledById[it.source.id] ?: true)
+                        }
+                        onChanged()
+                    }
+                    .padding(vertical = 12.dp),
+                horizontalArrangement = Arrangement.Center
+            ) {
+                Text(
+                    "Restaurar ordem sugerida", color = TintState.accent,
+                    fontSize = 15.sp, fontWeight = FontWeight.Bold, fontFamily = EmeryFont
+                )
+            }
+            Text(
+                "A letra fica guardada no aparelho depois da primeira busca, " +
+                    "com a fonte que entregou.",
+                color = c.faint, fontSize = 13.sp, lineHeight = 18.sp,
+                fontFamily = EmeryFont, modifier = Modifier.padding(top = 6.dp)
+            )
         }
     }
 }
@@ -4718,12 +4944,13 @@ private fun LyricsView(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val lines by produceState<List<LyricLine>?>(null, song.id) {
+    val result by produceState<LyricsResult?>(null, song.id) {
         // Letra da musica anterior sai na hora: tocar numa linha
         // antiga pulava para o tempo errado da musica nova.
         value = null
         value = withContext(Dispatchers.IO) { Lyrics.fetch(context, song) }
     }
+    val lines = result?.lines
     // Estado da lista por musica: trocar de faixa com a letra aberta
     // nao herda a rolagem da anterior, a nova nasce no comeco.
     val listState = remember(song.id) { androidx.compose.foundation.lazy.LazyListState() }
@@ -4741,8 +4968,15 @@ private fun LyricsView(
         }
     }
     val currentIndexNow by rememberUpdatedState(currentIndex)
+    // Palavra com tempo proprio quando a fonte marca; sem marca, a
+    // linha e dividida e o brilho anda pela fracao da linha, como
+    // no aprovado.
     val wordsByLine = remember(lines) {
-        lines?.map { it.text.split(" ").filter { w -> w.isNotBlank() } } ?: emptyList()
+        lines?.map { line ->
+            if (line.words.isNotEmpty()) line.words
+            else line.text.split(" ").filter { w -> w.isNotBlank() }
+                .map { LyricWord(it, -1L, -1L) }
+        } ?: emptyList()
     }
     // Rolagem como no aprovado: a linha cantada fica na area superior e
     // a lista desliza com mola macia a cada linha, sem salto. O dedo
@@ -4879,7 +5113,8 @@ private fun LyricsView(
                         .blur(lineBlur)
                 ) {
                     LyricLineText(
-                        words = wordsByLine.getOrElse(index) { listOf(line.text) },
+                        words = wordsByLine.getOrElse(index) { emptyList() },
+                        backingLine = line.backing,
                         state = when {
                             index == currentIndex -> 1
                             index < currentIndex -> 2
@@ -4893,13 +5128,25 @@ private fun LyricsView(
                     )
                 }
             }
+            if (!result?.credit.isNullOrBlank()) {
+                item {
+                    Text(
+                        result?.credit.orEmpty(),
+                        color = Color.White.copy(alpha = 0.45f),
+                        fontSize = 13.sp, fontWeight = FontWeight.Medium,
+                        fontFamily = EmeryFont,
+                        modifier = Modifier.padding(top = 10.dp)
+                    )
+                }
+            }
         }
     }
 }
 
 @Composable
 private fun LyricLineText(
-    words: List<String>,
+    words: List<LyricWord>,
+    backingLine: Boolean = false,
     state: Int,
     distance: Int = 0,
     pb: PlaybackState?,
@@ -4909,6 +5156,7 @@ private fun LyricLineText(
 ) {
     val isCurrent = state == 1
     // Unica linha que le a posicao: clareamento palavra a palavra.
+    val positionMs = if (isCurrent && pb != null) pb.positionMs else -1L
     val lineProgress = if (isCurrent && pb != null && endMs > startMs) {
         ((pb.positionMs - startMs).toFloat() / (endMs - startMs).toFloat()).coerceIn(0f, 1f)
     } else if (state == 2) 1f else 0f
@@ -4946,19 +5194,44 @@ private fun LyricLineText(
     Text(
         buildAnnotatedString {
             words.forEachIndexed { wordIndex, word ->
-                val wordStart = wordIndex.toFloat() / words.size.coerceAtLeast(1)
-                val wordEnd = (wordIndex + 1).toFloat() / words.size.coerceAtLeast(1)
+                // Vocal de fundo desce para a propria linha, menor,
+                // como no Apple Music.
+                if (word.backing && wordIndex > 0 && !words[wordIndex - 1].backing) {
+                    append("\n")
+                } else if (wordIndex > 0) {
+                    append(" ")
+                }
+                val unsung = if (contrast) 0.58f else 0.46f
                 val lit = when {
                     state == 2 -> past
                     !isCurrent -> dim
-                    lineProgress >= wordEnd -> 1f
-                    lineProgress <= wordStart -> if (contrast) 0.58f else 0.46f
-                    else -> (if (contrast) 0.58f else 0.46f) +
-                        (if (contrast) 0.42f else 0.54f) * ((lineProgress - wordStart) / (wordEnd - wordStart))
+                    // Tempo real da palavra, quando a fonte marca:
+                    // o brilho anda no ritmo cantado, nao na fracao
+                    // igual da linha.
+                    word.startMs >= 0 && positionMs >= 0 -> when {
+                        positionMs >= word.endMs -> 1f
+                        positionMs <= word.startMs -> unsung
+                        else -> unsung + (1f - unsung) *
+                            ((positionMs - word.startMs).toFloat() /
+                                (word.endMs - word.startMs).coerceAtLeast(1).toFloat())
+                    }
+                    else -> {
+                        val wordStart = wordIndex.toFloat() / words.size.coerceAtLeast(1)
+                        val wordEnd = (wordIndex + 1).toFloat() / words.size.coerceAtLeast(1)
+                        when {
+                            lineProgress >= wordEnd -> 1f
+                            lineProgress <= wordStart -> unsung
+                            else -> unsung + (1f - unsung) *
+                                ((lineProgress - wordStart) / (wordEnd - wordStart))
+                        }
+                    }
                 }
                 withStyle(
                     SpanStyle(
-                        color = Color.White.copy(alpha = lit),
+                        color = Color.White.copy(
+                            alpha = if (word.backing || backingLine) lit * 0.85f else lit
+                        ),
+                        fontSize = if (word.backing || backingLine) 23.sp else 33.sp,
                         shadow = if (isCurrent && lit > 0.6f) {
                             Shadow(
                                 color = Color.White.copy(alpha = (lit - 0.6f) * 0.55f),
@@ -4966,8 +5239,7 @@ private fun LyricLineText(
                             )
                         } else null
                     )
-                ) { append(word) }
-                if (wordIndex < words.lastIndex) append(" ")
+                ) { append(word.text) }
             }
         },
         fontSize = 33.sp,

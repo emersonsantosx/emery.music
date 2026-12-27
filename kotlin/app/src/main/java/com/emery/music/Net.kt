@@ -22,7 +22,7 @@ private fun httpGet(url: String): HttpResult = try {
     val conn = URL(url).openConnection() as HttpURLConnection
     conn.connectTimeout = 10000
     conn.readTimeout = 15000
-    conn.setRequestProperty("User-Agent", "emery-music/0.3.27 (Android)")
+    conn.setRequestProperty("User-Agent", "emery-music/0.3.28 (Android)")
     val code = conn.responseCode
     if (code in 200..299) {
         HttpResult(conn.inputStream.bufferedReader().use { it.readText() }, true)
@@ -66,7 +66,7 @@ private fun downloadPhoto(
     val conn = URL(url).openConnection() as HttpURLConnection
     conn.connectTimeout = 10000
     conn.readTimeout = 20000
-    conn.setRequestProperty("User-Agent", "emery-music/0.3.27 (Android)")
+    conn.setRequestProperty("User-Agent", "emery-music/0.3.28 (Android)")
     val tmp = File(file.parentFile, file.name + ".tmp")
     conn.inputStream.use { input -> tmp.outputStream().use { input.copyTo(it) } }
     if (tmp.length() <= 8000) { tmp.delete(); return null }
@@ -775,70 +775,906 @@ object Biography {
     }
 }
 
-data class LyricLine(val timeMs: Long, val text: String)
+/** Palavra com tempo proprio, quando a fonte marca palavra por
+ *  palavra. Vocal de fundo vem marcado e aparece menor, como no
+ *  Apple Music. Sem tempo de palavra, a linha acende inteira. */
+data class LyricWord(
+    val text: String,
+    val startMs: Long,
+    val endMs: Long,
+    val backing: Boolean = false
+)
 
+data class LyricLine(
+    val timeMs: Long,
+    val text: String,
+    val words: List<LyricWord> = emptyList(),
+    val backing: Boolean = false,
+    val endMs: Long = 0L
+)
+
+/** Resultado da cascata: as linhas e quem entregou. O credito so
+ *  aparece quando a fonte exige, caso da Unison. */
+data class LyricsResult(
+    val lines: List<LyricLine>,
+    val sourceId: String = "",
+    val credit: String = ""
+)
+
+/** Fonte de letras da cascata, na ordem sugerida da previa aprovada. */
+data class LyricSource(val id: String, val name: String, val description: String)
+
+data class LyricSourceState(val source: LyricSource, val enabled: Boolean = true)
+
+/**
+ * Letras em cascata, como na previa aprovada e no jeito que o
+ * Metrolist faz: tenta as fontes na ordem do usuario, pulando as
+ * desligadas, e para na primeira que entrega. Antes era so o
+ * LRCLIB, que falha em muito K-pop e nao marca palavra por palavra.
+ *
+ * Paxsenix pesquisa na Apple Music pelo catalogo do iTunes e traz
+ * palavra por palavra com vocal de fundo. BetterLyrics e lrc.red
+ * entregam o TTML da Apple. Unison e a base colaborativa do
+ * BetterLyrics. LRCLIB e a comunitaria por linha. KuGou e forte no
+ * asiatico. Lyprio reune varios backends.
+ *
+ * Titulo e artista ja vem limpos das tags e a duracao confere o
+ * candidato: resultado de artista errado e rejeitado, nunca entra
+ * letra de outra musica. A letra fica em cache com a fonte que
+ * entregou, e ausencia so e marcada depois que todas as fontes
+ * ligadas responderam sem entregar, nunca por falta de internet.
+ */
 object Lyrics {
-    fun fetch(context: Context, song: Song): List<LyricLine> {
-        val dir = CacheStore.dir(context, "letra-v1")
-        val file = File(dir, "${hash(normalize(song.artist) + "|" + normalize(song.title))}.lrc")
-        if (file.exists()) { CacheStore.touch(file); return parse(file.readText()) }
-
-        val durationSec = (song.durationMs / 1000).toInt()
-        val attempts = listOf(
-            "https://lrclib.net/api/get?artist_name=${enc(song.artist)}&track_name=${enc(song.title)}" +
-                "&album_name=${enc(song.album)}&duration=$durationSec",
-            "https://lrclib.net/api/get?artist_name=${enc(song.artist)}&track_name=${enc(song.title)}",
+    val SOURCES = listOf(
+        LyricSource(
+            "paxsenix", "Paxsenix",
+            "Pesquisa na Apple Music. Palavra por palavra, com vocais de fundo e transliteração quando houver."
+        ),
+        LyricSource(
+            "betterlyrics", "BetterLyrics",
+            "TTML palavra por palavra, com vocais de apoio quando disponíveis."
+        ),
+        LyricSource(
+            "lrcred", "lrc.red",
+            "Sincronizada por palavra ou por linha, conforme o que estiver no banco."
+        ),
+        LyricSource(
+            "lyprio", "Lyprio",
+            "Reúne vários backends num lugar só. Precisa de credencial própria do provedor, ainda sem ela no emery."
+        ),
+        LyricSource(
+            "unison", "Unison",
+            "Base colaborativa. Pode vir por palavra, por linha ou simples, sem sincronia."
+        ),
+        LyricSource(
+            "lrclib", "LRCLIB",
+            "Base comunitária, sincronizada por linha. É a fonte que o emery. usa hoje."
+        ),
+        LyricSource(
+            "kugou", "KuGou",
+            "Sincronizada por linha, forte em música chinesa e asiática."
         )
+    )
+
+    fun defaultConfig(): List<LyricSourceState> = SOURCES.map { LyricSourceState(it) }
+
+    /** Ordem e interruptores guardados como "id:1,id:0". Fonte nova
+     *  em versao futura entra no fim, ligada, sem apagar a ordem. */
+    fun loadConfig(raw: String?): List<LyricSourceState> {
+        if (raw.isNullOrBlank()) return defaultConfig()
+        val byId = SOURCES.associateBy { it.id }
+        val out = mutableListOf<LyricSourceState>()
+        for (part in raw.split(",")) {
+            val bits = part.split(":")
+            val source = byId[bits.getOrNull(0)?.trim()] ?: continue
+            if (out.any { it.source.id == source.id }) continue
+            out += LyricSourceState(source, bits.getOrNull(1)?.trim() != "0")
+        }
+        for (source in SOURCES) {
+            if (out.none { it.source.id == source.id }) out += LyricSourceState(source)
+        }
+        return out
+    }
+
+    fun saveConfig(config: List<LyricSourceState>): String =
+        config.joinToString(",") { "${it.source.id}:${if (it.enabled) 1 else 0}" }
+
+    private class ProviderResult(
+        val lines: List<LyricLine>? = null,
+        val responded: Boolean = false,
+        val credit: String = ""
+    )
+
+    fun fetch(context: Context, song: Song): LyricsResult {
+        val dir = CacheStore.dir(context, "letra-v2")
+        val key = hash(normalize(song.artist) + "|" + normalize(song.title))
+        val file = File(dir, "$key.json")
+        if (file.exists()) {
+            CacheStore.touch(file)
+            readCache(file)?.let { return it }
+        }
+        val noneFile = File(dir, "$key.none")
+        if (noneFile.exists()) {
+            val markedAt = try { noneFile.readText().trim().toLongOrNull() ?: 0L } catch (_: Exception) { 0L }
+            // Ausencia marcada vale tres dias: fonte nova ou letra
+            // recem-cadastrada nao fica escondida para sempre.
+            if (System.currentTimeMillis() - markedAt < 3L * 24 * 3600 * 1000) {
+                return LyricsResult(emptyList())
+            }
+        }
+        val prefs = context.getSharedPreferences("emery", Context.MODE_PRIVATE)
+        val config = loadConfig(prefs.getString("fontes-letra-v1", null))
+            .filter { it.enabled }
+        if (config.isEmpty()) return LyricsResult(emptyList())
+        var allResponded = true
+        for (state in config) {
+            val result = try {
+                when (state.source.id) {
+                    "paxsenix" -> fromPaxsenix(song)
+                    "betterlyrics" -> fromBetterLyrics(song)
+                    "lrcred" -> fromLrcRed(song)
+                    "lyprio" -> fromLyprio(song)
+                    "unison" -> fromUnison(song)
+                    "lrclib" -> fromLrcLib(song)
+                    "kugou" -> fromKuGou(song)
+                    else -> ProviderResult(responded = true)
+                }
+            } catch (_: Exception) {
+                ProviderResult()
+            }
+            if (!result.responded) allResponded = false
+            val lines = result.lines
+            if (!lines.isNullOrEmpty()) {
+                val done = LyricsResult(lines, state.source.id, result.credit)
+                try {
+                    file.writeText(writeCache(done))
+                    noneFile.delete()
+                } catch (_: Exception) {}
+                CacheStore.prune(context)
+                return done
+            }
+        }
+        // Ausencia so depois de todas falharem respondendo. Sem
+        // internet em alguma fonte, a proxima abertura tenta de novo.
+        if (allResponded) {
+            try { noneFile.writeText(System.currentTimeMillis().toString()) } catch (_: Exception) {}
+        }
+        return LyricsResult(emptyList())
+    }
+
+    // ---------- conferencia de candidato ----------
+
+    /** Titulo de busca sem o featuring entre parenteses, que faz a
+     *  fonte nao achar a faixa. O titulo limpo das tags continua
+     *  sendo a base. */
+    private fun searchTitle(song: Song): String =
+        song.title
+            .replace(Regex("""\s*[\(\[]\s*(feat\.?|ft\.?|featuring)\b[^)\]]*[\)\]]""", RegexOption.IGNORE_CASE), "")
+            .trim().ifEmpty { song.title }
+
+    private fun titleMatches(candidate: String, song: Song): Boolean {
+        if (candidate.isBlank()) return false
+        val wanted = titleVariants(song.title) + titleVariants(searchTitle(song))
+        return titleVariants(candidate).any { it in wanted }
+    }
+
+    /** Artista certo, aceitando colaborador na lista da fonte:
+     *  "Jonas Blue, Liam Payne" confirma Jonas Blue, mas Jonas
+     *  Brothers nunca confirma Jonas Blue. */
+    private fun artistMatches(candidate: String, song: Song): Boolean {
+        if (candidate.isBlank()) return false
+        if (sameArtist(candidate, song.artist)) return true
+        val parts = candidate.split(Regex("""\s*(,|&| and | feat\.? | ft\.? | x )\s*""", RegexOption.IGNORE_CASE))
+        if (parts.any { sameArtist(it.trim(), song.artist) }) return true
+        val wanted = normalize(song.artist).replace(Regex("[^a-z0-9]"), "")
+        val got = normalize(candidate).replace(Regex("[^a-z0-9]"), "")
+        return wanted.length >= 4 && got.contains(wanted)
+    }
+
+    private fun durationMatches(candidateSec: Double, song: Song): Boolean {
+        if (candidateSec <= 0) return true
+        val wanted = song.durationMs / 1000.0
+        if (wanted <= 0) return true
+        return kotlin.math.abs(candidateSec - wanted) <= 8.0
+    }
+
+    private fun candidateScore(
+        candidateTitle: String, candidateArtist: String,
+        candidateSec: Double, song: Song
+    ): Int {
+        if (!titleMatches(candidateTitle, song)) return -1
+        if (!artistMatches(candidateArtist, song)) return -1
+        if (!durationMatches(candidateSec, song)) return -1
+        var score = 100
+        if (normalize(candidateTitle) == normalize(song.title)) score += 20
+        if (sameArtist(candidateArtist, song.artist)) score += 20
+        val wanted = song.durationMs / 1000.0
+        if (candidateSec > 0 && wanted > 0) {
+            score -= kotlin.math.abs(candidateSec - wanted).toInt()
+        }
+        return score
+    }
+
+    // ---------- Paxsenix, Apple Music pelo iTunes ----------
+
+    private fun fromPaxsenix(song: Song): ProviderResult {
+        val term = enc("${song.artist} ${searchTitle(song)}")
+        val search = httpGet(
+            "https://itunes.apple.com/search?term=$term&media=music&entity=song&limit=10"
+        )
+        val body = search.body ?: return ProviderResult(responded = search.responded)
+        var bestId = 0L
+        var bestScore = -1
+        try {
+            val results = JSONObject(body).optJSONArray("results") ?: return ProviderResult(responded = true)
+            for (i in 0 until results.length()) {
+                val item = results.optJSONObject(i) ?: continue
+                val score = candidateScore(
+                    item.optString("trackName"), item.optString("artistName"),
+                    item.optLong("trackTimeMillis") / 1000.0, song
+                )
+                if (score > bestScore) {
+                    bestScore = score
+                    bestId = item.optLong("trackId")
+                }
+            }
+        } catch (_: Exception) {}
+        if (bestId <= 0L || bestScore < 0) return ProviderResult(responded = true)
+        val lyrics = httpGet("https://lyrics.paxsenix.org/apple-music/lyrics?id=$bestId")
+        val lyricsBody = lyrics.body ?: return ProviderResult(responded = lyrics.responded)
+        return ProviderResult(parsePaxsenix(lyricsBody), responded = true)
+    }
+
+    /** JSON estruturado da Paxsenix: content[] com text[] palavra a
+     *  palavra e backgroundText[] com o vocal de fundo da linha. */
+    private fun parsePaxsenix(body: String): List<LyricLine>? {
+        return try {
+            val content = JSONObject(body).optJSONArray("content") ?: return null
+            val lines = mutableListOf<LyricLine>()
+            for (i in 0 until content.length()) {
+                val item = content.optJSONObject(i) ?: continue
+                val words = mutableListOf<LyricWord>()
+                fun addWords(array: org.json.JSONArray?, backing: Boolean) {
+                    if (array == null) return
+                    for (j in 0 until array.length()) {
+                        val w = array.optJSONObject(j) ?: continue
+                        val text = w.optString("text")
+                        if (text.isBlank()) continue
+                        val start = w.optLong("timestamp")
+                        val end = w.optLong("endtime").takeIf { it > start }
+                            ?: (start + w.optLong("duration"))
+                        // Silaba que continua a palavra anterior entra
+                        // colada nela, sem espaco no meio da palavra.
+                        val previous = words.lastOrNull()
+                        if (w.optBoolean("part") && previous != null && previous.backing == backing) {
+                            words[words.lastIndex] = previous.copy(
+                                text = previous.text + text, endMs = end
+                            )
+                        } else {
+                            words += LyricWord(text, start, end, backing)
+                        }
+                    }
+                }
+                addWords(item.optJSONArray("text"), backing = false)
+                addWords(item.optJSONArray("backgroundText"), backing = true)
+                val text = words.filter { !it.backing }.joinToString(" ") { it.text }
+                if (text.isBlank() && words.isEmpty()) continue
+                lines += LyricLine(
+                    timeMs = item.optLong("timestamp"),
+                    text = text,
+                    words = words,
+                    endMs = item.optLong("endtime")
+                )
+            }
+            finishLines(lines)
+        } catch (_: Exception) { null }
+    }
+
+    // ---------- BetterLyrics e lrc.red, TTML da Apple ----------
+
+    private fun fromBetterLyrics(song: Song): ProviderResult {
+        val durationSec = (song.durationMs / 1000).toInt()
+        val query = "s=${enc(searchTitle(song))}&a=${enc(song.artist)}" +
+            "&al=${enc(song.album)}&d=$durationSec"
+        var responded = false
+        for (host in listOf("lyrics-api.boidu.dev", "api.betterlyrics.org")) {
+            val result = httpGet("https://$host/getLyrics?$query")
+            if (result.responded) responded = true
+            val body = result.body ?: continue
+            val ttml = try {
+                JSONObject(body).optString("ttml")
+            } catch (_: Exception) { "" }
+            val lines = parseTtml(ttml.ifBlank { body })
+            if (!lines.isNullOrEmpty()) return ProviderResult(lines, responded = true)
+            // Respondeu sem letra para esta musica: trocar de host
+            // so repetiria a mesma consulta.
+            return ProviderResult(responded = true)
+        }
+        return ProviderResult(responded = responded)
+    }
+
+    private fun fromLrcRed(song: Song): ProviderResult {
+        val query = enc("${searchTitle(song)} ${song.artist}")
+        val search = httpGet("https://lrc.red/search.json?q=$query")
+        val body = search.body ?: return ProviderResult(responded = search.responded)
+        var bestIsrc = ""
+        var bestScore = -1
+        try {
+            val hits = JSONObject(body).optJSONArray("hits") ?: return ProviderResult(responded = true)
+            for (i in 0 until hits.length()) {
+                val hit = hits.optJSONObject(i) ?: continue
+                val score = candidateScore(
+                    hit.optString("title"), hit.optString("artist"),
+                    hit.optDouble("duration"), song
+                )
+                if (score > bestScore) {
+                    bestScore = score
+                    bestIsrc = hit.optString("isrc")
+                }
+            }
+        } catch (_: Exception) {}
+        // ISRC e o caminho do documento: so o formato fechado entra,
+        // nada de texto livre virando caminho.
+        if (bestScore < 0 || !Regex("""[A-Za-z]{2}[A-Za-z0-9]{3}\d{7}""").matches(bestIsrc)) {
+            return ProviderResult(responded = true)
+        }
+        val document = httpGet("https://lrc.red/s/${bestIsrc.uppercase()}.ttml")
+        val ttml = document.body ?: return ProviderResult(responded = document.responded)
+        return ProviderResult(parseTtml(ttml), responded = true)
+    }
+
+    /** TTML da Apple: p por linha, span com begin e end por palavra
+     *  ou silaba, vocal de fundo dentro de span x-bg. Silaba sem
+     *  espaco antes cola na palavra anterior. */
+    private fun parseTtml(ttml: String): List<LyricLine>? {
+        if (!ttml.contains("<p")) return null
+        val paragraph = Regex("""<p\b([^>]*)>(.*?)</p>""", RegexOption.DOT_MATCHES_ALL)
+        // So span com begin e palavra: o span x-bg que envolve o
+        // vocal de fundo nao tem tempo e nao pode engolir a
+        // primeira palavra dele.
+        val span = Regex(
+            """<span\b([^>]*\bbegin="[^"]*"[^>]*)>(.*?)</span>""",
+            RegexOption.DOT_MATCHES_ALL
+        )
+        val lines = mutableListOf<LyricLine>()
+        for (match in paragraph.findAll(ttml)) {
+            val attrs = match.groupValues[1]
+            val inner = match.groupValues[2]
+            val lineStart = clock(attrValue(attrs, "begin"))
+            val lineEnd = clock(attrValue(attrs, "end"))
+            // Trechos de vocal de fundo dentro da linha.
+            val backingRanges = mutableListOf<IntRange>()
+            val bgOpen = Regex("""<span\b[^>]*role="x-bg"[^>]*>""")
+            for (bg in bgOpen.findAll(inner)) {
+                var depth = 1
+                var pos = bg.range.last + 1
+                val tag = Regex("""</?span\b[^>]*>""")
+                while (depth > 0) {
+                    val next = tag.find(inner, pos) ?: break
+                    if (next.value.startsWith("</")) depth-- else depth++
+                    pos = next.range.last + 1
+                }
+                backingRanges += bg.range.first..pos
+            }
+            val words = mutableListOf<LyricWord>()
+            var previousSpanEnd = -1
+            for (s in span.findAll(inner)) {
+                val start = clock(attrValue(s.groupValues[1], "begin"))
+                val end = clock(attrValue(s.groupValues[1], "end"))
+                val text = unescapeXml(s.groupValues[2].replace(Regex("<[^>]+>"), ""))
+                if (text.isBlank() || start < 0) continue
+                val backing = backingRanges.any { s.range.first in it }
+                val between = if (previousSpanEnd >= 0) {
+                    inner.substring(previousSpanEnd, s.range.first)
+                        .replace(Regex("<[^>]+>"), "")
+                } else " "
+                val previous = words.lastOrNull()
+                if (previous != null && previous.backing == backing &&
+                    between.isNotEmpty() && !between.contains(Regex("""\s"""))
+                ) {
+                    words[words.lastIndex] = previous.copy(
+                        text = previous.text + text.trim(),
+                        endMs = if (end > start) end else previous.endMs
+                    )
+                } else {
+                    words += LyricWord(
+                        text.trim(), start,
+                        if (end > start) end else start + 300, backing
+                    )
+                }
+                previousSpanEnd = s.range.last + 1
+            }
+            val plain = unescapeXml(inner.replace(Regex("<[^>]+>"), " "))
+                .replace(Regex("""\s+"""), " ").trim()
+            val text = words.filter { !it.backing }.joinToString(" ") { it.text }
+                .ifBlank { plain }
+            if (text.isBlank() && words.isEmpty()) continue
+            lines += LyricLine(
+                timeMs = if (lineStart >= 0) lineStart else words.firstOrNull()?.startMs ?: 0L,
+                text = text,
+                words = words,
+                endMs = if (lineEnd > 0) lineEnd else 0L
+            )
+        }
+        return finishLines(lines)
+    }
+
+    private fun attrValue(attrs: String, name: String): String? =
+        Regex("""(?:^|\s)(?:[A-Za-z]+:)?$name="([^"]*)"""").find(attrs)?.groupValues?.get(1)
+
+    /** Tempo do TTML: "0.720", "3:26.640", "1:02:03.5" ou "720ms". */
+    private fun clock(value: String?): Long {
+        val raw = value?.trim() ?: return -1L
+        if (raw.isEmpty()) return -1L
+        if (raw.endsWith("ms")) return raw.dropLast(2).toDoubleOrNull()?.toLong() ?: -1L
+        if (raw.endsWith("s")) return ((raw.dropLast(1).toDoubleOrNull() ?: return -1L) * 1000).toLong()
+        val parts = raw.split(":")
+        var seconds = 0.0
+        for (part in parts) {
+            seconds = seconds * 60 + (part.toDoubleOrNull() ?: return -1L)
+        }
+        return (seconds * 1000).toLong()
+    }
+
+    private fun unescapeXml(text: String): String = text
+        .replace("&lt;", "<").replace("&gt;", ">")
+        .replace("&quot;", "\"").replace("&apos;", "'")
+        .replace(Regex("""&#(\d+);""")) { m ->
+            m.groupValues[1].toIntOrNull()?.toChar()?.toString() ?: ""
+        }
+        .replace("&amp;", "&")
+
+    // ---------- Lyprio ----------
+
+    private fun fromLyprio(song: Song): ProviderResult {
+        // Investigado no codigo aberto do Metrolist: a Lyprio nao
+        // tem endpoint publico. Base e chave HMAC sao segredos de
+        // build de cada aplicativo, e reutilizar a credencial de
+        // outro nao e caminho. Sem credencial propria emitida pelo
+        // provedor, a fonte nao entrega e a cascata segue para a
+        // proxima, sem travar a marcacao de ausencia.
+        return ProviderResult(responded = true)
+    }
+
+    // ---------- Unison ----------
+
+    private fun fromUnison(song: Song): ProviderResult {
+        val query = enc("${searchTitle(song)} ${song.artist}")
+        val search = httpGet("https://unison.betterlyrics.org/lyrics/search?q=$query&limit=10")
+        val body = search.body ?: return ProviderResult(responded = search.responded)
+        var bestVideo = ""
+        var bestScore = -1
+        try {
+            val data = JSONObject(body).optJSONArray("data") ?: return ProviderResult(responded = true)
+            for (i in 0 until data.length()) {
+                val item = data.optJSONObject(i) ?: continue
+                // A busca da Unison e aproximada e devolve outra
+                // musica do mesmo artista: titulo, artista e
+                // duracao conferem aqui, nunca na confianca.
+                val score = candidateScore(
+                    item.optString("song"), item.optString("artist"),
+                    item.optDouble("duration"), song
+                )
+                if (score > bestScore) {
+                    bestScore = score
+                    bestVideo = item.optString("videoId")
+                }
+            }
+        } catch (_: Exception) {}
+        if (bestScore < 0 || bestVideo.isBlank()) return ProviderResult(responded = true)
+        val result = httpGet("https://unison.betterlyrics.org/lyrics?v=${enc(bestVideo)}")
+        val resultBody = result.body ?: return ProviderResult(responded = result.responded)
+        return try {
+            val data = JSONObject(resultBody).optJSONObject("data")
+                ?: return ProviderResult(responded = true)
+            if (!titleMatches(data.optString("song"), song) ||
+                !artistMatches(data.optString("artist"), song)
+            ) {
+                return ProviderResult(responded = true)
+            }
+            val raw = data.optString("lyrics")
+            val lines = when {
+                raw.contains("<tt") -> parseTtml(raw)
+                raw.contains("[") -> parseLrc(raw)
+                else -> null
+            }
+            // A Unison pede credito de quem enviou a letra.
+            val submitter = data.optJSONObject("submitter")?.optString("displayName").orEmpty()
+            val credit = if (submitter.isNotBlank()) {
+                "Letra da Unison, enviada por $submitter"
+            } else "Letra da Unison"
+            ProviderResult(lines, responded = true, credit = credit)
+        } catch (_: Exception) {
+            ProviderResult(responded = true)
+        }
+    }
+
+    // ---------- LRCLIB ----------
+
+    private fun fromLrcLib(song: Song): ProviderResult {
+        val durationSec = (song.durationMs / 1000).toInt()
+        val title = searchTitle(song)
+        val attempts = listOf(
+            "https://lrclib.net/api/get?artist_name=${enc(song.artist)}&track_name=${enc(title)}" +
+                "&album_name=${enc(song.album)}&duration=$durationSec",
+            "https://lrclib.net/api/get?artist_name=${enc(song.artist)}&track_name=${enc(title)}"
+        )
+        var responded = false
         for (url in attempts) {
-            val body = httpGet(url).body ?: continue
+            val result = httpGet(url)
+            if (result.responded) responded = true
+            val body = result.body ?: continue
             try {
-                val synced = JSONObject(body).optString("syncedLyrics")
+                val item = JSONObject(body)
+                if (!artistMatches(item.optString("artistName"), song) ||
+                    !titleMatches(item.optString("trackName"), song)
+                ) continue
+                val synced = item.optString("syncedLyrics")
                 if (synced.isNotBlank()) {
-                    file.writeText(synced)
-                    CacheStore.prune(context)
-                    return parse(synced)
+                    return ProviderResult(parseLrc(synced), responded = true)
                 }
             } catch (_: Exception) {}
         }
-        // Busca ampla, pontuando por título, artista e duração.
-        httpGet("https://lrclib.net/api/search?track_name=${enc(song.title)}&artist_name=${enc(song.artist)}")
-            .body?.let { body ->
-                try {
-                    val results = org.json.JSONArray(body)
-                    var best: JSONObject? = null
-                    var bestScore = -1
-                    for (i in 0 until results.length()) {
-                        val item = results.getJSONObject(i)
-                        if (item.optString("syncedLyrics").isBlank()) continue
-                        var score = 0
-                        if (normalize(item.optString("trackName")) == normalize(song.title)) score += 50
-                        if (normalize(item.optString("artistName")) == normalize(song.artist)) score += 40
-                        val diff = kotlin.math.abs(item.optDouble("duration") - durationSec)
-                        if (diff <= 2) score += 30 else if (diff <= 6) score += 15
-                        if (score > bestScore) { bestScore = score; best = item }
-                    }
-                    val synced = best?.optString("syncedLyrics").orEmpty()
-                    if (synced.isNotBlank() && bestScore >= 50) {
-                        file.writeText(synced)
-                        CacheStore.prune(context)
-                        return parse(synced)
-                    }
-                } catch (_: Exception) {}
-            }
-        return emptyList()
+        // Busca ampla, pontuando por titulo, artista e duracao, com
+        // artista errado rejeitado mesmo com titulo igual.
+        val search = httpGet(
+            "https://lrclib.net/api/search?track_name=${enc(title)}&artist_name=${enc(song.artist)}"
+        )
+        if (search.responded) responded = true
+        search.body?.let { body ->
+            try {
+                val results = org.json.JSONArray(body)
+                var best: JSONObject? = null
+                var bestScore = -1
+                for (i in 0 until results.length()) {
+                    val item = results.optJSONObject(i) ?: continue
+                    if (item.optString("syncedLyrics").isBlank()) continue
+                    val score = candidateScore(
+                        item.optString("trackName"), item.optString("artistName"),
+                        item.optDouble("duration"), song
+                    )
+                    if (score > bestScore) { bestScore = score; best = item }
+                }
+                val synced = best?.optString("syncedLyrics").orEmpty()
+                if (synced.isNotBlank() && bestScore >= 0) {
+                    return ProviderResult(parseLrc(synced), responded = true)
+                }
+            } catch (_: Exception) {}
+        }
+        return ProviderResult(responded = responded)
     }
 
-    fun parse(lrc: String): List<LyricLine> {
-        val regex = Regex("""\[(\d+):(\d{2})(?:[.:](\d{1,3}))?](.*)""")
+    // ---------- KuGou ----------
+
+    private fun fromKuGou(song: Song): ProviderResult {
+        // Fluxo provado ao vivo: achar o hash da musica, candidatos
+        // de letra pelo hash e baixar o KRC, que marca palavra por
+        // palavra. So a palavra-chave, como o Metrolist faz, volta
+        // vazia justamente no K-pop.
+        var responded = false
+        val hashes = mutableListOf<String>()
+        for (keyword in listOf(
+            "${searchTitle(song)} ${song.artist}", searchTitle(song)
+        )) {
+            val search = httpGet(
+                "https://mobileservice.kugou.com/api/v3/search/song" +
+                    "?version=9108&plat=0&pagesize=10&showtype=0&keyword=${enc(keyword)}"
+            )
+            if (search.responded) responded = true
+            val body = search.body ?: continue
+            try {
+                val infos = JSONObject(body).optJSONObject("data")
+                    ?.optJSONArray("info") ?: continue
+                var bestHash = ""
+                var bestScore = -1
+                for (i in 0 until infos.length()) {
+                    val item = infos.optJSONObject(i) ?: continue
+                    if (!titleMatches(item.optString("songname"), song)) continue
+                    if (!durationMatches(item.optDouble("duration"), song)) continue
+                    var score = 50
+                    if (artistMatches(item.optString("singername"), song)) score += 40
+                    // Artista pode vir no nome chines, como o LOONA:
+                    // titulo, album e duracao juntos confirmam.
+                    val album = item.optString("album_name")
+                    if (album.isNotBlank() &&
+                        titleVariants(album).any { it in titleVariants(song.album) }
+                    ) score += 30
+                    val wanted = song.durationMs / 1000.0
+                    if (wanted > 0) {
+                        score -= kotlin.math.abs(item.optDouble("duration") - wanted).toInt()
+                    }
+                    if (score > bestScore) {
+                        bestScore = score
+                        bestHash = item.optString("hash")
+                    }
+                }
+                if (bestScore >= 70 && bestHash.isNotBlank() && bestHash !in hashes) {
+                    hashes += bestHash
+                }
+            } catch (_: Exception) {}
+            if (hashes.isNotEmpty()) break
+        }
+        for (hash in hashes) {
+            val candidates = httpGet(
+                "https://lyrics.kugou.com/search?ver=1&man=yes&client=pc" +
+                    "&hash=${enc(hash)}&keyword=${enc(searchTitle(song))}" +
+                    "&duration=${song.durationMs}"
+            )
+            if (candidates.responded) responded = true
+            val body = candidates.body ?: continue
+            var bestId = ""
+            var bestKey = ""
+            var bestDiff = Long.MAX_VALUE
+            try {
+                val list = JSONObject(body).optJSONArray("candidates") ?: continue
+                for (i in 0 until list.length()) {
+                    val item = list.optJSONObject(i) ?: continue
+                    val diff = kotlin.math.abs(item.optLong("duration") - song.durationMs)
+                    if (diff > 8000) continue
+                    if (diff < bestDiff) {
+                        bestDiff = diff
+                        bestId = item.optString("id")
+                        bestKey = item.optString("accesskey")
+                    }
+                }
+            } catch (_: Exception) {}
+            if (bestId.isBlank() || bestKey.isBlank()) continue
+            downloadKuGou(bestId, bestKey, song)?.let {
+                return ProviderResult(it, responded = true)
+            }
+        }
+        // Reserva: busca so pela palavra-chave, que funciona em
+        // parte do catalogo ocidental.
+        val keyword = enc("${song.artist} - ${searchTitle(song)}")
+        val search = httpGet(
+            "https://lyrics.kugou.com/search?ver=1&man=yes&client=pc" +
+                "&keyword=$keyword&hash=&timelength=${song.durationMs}"
+        )
+        if (search.responded) responded = true
+        val body = search.body ?: return ProviderResult(responded = responded)
+        var bestId = ""
+        var bestKey = ""
+        var bestScore = -1
+        try {
+            val candidates = JSONObject(body).optJSONArray("candidates")
+                ?: return ProviderResult(responded = true)
+            for (i in 0 until candidates.length()) {
+                val item = candidates.optJSONObject(i) ?: continue
+                val score = candidateScore(
+                    item.optString("song"), item.optString("singer"),
+                    item.optLong("duration") / 1000.0, song
+                )
+                if (score > bestScore) {
+                    bestScore = score
+                    bestId = item.optString("id")
+                    bestKey = item.optString("accesskey")
+                }
+            }
+        } catch (_: Exception) {}
+        if (bestScore < 0 || bestId.isBlank() || bestKey.isBlank()) {
+            return ProviderResult(responded = true)
+        }
+        val lines = downloadKuGou(bestId, bestKey, song)
+        return ProviderResult(lines, responded = true)
+    }
+
+    private fun downloadKuGou(id: String, accessKey: String, song: Song): List<LyricLine>? {
+        for (format in listOf("krc", "lrc")) {
+            val download = httpGet(
+                "https://lyrics.kugou.com/download?ver=1&client=pc" +
+                    "&id=${enc(id)}&accesskey=${enc(accessKey)}&fmt=$format&charset=utf8"
+            )
+            val body = download.body ?: continue
+            val content = try {
+                JSONObject(body).optString("content")
+            } catch (_: Exception) { "" }
+            if (content.isBlank()) continue
+            val bytes = try {
+                android.util.Base64.decode(content, android.util.Base64.DEFAULT)
+            } catch (_: Exception) { continue }
+            val text = if (format == "krc") decodeKrc(bytes) else String(bytes, Charsets.UTF_8)
+            if (text.isNullOrBlank()) continue
+            val lines = if (format == "krc") parseKrc(text) else parseLrc(text)
+            // Creditos que o KuGou poe no comeco nao sao letra.
+            val creditPrefixes = listOf(
+                "written by", "producer", "composed by", "lyrics by",
+                "作词", "作曲", "编曲", "制作", "监制"
+            )
+            val cleaned = lines?.filter { line ->
+                val normalized = normalize(line.text)
+                creditPrefixes.none { normalized.startsWith(it) } &&
+                    !Regex("""^(词|曲|编曲|制作|监制|作词|作曲)\s*[：:]""")
+                        .containsMatchIn(line.text.trim()) &&
+                    normalized != normalize("${song.title} - ${song.artist}") &&
+                    !normalized.startsWith(normalize(song.title) + " -")
+            }
+            if (!cleaned.isNullOrEmpty()) return cleaned
+        }
+        return null
+    }
+
+    /** KRC: pula o magic de 4 bytes, XOR ciclico com a chave fixa
+     *  do formato e infla o zlib. */
+    private fun decodeKrc(bytes: ByteArray): String? {
+        if (bytes.size <= 4) return null
+        val key = intArrayOf(
+            64, 71, 97, 119, 94, 50, 116, 71,
+            81, 54, 49, 45, 206, 210, 110, 105
+        )
+        val xored = ByteArray(bytes.size - 4)
+        for (i in xored.indices) {
+            xored[i] = (bytes[i + 4].toInt() xor key[i % key.size]).toByte()
+        }
+        return try {
+            val inflater = java.util.zip.Inflater()
+            inflater.setInput(xored)
+            val out = java.io.ByteArrayOutputStream()
+            val buffer = ByteArray(8192)
+            while (!inflater.finished()) {
+                val count = inflater.inflate(buffer)
+                if (count <= 0) break
+                out.write(buffer, 0, count)
+            }
+            inflater.end()
+            out.toString("UTF-8")
+        } catch (_: Exception) { null }
+    }
+
+    /** Linha do KRC: [inicioMs,duracaoMs] e cada palavra com
+     *  <relativoMs,duracaoMs,0>texto. Sem vocal de fundo proprio:
+     *  ele so aparece como texto entre parenteses na linha. */
+    private fun parseKrc(krc: String): List<LyricLine>? {
+        val lineTag = Regex("""^\[(\d+),(\d+)](.*)$""")
+        val wordTag = Regex("""<(\d+),(\d+),\d+>""")
+        val lines = mutableListOf<LyricLine>()
+        for (raw in krc.lines()) {
+            val match = lineTag.find(raw.trim()) ?: continue
+            val lineStart = match.groupValues[1].toLong()
+            val lineDuration = match.groupValues[2].toLong()
+            val rest = match.groupValues[3]
+            val wordMatches = wordTag.findAll(rest).toList()
+            val words = mutableListOf<LyricWord>()
+            for ((index, wm) in wordMatches.withIndex()) {
+                val textEnd = wordMatches.getOrNull(index + 1)?.range?.first ?: rest.length
+                val text = rest.substring(wm.range.last + 1, textEnd).trim()
+                if (text.isEmpty()) continue
+                val start = lineStart + wm.groupValues[1].toLong()
+                words += LyricWord(text, start, start + wm.groupValues[2].toLong())
+            }
+            val text = rest.replace(wordTag, "").trim()
+            if (text.isEmpty() && words.isEmpty()) continue
+            lines += LyricLine(
+                timeMs = lineStart,
+                text = text,
+                words = words,
+                endMs = lineStart + lineDuration
+            )
+        }
+        return finishLines(lines)
+    }
+
+    // ---------- LRC, com palavra quando a fonte marca ----------
+
+    /** LRC por linha e LRC estendido com <mm:ss.xx> antes de cada
+     *  palavra. Linha vazia vira trecho instrumental, os pontinhos. */
+    fun parseLrc(lrc: String): List<LyricLine>? {
+        val stamp = Regex("""\[(\d+):(\d{2})(?:[.:](\d{1,3}))?]""")
+        val wordStamp = Regex("""<(\d+):(\d{2})(?:[.:](\d{1,3}))?>""")
+        fun stampMs(m: MatchResult): Long =
+            m.groupValues[1].toLong() * 60000 + m.groupValues[2].toLong() * 1000 +
+                m.groupValues[3].padEnd(3, '0').take(3).toLongOrNull().let { it ?: 0L }
         val lines = mutableListOf<LyricLine>()
         for (raw in lrc.lines()) {
-            val match = regex.find(raw.trim()) ?: continue
-            val minutes = match.groupValues[1].toLong()
-            val seconds = match.groupValues[2].toLong()
-            val fraction = match.groupValues[3].padEnd(3, '0').take(3).toLongOrNull() ?: 0
-            val text = match.groupValues[4].trim()
-            lines += LyricLine(minutes * 60000 + seconds * 1000 + fraction, text)
+            val stamps = stamp.findAll(raw).toList()
+            if (stamps.isEmpty()) continue
+            val rest = raw.substring(stamps.last().range.last + 1)
+            val wordMatches = wordStamp.findAll(rest).toList()
+            val words = mutableListOf<LyricWord>()
+            if (wordMatches.isNotEmpty()) {
+                for ((index, wm) in wordMatches.withIndex()) {
+                    val start = stampMs(wm)
+                    val textEnd = wordMatches.getOrNull(index + 1)?.range?.first ?: rest.length
+                    val text = rest.substring(wm.range.last + 1, textEnd).trim()
+                    if (text.isEmpty()) continue
+                    val end = wordMatches.getOrNull(index + 1)?.let { stampMs(it) }
+                        ?: (start + 400)
+                    words += LyricWord(text, start, end)
+                }
+            }
+            val text = rest.replace(wordStamp, "").trim()
+            for (s in stamps) {
+                lines += LyricLine(stampMs(s), text, words)
+            }
         }
-        return lines.sortedBy { it.timeMs }
+        return finishLines(lines)
     }
+
+    /** Ordena, tira linha repetida no mesmo tempo e marca o trecho
+     *  instrumental longo com linha vazia, para os pontinhos
+     *  acenderem como no Apple Music. */
+    private fun finishLines(lines: List<LyricLine>): List<LyricLine>? {
+        val sorted = lines
+            .filter { it.text.isNotBlank() || it.words.isNotEmpty() || it.timeMs > 0 }
+            .sortedBy { it.timeMs }
+            .distinctBy { it.timeMs to it.text }
+        if (sorted.none { it.text.isNotBlank() }) return null
+        val out = mutableListOf<LyricLine>()
+        for ((index, line) in sorted.withIndex()) {
+            val previous = sorted.getOrNull(index - 1)
+            if (previous != null && previous.text.isNotBlank() && line.text.isNotBlank()) {
+                val previousEnd = if (previous.endMs > previous.timeMs) {
+                    previous.endMs
+                } else {
+                    previous.words.maxOfOrNull { it.endMs } ?: previous.timeMs
+                }
+                if (line.timeMs - previousEnd >= 8000) {
+                    out += LyricLine(previousEnd + 400, "")
+                }
+            }
+            out += line
+        }
+        return out
+    }
+
+    // ---------- cache com a fonte que entregou ----------
+
+    private fun writeCache(result: LyricsResult): String {
+        val root = JSONObject()
+        root.put("fonte", result.sourceId)
+        root.put("credito", result.credit)
+        val array = org.json.JSONArray()
+        for (line in result.lines) {
+            val item = JSONObject()
+            item.put("t", line.timeMs)
+            item.put("texto", line.text)
+            item.put("fim", line.endMs)
+            item.put("fundo", line.backing)
+            val words = org.json.JSONArray()
+            for (word in line.words) {
+                words.put(
+                    JSONObject()
+                        .put("p", word.text)
+                        .put("i", word.startMs)
+                        .put("f", word.endMs)
+                        .put("b", word.backing)
+                )
+            }
+            item.put("palavras", words)
+            array.put(item)
+        }
+        root.put("linhas", array)
+        return root.toString()
+    }
+
+    private fun readCache(file: File): LyricsResult? {
+        return try {
+            val root = JSONObject(file.readText())
+            val array = root.optJSONArray("linhas") ?: return null
+            val lines = mutableListOf<LyricLine>()
+            for (i in 0 until array.length()) {
+                val item = array.optJSONObject(i) ?: continue
+                val words = mutableListOf<LyricWord>()
+                val wordArray = item.optJSONArray("palavras")
+                if (wordArray != null) {
+                    for (j in 0 until wordArray.length()) {
+                        val w = wordArray.optJSONObject(j) ?: continue
+                        words += LyricWord(
+                            w.optString("p"), w.optLong("i"),
+                            w.optLong("f"), w.optBoolean("b")
+                        )
+                    }
+                }
+                lines += LyricLine(
+                    item.optLong("t"), item.optString("texto"), words,
+                    item.optBoolean("fundo"), item.optLong("fim")
+                )
+            }
+            if (lines.isEmpty()) null else LyricsResult(
+                lines, root.optString("fonte"), root.optString("credito")
+            )
+        } catch (_: Exception) { null }
+    }
+
+    /** Compatibilidade com o parser antigo por linha. */
+    fun parse(lrc: String): List<LyricLine> = parseLrc(lrc) ?: emptyList()
 }
