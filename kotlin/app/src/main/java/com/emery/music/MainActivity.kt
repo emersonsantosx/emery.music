@@ -10,6 +10,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
 import androidx.activity.ComponentActivity
@@ -40,6 +41,7 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.border
@@ -132,6 +134,9 @@ import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.TransformOrigin
@@ -2004,7 +2009,7 @@ private fun SettingsScreen(
                         },
                         fontSize = 34.sp, letterSpacing = (-1.19).sp, fontFamily = EmeryFont
                     )
-                    Text("Versão 0.3.31", color = c.muted, fontSize = 13.5.sp, fontWeight = FontWeight.Medium, fontFamily = EmeryFont, modifier = Modifier.padding(top = 10.dp))
+                    Text("Versão 0.3.32", color = c.muted, fontSize = 13.5.sp, fontWeight = FontWeight.Medium, fontFamily = EmeryFont, modifier = Modifier.padding(top = 10.dp))
                 }
             }
         }
@@ -4293,15 +4298,14 @@ private fun PlayerScreen(
         // serie de imagens do artista rodando em tela cheia, cruzamento
         // longo em que a imagem que sai desfoca e some enquanto a que
         // entra vem do desfoque, com zoom lento e deriva continua.
-        // Com a letra aberta a foto sai de cena: fundo e so a cor do
-        // album se misturando em movimento, estilo Apple Music, sem a
-        // foto competindo com a capa nem com o texto.
+        // Com a letra aberta a foto sai de cena: fundo e a capa do
+        // album bem desfocada, sem a foto competindo com o texto.
         Box(modifier = Modifier.fillMaxSize().alpha(1f - lyricsBgAlpha)) {
             GrooveArtistPhoto(allPhotos = photos, song = song)
         }
         if (lyricsBgAlpha > 0.01f) {
             Box(modifier = Modifier.fillMaxSize().alpha(lyricsBgAlpha)) {
-                LyricsColorBackground(song = song, contrast = contrast)
+                LyricsCoverBackground(song = song, contrast = contrast)
             }
         } else {
             Box(
@@ -4885,36 +4889,25 @@ private fun androidx.compose.foundation.layout.BoxScope.GrooveLayerPhoto(
 }
 
 /**
- * Paleta do fundo das letras: tres cores da capa, uma de cada regiao
- * (canto superior, lado direito e base), amostrando pixels saturados
- * como a cor predominante. Capa clara com letras brancas gigantes nao
- * entra: branco e cinza tem saturacao baixa e ficam de fora da conta,
- * entao a arte nunca aparece legivel atras da letra, so a cor dela.
- * Regiao sem cor saturada deriva da predominante girando o matiz.
+ * Fundo das letras: a capa do album bem desfocada, como o Emerson
+ * pediu depois de desistir das manchas fluindo. O desfoque e feito
+ * uma vez so, fora da thread principal: a capa e decodificada
+ * pequena, reduzida a uma grade minuscula, borrada em varias
+ * passadas e escurecida pixel a pixel. Na tela ela so e ampliada
+ * com filtro, sem blur de tela inteira repintando a cada quadro e
+ * sem competir com a troca de linha. Capa clara com letras brancas
+ * gigantes vira uma massa de cor escura: nenhuma forma da arte
+ * fica legivel atras e a letra branca continua legivel.
  */
-private val lyricsPaletteCache = mutableMapOf<String, List<Color>>()
+private val lyricsCoverCache = mutableMapOf<String, ImageBitmap?>()
 
-private fun shiftedHue(color: Color, degrees: Float, sat: Float, value: Float): Color {
-    val hsv = FloatArray(3)
-    android.graphics.Color.RGBToHSV(
-        (color.red * 255).toInt(), (color.green * 255).toInt(), (color.blue * 255).toInt(), hsv
-    )
-    hsv[0] = (hsv[0] + degrees + 360f) % 360f
-    hsv[1] = sat
-    hsv[2] = value
-    return Color(android.graphics.Color.HSVToColor(hsv))
-}
-
-private fun extractLyricsPalette(context: Context, song: Song): List<Color> {
-    synchronized(lyricsPaletteCache) {
-        lyricsPaletteCache[song.albumKey]?.let { return it }
+private fun blurredLyricsCover(context: Context, song: Song): ImageBitmap? {
+    synchronized(lyricsCoverCache) {
+        if (lyricsCoverCache.containsKey(song.albumKey)) {
+            return lyricsCoverCache[song.albumKey]
+        }
     }
-    // Base: azul emery e variacoes, ate a capa responder.
-    var palette = listOf(
-        shiftedHue(EmeryLight, -24f, 0.72f, 0.66f),
-        shiftedHue(EmeryLight, 38f, 0.68f, 0.60f),
-        shiftedHue(EmeryLight, 0f, 0.70f, 0.62f)
-    )
+    var result: ImageBitmap? = null
     try {
         val bytes: ByteArray? = song.albumArtUri?.let { uri ->
             context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
@@ -4931,215 +4924,114 @@ private fun extractLyricsPalette(context: Context, song: Song): List<Color> {
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
             var sample = 1
-            while (bounds.outWidth / (sample * 2) >= 96 && bounds.outHeight / (sample * 2) >= 96) sample *= 2
-            val bitmap = BitmapFactory.decodeByteArray(
+            while (bounds.outWidth / (sample * 2) >= 128 &&
+                bounds.outHeight / (sample * 2) >= 128
+            ) sample *= 2
+            val decoded = BitmapFactory.decodeByteArray(
                 bytes, 0, bytes.size,
                 BitmapFactory.Options().apply { inSampleSize = sample }
             )
-            if (bitmap != null) {
-                // Tres regioes, nas posicoes das manchas da previa:
-                // superior esquerda, direita e base.
-                val zones = arrayOf(
-                    doubleArrayOf(0.0, 0.0, 0.0, 0.0),
-                    doubleArrayOf(0.0, 0.0, 0.0, 0.0),
-                    doubleArrayOf(0.0, 0.0, 0.0, 0.0)
-                )
+            if (decoded != null) {
+                // Grade minuscula: reduzir ja e o primeiro desfoque,
+                // e ampliar depois com filtro nao traz detalhe de
+                // volta. 40px no lado maior, proporcao mantida.
+                val scale = 40f / maxOf(decoded.width, decoded.height)
+                val w = maxOf(8, (decoded.width * scale).toInt())
+                val h = maxOf(8, (decoded.height * scale).toInt())
+                val small = Bitmap.createScaledBitmap(decoded, w, h, true)
+                if (small !== decoded) decoded.recycle()
+                // Borradas em caixa, varias passadas, sobre a grade
+                // minuscula: custo desprezivel, feito uma vez so.
+                var pixels = IntArray(w * h)
+                small.getPixels(pixels, 0, w, 0, 0, w, h)
+                small.recycle()
+                repeat(4) {
+                    pixels = boxBlurPass(pixels, w, h, horizontal = true)
+                    pixels = boxBlurPass(pixels, w, h, horizontal = false)
+                }
+                // Escurece e satura um pouco: branco da arte vira
+                // cinza escuro, cor continua cor, e a letra branca
+                // le por cima em qualquer capa.
                 val hsv = FloatArray(3)
-                var y = 0
-                while (y < bitmap.height) {
-                    var x = 0
-                    while (x < bitmap.width) {
-                        val pixel = bitmap.getPixel(x, y)
-                        val r = android.graphics.Color.red(pixel)
-                        val g = android.graphics.Color.green(pixel)
-                        val b = android.graphics.Color.blue(pixel)
-                        android.graphics.Color.RGBToHSV(r, g, b, hsv)
-                        if (hsv[1] > 0.18f && hsv[2] in 0.10f..0.97f) {
-                            val fx = x.toFloat() / bitmap.width
-                            val fy = y.toFloat() / bitmap.height
-                            val zone = when {
-                                fy > 0.62f -> 2
-                                fx > 0.52f -> 1
-                                else -> 0
-                            }
-                            val w = hsv[1] * hsv[1] * (1f - kotlin.math.abs(hsv[2] - 0.55f))
-                            zones[zone][0] += r * w
-                            zones[zone][1] += g * w
-                            zones[zone][2] += b * w
-                            zones[zone][3] += w
-                        }
-                        x += 2
-                    }
-                    y += 2
+                for (i in pixels.indices) {
+                    val px = pixels[i]
+                    android.graphics.Color.RGBToHSV(
+                        android.graphics.Color.red(px),
+                        android.graphics.Color.green(px),
+                        android.graphics.Color.blue(px), hsv
+                    )
+                    hsv[1] = (hsv[1] * 1.15f).coerceAtMost(0.92f)
+                    hsv[2] = (hsv[2] * 0.52f).coerceAtMost(0.42f)
+                    pixels[i] = android.graphics.Color.HSVToColor(hsv)
                 }
-                bitmap.recycle()
-                val found = zones.map { z ->
-                    if (z[3] > 1.0) Color(
-                        (z[0] / z[3]).toInt().coerceIn(0, 255),
-                        (z[1] / z[3]).toInt().coerceIn(0, 255),
-                        (z[2] / z[3]).toInt().coerceIn(0, 255)
-                    ) else null
-                }
-                val dominant = found.filterNotNull().firstOrNull()
-                if (dominant != null) {
-                    // Valor com teto: mancha nunca vira branco, a letra
-                    // branca continua legivel mesmo com capa clara.
-                    fun blob(c: Color?, shift: Float): Color {
-                        val base = c ?: shiftedHue(dominant, shift, 0.62f, 0.62f)
-                        val h = FloatArray(3)
-                        android.graphics.Color.RGBToHSV(
-                            (base.red * 255).toInt(), (base.green * 255).toInt(),
-                            (base.blue * 255).toInt(), h
-                        )
-                        // Pisos da previa aprovada: com valor em
-                        // 0,34 e saturacao em 0,42 as tres zonas da
-                        // capa escura do print saiam no mesmo marrom
-                        // e o fundo parecia parado. Valor a partir
-                        // de 0,58 e saturacao a partir de 0,55 dao
-                        // contraste de verdade sobre a base escura,
-                        // com teto para a letra branca continuar
-                        // legivel mesmo com capa clara.
-                        h[1] = h[1].coerceIn(0.55f, 0.90f)
-                        h[2] = h[2].coerceIn(0.58f, 0.80f)
-                        return Color(android.graphics.Color.HSVToColor(h))
-                    }
-                    palette = listOf(blob(found[0], -32f), blob(found[1], 36f), blob(found[2], 64f))
-                }
+                val blurred = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                blurred.setPixels(pixels, 0, w, 0, 0, w, h)
+                result = blurred.asImageBitmap()
             }
         }
     } catch (_: Exception) {
-        // Sem capa legivel fica a paleta emery, sem quebrar a tela.
+        result = null
     }
-    synchronized(lyricsPaletteCache) { lyricsPaletteCache[song.albumKey] = palette }
-    return palette
+    synchronized(lyricsCoverCache) { lyricsCoverCache[song.albumKey] = result }
+    return result
 }
 
-/** Uma mancha de cor do fundo das letras: gradiente radial macio,
- *  derivando so pela transformacao da camada, sem blur nem imagem. */
-@Composable
-private fun LyricsBlob(
-    color: Color, alpha: Float, offsetX: Dp, offsetY: Dp, size: Dp,
-    xs: State<Float>, ys: State<Float>, breathe: State<Float>,
-    scaleMul: Float, ampPx: Float
-) {
-    Box(
-        modifier = Modifier
-            .offset(x = offsetX, y = offsetY)
-            .size(size)
-            .graphicsLayer {
-                translationX = xs.value * ampPx
-                translationY = ys.value * ampPx * 0.80f
-                val s = breathe.value * scaleMul
-                scaleX = s; scaleY = s
+/** Uma passada de borrada em caixa, raio 4, com borda repetida. */
+private fun boxBlurPass(src: IntArray, w: Int, h: Int, horizontal: Boolean): IntArray {
+    val radius = 4
+    val out = IntArray(src.size)
+    for (y in 0 until h) {
+        for (x in 0 until w) {
+            var r = 0; var g = 0; var b = 0; var n = 0
+            for (d in -radius..radius) {
+                val xx = if (horizontal) (x + d).coerceIn(0, w - 1) else x
+                val yy = if (horizontal) y else (y + d).coerceIn(0, h - 1)
+                val px = src[yy * w + xx]
+                r += android.graphics.Color.red(px)
+                g += android.graphics.Color.green(px)
+                b += android.graphics.Color.blue(px)
+                n++
             }
-            .background(
-                Brush.radialGradient(
-                    0f to color.copy(alpha = alpha),
-                    0.68f to Color.Transparent
-                )
-            )
-    )
+            out[y * w + x] = android.graphics.Color.rgb(r / n, g / n, b / n)
+        }
+    }
+    return out
 }
 
-
-/** Deriva de uma mancha do fundo: ciclo completo no periodo dado,
- *  ida e volta com respiro nas pontas, como o seno da previa. */
 @Composable
-private fun InfiniteTransition.lyricsDrift(
-    periodMs: Int, from: Float, to: Float, label: String
-): State<Float> = animateFloat(
-    from, to,
-    infiniteRepeatable(
-        tween(periodMs / 2, easing = CubicBezierEasing(0.42f, 0f, 0.58f, 1f)),
-        RepeatMode.Reverse
-    ),
-    label = label
-)
-
-/**
- * Fundo da letra estilo Apple Music, como na previa aprovada: manchas
- * radiais das cores da capa sobre base escura tingida, fluindo devagar
- * e se misturando. Antes eram duas copias da capa inteira com blur de
- * 72 e 88dp derivando 70px em 17s: virava uma massa cinzenta parada,
- * a arte clara lavava a tela e o movimento nao se via, alem de o blur
- * de tela inteira repintar a cada quadro. Agora nao ha imagem nem
- * blur: gradiente radial ja nasce macio, so a transformacao da camada
- * anima na GPU, barato e sem competir com a troca de linha.
- */
-@Composable
-private fun LyricsColorBackground(song: Song, contrast: Boolean) {
+private fun LyricsCoverBackground(song: Song, contrast: Boolean) {
     val context = LocalContext.current
-    val palette by produceState<List<Color>?>(
-        synchronized(lyricsPaletteCache) { lyricsPaletteCache[song.albumKey] }, song.albumKey
+    val cover by produceState<ImageBitmap?>(
+        synchronized(lyricsCoverCache) { lyricsCoverCache[song.albumKey] }, song.albumKey
     ) {
-        value = withContext(Dispatchers.IO) { extractLyricsPalette(context, song) }
+        value = withContext(Dispatchers.IO) { blurredLyricsCover(context, song) }
     }
-    val fallback = listOf(
-        shiftedHue(EmeryLight, -24f, 0.72f, 0.66f),
-        shiftedHue(EmeryLight, 38f, 0.68f, 0.60f),
-        shiftedHue(EmeryLight, 0f, 0.70f, 0.62f)
-    )
-    val target = palette ?: fallback
-    // Troca de musica: as cores atravessam em fade, sem corte seco.
-    val blob1 by animateColorAsState(target[0], tween(900), label = "letra-cor-1")
-    val blob2 by animateColorAsState(target[1], tween(900), label = "letra-cor-2")
-    val blob3 by animateColorAsState(target[2], tween(900), label = "letra-cor-3")
-    // Quarta mancha derivada da base, como na previa aprovada, para
-    // as cores se misturarem em mais de um ponto da tela.
-    val blob4 by animateColorAsState(
-        shiftedHue(target[2], 52f, 0.60f, 0.64f), tween(900), label = "letra-cor-4"
-    )
-    val base by animateColorAsState(
-        shiftedHue(target[1], 0f, 0.55f, if (contrast) 0.10f else 0.14f),
-        tween(900), label = "letra-cor-base"
-    )
-    // Deriva com respiro nas pontas e periodos da previa aprovada,
-    // 11 a 16s por ciclo completo. Antes o tween de 16 a 26s em
-    // ida e volta virava ciclo de 32 a 52s e o movimento nao se
-    // via. Periodos diferentes para as manchas nunca andarem
-    // juntas como bloco. Estado lido so dentro da camada grafica:
-    // anima sem recompor a tela nem a letra.
-    val drift = rememberInfiniteTransition(label = "letra-cores")
-    val x1 = drift.lyricsDrift(11000, -1f, 1f, "letra-cor-x1")
-    val y1 = drift.lyricsDrift(14400, 0.8f, -0.8f, "letra-cor-y1")
-    val s1 = drift.lyricsDrift(9100, 0.93f, 1.07f, "letra-cor-s1")
-    val x2 = drift.lyricsDrift(14000, 0.9f, -0.9f, "letra-cor-x2")
-    val y2 = drift.lyricsDrift(18300, -0.8f, 0.8f, "letra-cor-y2")
-    val s2 = drift.lyricsDrift(11600, 1.07f, 0.93f, "letra-cor-s2")
-    val x3 = drift.lyricsDrift(16000, -0.9f, 0.9f, "letra-cor-x3")
-    val y3 = drift.lyricsDrift(21000, 0.8f, -0.8f, "letra-cor-y3")
-    val s3 = drift.lyricsDrift(13300, 0.93f, 1.07f, "letra-cor-s3")
-    val x4 = drift.lyricsDrift(12000, 0.9f, -0.9f, "letra-cor-x4")
-    val y4 = drift.lyricsDrift(15700, -0.8f, 0.8f, "letra-cor-y4")
-    val s4 = drift.lyricsDrift(10000, 1.07f, 0.93f, "letra-cor-s4")
-    BoxWithConstraints(modifier = Modifier.fillMaxSize().background(base)) {
-        // Manchas menores e mais definidas que as da 0.3.30, que
-        // tinham 1,30 vez a maior dimensao da tela e viravam uma
-        // massa uniforme. Tamanhos e posicoes da previa aprovada.
-        val blobBase = maxOf(maxWidth, maxHeight) * 0.72f
-        // Amplitude da previa: 30% da largura, o dobro da deriva
-        // antiga, para o movimento ser visivel de verdade.
-        val ampPx = with(LocalDensity.current) { (maxWidth * 0.30f).toPx() }
-        LyricsBlob(blob1, if (contrast) 0.55f else 0.82f,
-            maxWidth * 0.12f - blobBase * 0.95f / 2, maxHeight * 0.0f - blobBase * 0.95f / 2,
-            blobBase * 0.95f, x1, y1, s1, 1f, ampPx)
-        LyricsBlob(blob2, if (contrast) 0.52f else 0.78f,
-            maxWidth * 0.94f - blobBase / 2, maxHeight * 0.30f - blobBase / 2,
-            blobBase, x2, y2, s2, 1f, ampPx)
-        LyricsBlob(blob3, if (contrast) 0.50f else 0.74f,
-            maxWidth * 0.42f - blobBase * 1.15f / 2, maxHeight * 1.08f - blobBase * 1.15f / 2,
-            blobBase * 1.15f, x3, y3, s3, 1f, ampPx)
-        LyricsBlob(blob4, if (contrast) 0.42f else 0.62f,
-            maxWidth * 0.02f - blobBase * 0.85f / 2, maxHeight * 0.82f - blobBase * 0.85f / 2,
-            blobBase * 0.85f, x4, y4, s4, 1f, ampPx)
-        // Veu so nas bordas, para leitura, sem lavar o meio.
+    Box(modifier = Modifier.fillMaxSize().background(TintState.deep)) {
+        // Troca de musica: a capa desfocada atravessa em fade,
+        // sem corte seco. Ampliada com filtro, a grade minuscula
+        // vira so cor macia, sem arte legivel.
+        Crossfade(targetState = cover, animationSpec = tween(650), label = "letra-capa") { bmp ->
+            if (bmp != null) {
+                Image(
+                    bitmap = bmp,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    filterQuality = FilterQuality.High,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                Box(modifier = Modifier.fillMaxSize().background(TintState.deep))
+            }
+        }
+        // Veu escuro por cima, mais forte nas bordas e no modo de
+        // contraste: leitura garantida mesmo com capa clara.
         Box(
             modifier = Modifier.fillMaxSize().background(
                 Brush.verticalGradient(
-                    0f to Color.Black.copy(alpha = if (contrast) 0.40f else 0.30f),
-                    0.26f to Color.Transparent,
-                    0.72f to Color.Transparent,
-                    1f to Color.Black.copy(alpha = if (contrast) 0.60f else 0.42f)
+                    0f to Color.Black.copy(alpha = if (contrast) 0.52f else 0.38f),
+                    0.30f to Color.Black.copy(alpha = if (contrast) 0.34f else 0.20f),
+                    0.70f to Color.Black.copy(alpha = if (contrast) 0.38f else 0.24f),
+                    1f to Color.Black.copy(alpha = if (contrast) 0.66f else 0.50f)
                 )
             )
         )
@@ -5176,12 +5068,46 @@ private fun LyricsView(
         value = withContext(Dispatchers.IO) { Lyrics.fetch(context, song) }
     }
     val lines = result?.lines
+    // Pontinhos no instrumental de abertura e nos intervalos
+    // longos, mesmo quando a fonte nao marca linha vazia nem o
+    // cache antigo tem: antes a primeira linha ja nascia acesa
+    // durante o intro e, quando o cantor entrava, a luz recomecava
+    // do zero, como o Emerson viu. Com os pontinhos como linha
+    // atual do trecho, a primeira frase espera apagada e desfocada
+    // abaixo deles e so acende quando o canto comeca.
+    val displayLines = remember(lines) {
+        val raw = lines ?: return@remember null
+        val out = mutableListOf<LyricLine>()
+        for ((index, line) in raw.withIndex()) {
+            val previous = raw.getOrNull(index - 1)
+            if (line.text.isNotBlank()) {
+                when {
+                    previous == null && line.timeMs >= 4000 -> {
+                        out += LyricLine(0L, "", endMs = line.timeMs)
+                    }
+                    previous != null && previous.text.isNotBlank() -> {
+                        val previousEnd = when {
+                            previous.endMs > previous.timeMs -> previous.endMs
+                            previous.words.isNotEmpty() ->
+                                previous.words.maxOf { it.endMs }
+                            else -> previous.timeMs
+                        }.coerceAtLeast(previous.timeMs)
+                        if (line.timeMs - previousEnd >= 5000) {
+                            out += LyricLine(previousEnd + 400, "", endMs = line.timeMs)
+                        }
+                    }
+                }
+            }
+            out += line
+        }
+        out
+    }
     // Letras com tempo proprio, repartindo o tempo de cada palavra
     // pelas suas letras. Palavra por palavra quando a fonte marca;
     // quando so marca a linha, o tempo da linha e repartido pelas
     // palavras pelo tamanho, como na previa.
-    val blocks = remember(lines) {
-        lines?.let { buildLyricBlocks(it) } ?: emptyList()
+    val blocks = remember(displayLines) {
+        displayLines?.let { buildLyricBlocks(it) } ?: emptyList()
     }
     // Estado da lista por musica: trocar de faixa com a letra aberta
     // nao herda a rolagem da anterior, a nova nasce no comeco.
@@ -5243,9 +5169,9 @@ private fun LyricsView(
     }
     // So muda quando a linha muda: a posicao quadro a quadro nao
     // redesenha a lista.
-    val currentIndex by remember(lines, framePosition) {
+    val currentIndex by remember(displayLines, framePosition) {
         derivedStateOf {
-            val list = lines ?: return@derivedStateOf -1
+            val list = displayLines ?: return@derivedStateOf -1
             val pos = framePosition.value
             var index = -1
             for ((i, line) in list.withIndex()) {
@@ -5268,7 +5194,7 @@ private fun LyricsView(
     var manualToken by remember(song.id) { mutableIntStateOf(0) }
     var lastManualMs by remember(song.id) { mutableLongStateOf(0L) }
     suspend fun scrollToLine(index: Int, force: Boolean = false) {
-        if (lines.isNullOrEmpty() || index < 0 || viewportHeightPx <= 0) return
+        if (displayLines.isNullOrEmpty() || index < 0 || viewportHeightPx <= 0) return
         var item = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == index }
         if (item == null) {
             // Linha fora da tela, busca longe ou volta do arrasto:
@@ -5348,13 +5274,13 @@ private fun LyricsView(
             delay(2800)
             while (listState.isScrollInProgress) delay(300)
             manual = false
-            if (lines?.isNotEmpty() == true) {
+            if (displayLines?.isNotEmpty() == true) {
                 launchScroll(if (currentIndexNow >= 0) currentIndexNow else 0)
             }
         }
     }
-    LaunchedEffect(currentIndex, manual, lines, viewportHeightPx) {
-        if (!manual && !lines.isNullOrEmpty() && viewportHeightPx > 0) {
+    LaunchedEffect(currentIndex, manual, displayLines, viewportHeightPx) {
+        if (!manual && !displayLines.isNullOrEmpty() && viewportHeightPx > 0) {
             launchScroll(effectiveIndex)
         }
     }
@@ -5394,7 +5320,7 @@ private fun LyricsView(
         }
     }
 
-    val loaded = lines
+    val loaded = displayLines
     when {
         loaded == null -> Box(modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
             CircularProgressIndicator(color = Color.White)
@@ -5459,7 +5385,11 @@ private fun LyricsView(
                     // desfocada, segunda bem borrada, longe quase
                     // ilegivel fundindo ao fundo, anterior apagada
                     // saindo por cima. Escala igual, sem zoom.
-                    val signed = index - effectiveIndex
+                    // Antes da primeira linha comecar, ela espera
+                    // como seguinte, apagada e desfocada, nunca
+                    // como atual acesa.
+                    val signed = if (currentIndex >= 0) index - currentIndex
+                    else index + 1
                     val targetOpacity = when {
                         signed == 0 -> 1f
                         signed == 1 -> 0.62f
@@ -5670,8 +5600,18 @@ private fun lyricLetters(
         if (parts.isEmpty()) return@forEachIndexed
         val letterDuration = (wordEnd - wordStart).toFloat() / parts.size
         parts.forEachIndexed { letterIndex, part ->
-            val start = wordStart + (letterIndex * letterDuration).toLong()
-            val end = wordStart + ((letterIndex + 1) * letterDuration).toLong()
+            var start = wordStart + (letterIndex * letterDuration).toLong()
+            var end = wordStart + ((letterIndex + 1) * letterDuration).toLong()
+            // Pontuacao nao e cantada: herda o tempo da letra
+            // anterior e acende junto com ela, no mesmo trecho.
+            // Com tempo proprio, a fronteira da luz cruzava a
+            // virgula sozinha e ela se afastava rapidinho e
+            // voltava, como o Emerson viu.
+            val previous = letters.lastOrNull()
+            if (previous != null && part.none { it.isLetterOrDigit() }) {
+                start = previous.startMs
+                end = previous.endMs
+            }
             letters += LyricLetter(
                 text = part,
                 startMs = start,
@@ -5859,7 +5799,12 @@ private fun LyricLettersText(
         },
         fontSize = fontSize.sp,
         lineHeight = if (fontSize > 20) 38.sp else 26.sp,
-        letterSpacing = if (fontSize > 20) (-0.3).sp else (-0.2).sp,
+        // Sem letterSpacing e sem kerning nem ligadura: a largura
+        // de cada letra fica identica nao importa onde a fronteira
+        // dos trechos da luz esteja. Com kerning e espacamento, a
+        // virgula mudava de largura quando o trecho quebrava nela
+        // e pulava rapidinho.
+        style = TextStyle(fontFeatureSettings = "kern off, liga off, clig off"),
         fontWeight = if (backing) FontWeight.SemiBold else FontWeight.Bold,
         fontFamily = EmeryFont
     )
