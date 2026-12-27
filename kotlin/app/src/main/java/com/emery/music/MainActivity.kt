@@ -27,6 +27,7 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -57,6 +58,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -90,6 +92,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -128,6 +131,7 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
@@ -369,6 +373,26 @@ private fun SizedImage(
     )
 }
 
+
+private fun photoAspect(file: File): Float = try {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeFile(file.absolutePath, bounds)
+    if (bounds.outHeight > 0) bounds.outWidth.toFloat() / bounds.outHeight else 1f
+} catch (_: Exception) { 1f }
+
+/** Galeria do reprodutor por orientacao: em pe so imagem vertical ou
+ *  quadrada, deitado so imagem horizontal. Sem nenhuma da orientacao,
+ *  usa as mais proximas dela em vez de nao mostrar foto nenhuma. */
+private fun photosForOrientation(photos: List<File>, landscape: Boolean): List<File> {
+    if (photos.isEmpty()) return photos
+    val withAspect = photos.map { it to photoAspect(it) }
+    val matching = withAspect.filter { if (landscape) it.second > 1.05f else it.second <= 1.05f }
+    if (matching.isNotEmpty()) return matching.map { it.first }
+    val target = if (landscape) 1.78f else 0.62f
+    return withAspect.sortedBy { kotlin.math.abs(kotlin.math.ln(it.second / target)) }
+        .map { it.first }
+}
+
 /**
  * Foto de artista enquadrada sem cortar pessoas nas laterais: a imagem
  * nitida entra pela largura inteira, entao grupo nas bordas aparece
@@ -393,40 +417,54 @@ private fun ArtistFramedPhoto(
         } catch (_: Exception) { 1f }
     }
     BoxWithConstraints(modifier = modifier) {
-        val sharpHeight = (maxWidth / aspect.coerceAtLeast(0.2f)).coerceAtMost(maxHeight)
-        SizedImage(
-            file, sizePx,
-            Modifier.fillMaxSize().blur(30.dp),
-            description
-        )
-        Box(
-            modifier = Modifier.fillMaxWidth().height(sharpHeight)
-                .align(if (topAnchored) Alignment.TopCenter else Alignment.Center)
-                .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-                .drawWithContent {
-                    drawContent()
-                    val fade = 56.dp.toPx().coerceAtMost(size.height / 3f)
-                    drawRect(
-                        brush = Brush.verticalGradient(
-                            colors = listOf(Color.Transparent, Color.Black),
-                            startY = 0f, endY = fade
-                        ),
-                        blendMode = BlendMode.DstIn
-                    )
-                    drawRect(
-                        brush = Brush.verticalGradient(
-                            colors = listOf(Color.Black, Color.Transparent),
-                            startY = size.height - fade, endY = size.height
-                        ),
-                        blendMode = BlendMode.DstIn
-                    )
-                }
-        ) {
+        val landscapeScreen = maxWidth > maxHeight
+        // Imagem da orientacao certa sangra a tela inteira, sem faixa
+        // borrada: deitada no celular deitado, bem em pe no retrato.
+        val fullBleed = (landscapeScreen && aspect > 1.05f) ||
+            (!landscapeScreen && aspect <= 0.72f)
+        if (fullBleed) {
+            SizedImage(file, sizePx, Modifier.fillMaxSize(), description,
+                contentScale = ContentScale.Crop, alignment = Alignment.Center)
+        } else {
+            // Quadrada ou deitada no retrato: nitida um pouco maior que
+            // a largura, para a faixa desfocada encolher sem cortar as
+            // pessoas das bordas como um recorte em tela cheia cortaria.
+            val sharpWidth = maxWidth * 1.22f
+            val sharpHeight = (sharpWidth / aspect.coerceAtLeast(0.2f)).coerceAtMost(maxHeight)
             SizedImage(
-                file, sizePx, Modifier.fillMaxSize(), description,
-                contentScale = ContentScale.FillWidth,
-                alignment = Alignment.TopCenter
+                file, sizePx,
+                Modifier.fillMaxSize().blur(30.dp),
+                description
             )
+            Box(
+                modifier = Modifier.width(sharpWidth).height(sharpHeight)
+                    .align(if (topAnchored) Alignment.TopCenter else Alignment.Center)
+                    .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                    .drawWithContent {
+                        drawContent()
+                        val fade = 56.dp.toPx().coerceAtMost(size.height / 3f)
+                        drawRect(
+                            brush = Brush.verticalGradient(
+                                colors = listOf(Color.Transparent, Color.Black),
+                                startY = 0f, endY = fade
+                            ),
+                            blendMode = BlendMode.DstIn
+                        )
+                        drawRect(
+                            brush = Brush.verticalGradient(
+                                colors = listOf(Color.Black, Color.Transparent),
+                                startY = size.height - fade, endY = size.height
+                            ),
+                            blendMode = BlendMode.DstIn
+                        )
+                    }
+            ) {
+                SizedImage(
+                    file, sizePx, Modifier.fillMaxSize(), description,
+                    contentScale = ContentScale.FillWidth,
+                    alignment = Alignment.TopCenter
+                )
+            }
         }
     }
 }
@@ -1724,7 +1762,7 @@ private fun SettingsScreen(
                         },
                         fontSize = 34.sp, letterSpacing = (-1.19).sp, fontFamily = EmeryFont
                     )
-                    Text("Versão 0.3.11", color = c.muted, fontSize = 13.5.sp, fontWeight = FontWeight.Medium, fontFamily = EmeryFont, modifier = Modifier.padding(top = 10.dp))
+                    Text("Versão 0.3.12", color = c.muted, fontSize = 13.5.sp, fontWeight = FontWeight.Medium, fontFamily = EmeryFont, modifier = Modifier.padding(top = 10.dp))
                 }
             }
         }
@@ -2421,6 +2459,14 @@ private fun ArtistScreen(
             withContext(Dispatchers.IO) { ArtistArt.photos(context, name) }
         } catch (_: Exception) { value }
     }
+    // Pagina do artista: uma unica imagem atualizada encaixada no
+    // quadrado, como Spotify, Deezer e YouTube Music. A galeria
+    // vertical e horizontal e so do reprodutor, nao daqui.
+    val squarePhoto by produceState<File?>(null, name) {
+        value = try {
+            withContext(Dispatchers.IO) { ArtistArt.thumb(context, name) }
+        } catch (_: Exception) { null }
+    }
     val biography by produceState<String?>(null, name) {
         value = try {
             withContext(Dispatchers.IO) { Biography.fetch(context, name) }
@@ -2433,14 +2479,12 @@ private fun ArtistScreen(
         contentPadding = PaddingValues(bottom = LayoutState.bottomPad + 18.dp)
     ) {
         item {
-            Box(modifier = Modifier.fillMaxWidth().height(540.dp).background(ThemeState.colors.bg)) {
-                if (photos.isNotEmpty()) {
-                    // Enquadramento sem cortar as laterais: grupo nas
-                    // bordas, como o BLACKPINK do print, aparece inteiro
-                    // pela largura, fundindo no fundo sem faixa branca.
-                    ArtistFramedPhoto(
-                        photos.first(), 1080, Modifier.fillMaxSize(), name,
-                        topAnchored = true
+            Box(modifier = Modifier.fillMaxWidth().aspectRatio(1f).background(ThemeState.colors.bg)) {
+                val hero = squarePhoto ?: photosForOrientation(photos, landscape = false).firstOrNull()
+                if (hero != null) {
+                    SizedImage(
+                        hero, 1080, Modifier.fillMaxSize(), name,
+                        contentScale = ContentScale.Crop, alignment = Alignment.Center
                     )
                 } else {
                     Box(modifier = Modifier.fillMaxSize().background(ThemeState.colors.card))
@@ -2451,12 +2495,10 @@ private fun ArtistScreen(
                 Box(
                     modifier = Modifier.fillMaxSize().background(
                         Brush.verticalGradient(
-                            0f to Color.Black.copy(alpha = 0.30f),
-                            0.16f to Color.Transparent,
-                            0.58f to Color.Transparent,
-                            0.78f to Color.Black.copy(alpha = 0.34f),
-                            0.90f to Color.Black.copy(alpha = 0.52f),
-                            1f to Color.Transparent
+                            0f to Color.Black.copy(alpha = 0.28f),
+                            0.22f to Color.Transparent,
+                            0.62f to Color.Transparent,
+                            1f to Color.Black.copy(alpha = 0.62f)
                         )
                     )
                 )
@@ -2477,7 +2519,7 @@ private fun ArtistScreen(
                         LineIcon(LineIcons.chevronLeft, Color.White, Modifier.size(25.dp), 2.1f)
                     }
                 }
-                Column(modifier = Modifier.align(Alignment.BottomStart).padding(start = 20.dp, end = 20.dp, bottom = 52.dp)) {
+                Column(modifier = Modifier.align(Alignment.BottomStart).padding(start = 20.dp, end = 20.dp, bottom = 20.dp)) {
                     Text(name, color = Color.White, fontSize = 52.sp, lineHeight = 57.sp, letterSpacing = (-1.82).sp, fontWeight = FontWeight.Bold, fontFamily = EmeryFont)
                     Text(
                         "${artistSongs.firstOrNull()?.genre ?: ""} · ${artistSongs.size} músicas · ${albums.size} álbuns",
@@ -3001,24 +3043,72 @@ private fun MiniPlayer(
     onOpen: () -> Unit,
     onDismiss: () -> Unit = {}
 ) {
-    // Arrastar o card para baixo fecha, seguindo o dedo, com retorno
-    // por mola no arrasto curto, como no WebView aprovado.
-    val dragY = remember { Animatable(0f) }
-    val dragX = remember { Animatable(0f) }
+    // Deslocamento em estado direto, atualizado no proprio gesto:
+    // antes cada movimento lancava uma coroutine para snapTo e elas
+    // disputavam a ordem, o card tremia e a troca de faixa pulava.
+    // Agora o dedo manda na hora, e a animacao so entra ao soltar,
+    // com a velocidade que o gesto tinha.
+    var offsetX by remember { mutableFloatStateOf(0f) }
+    var offsetY by remember { mutableFloatStateOf(0f) }
+    var cardWidth by remember { mutableIntStateOf(0) }
     val enterY = remember { Animatable(90f) }
     LaunchedEffect(Unit) {
         enterY.animateTo(0f, spring(dampingRatio = 0.78f, stiffness = 340f))
     }
     val scope = rememberCoroutineScope()
+    // Velocidade fora do estado: nao precisa redesenhar nada.
+    val velocity = remember { FloatArray(2) }
+    val lastTime = remember { LongArray(1) }
+    val velocityX get() = velocity[0]
+    val velocityY get() = velocity[1]
+    fun settle() {
+        val width = cardWidth.toFloat().coerceAtLeast(320f)
+        scope.launch {
+            when {
+                offsetY > 110f || velocityY > 1400f -> {
+                    animate(offsetY, 340f, velocityY.coerceAtLeast(0f),
+                        spring(dampingRatio = 0.9f, stiffness = 320f)) { v, _ -> offsetY = v }
+                    onDismiss()
+                }
+                offsetX < -84f || velocityX < -1100f -> {
+                    // Sai seguindo o dedo, troca a faixa fora de cena e
+                    // a nova entra do outro lado, sem salto visivel.
+                    animate(offsetX, -width * 0.62f, velocityX,
+                        spring(dampingRatio = 0.92f, stiffness = 380f)) { v, _ -> offsetX = v }
+                    onNext()
+                    offsetX = width * 0.42f
+                    animate(offsetX, 0f, 0f,
+                        spring(dampingRatio = 0.82f, stiffness = 360f)) { v, _ -> offsetX = v }
+                }
+                offsetX > 84f || velocityX > 1100f -> {
+                    animate(offsetX, width * 0.62f, velocityX,
+                        spring(dampingRatio = 0.92f, stiffness = 380f)) { v, _ -> offsetX = v }
+                    onPrevious()
+                    offsetX = -width * 0.42f
+                    animate(offsetX, 0f, 0f,
+                        spring(dampingRatio = 0.82f, stiffness = 360f)) { v, _ -> offsetX = v }
+                }
+                else -> {
+                    launch {
+                        animate(offsetY, 0f, velocityY,
+                            spring(dampingRatio = 0.74f, stiffness = 380f)) { v, _ -> offsetY = v }
+                    }
+                    animate(offsetX, 0f, velocityX,
+                        spring(dampingRatio = 0.74f, stiffness = 380f)) { v, _ -> offsetX = v }
+                }
+            }
+        }
+    }
     Box(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)
+            .onSizeChanged { cardWidth = it.width }
             .graphicsLayer {
-                translationY = dragY.value + enterY.value
-                translationX = dragX.value
-                val shrink = 1f - (dragY.value / 900f).coerceIn(0f, 0.04f)
+                translationY = offsetY + enterY.value
+                translationX = offsetX
+                val shrink = 1f - (offsetY / 900f).coerceIn(0f, 0.04f)
                 scaleX = shrink; scaleY = shrink
-                alpha = (1f - (dragY.value / 420f).coerceIn(0f, 0.75f)) *
-                    (1f - (kotlin.math.abs(dragX.value) / 520f).coerceIn(0f, 0.45f))
+                alpha = (1f - (offsetY / 420f).coerceIn(0f, 0.75f)) *
+                    (1f - (kotlin.math.abs(offsetX) / 640f).coerceIn(0f, 0.55f))
                 // Sombra na mesma camada do gesto: acompanha o arrasto
                 // e desvanece junto, sem sumir cortada na barra.
                 shadowElevation = 20.dp.toPx() * alpha
@@ -3030,57 +3120,36 @@ private fun MiniPlayer(
             .background(ThemeState.colors.glass.copy(alpha = 0.72f))
             .border(1.dp, if (TintState.active) TintState.accent.copy(alpha = 0.28f) else ThemeState.colors.line, RoundedCornerShape(20.dp))
             .pointerInput(Unit) {
-                // Um gesto so, com eixo travado pelo primeiro movimento:
-                // baixo para parar, esquerda proxima, direita anterior,
-                // seguindo o dedo e voltando por mola no arrasto curto.
+                // Um gesto so, eixo travado pelo primeiro movimento
+                // claro: baixo para parar, esquerda proxima, direita
+                // anterior, seguindo o dedo sem coroutine no caminho.
                 var axis = 0
                 detectDragGestures(
-                    onDragStart = { axis = 0 },
+                    onDragStart = {
+                        axis = 0
+                        velocity[0] = 0f; velocity[1] = 0f; lastTime[0] = 0L
+                    },
                     onDrag = { change, amount ->
                         change.consume()
-                        if (axis == 0) {
+                        if (axis == 0 && (kotlin.math.abs(amount.x) > 2f || kotlin.math.abs(amount.y) > 2f)) {
                             axis = if (kotlin.math.abs(amount.x) > kotlin.math.abs(amount.y)) 1 else 2
                         }
-                        scope.launch {
-                            if (axis == 1) {
-                                dragX.snapTo((dragX.value + amount.x).coerceIn(-220f, 220f))
-                            } else {
-                                dragY.snapTo((dragY.value + amount.y).coerceAtLeast(0f))
-                            }
+                        val now = change.uptimeMillis
+                        if (lastTime[0] > 0L && now > lastTime[0]) {
+                            val dt = (now - lastTime[0]).toFloat()
+                            velocity[0] = velocity[0] * 0.6f + amount.x / dt * 1000f * 0.4f
+                            velocity[1] = velocity[1] * 0.6f + amount.y / dt * 1000f * 0.4f
+                        }
+                        lastTime[0] = now
+                        if (axis == 1) {
+                            val limit = cardWidth.toFloat().coerceAtLeast(320f) * 0.72f
+                            offsetX = (offsetX + amount.x).coerceIn(-limit, limit)
+                        } else if (axis == 2) {
+                            offsetY = (offsetY + amount.y).coerceAtLeast(0f)
                         }
                     },
-                    onDragEnd = {
-                        scope.launch {
-                            when {
-                                dragY.value > 110f -> {
-                                    dragY.animateTo(340f, spring(dampingRatio = 0.9f, stiffness = 320f))
-                                    onDismiss()
-                                }
-                                dragX.value < -90f -> {
-                                    dragX.animateTo(-180f, spring(dampingRatio = 0.9f, stiffness = 340f))
-                                    onNext()
-                                    dragX.snapTo(120f)
-                                    dragX.animateTo(0f, spring(dampingRatio = 0.78f, stiffness = 340f))
-                                }
-                                dragX.value > 90f -> {
-                                    dragX.animateTo(180f, spring(dampingRatio = 0.9f, stiffness = 340f))
-                                    onPrevious()
-                                    dragX.snapTo(-120f)
-                                    dragX.animateTo(0f, spring(dampingRatio = 0.78f, stiffness = 340f))
-                                }
-                                else -> {
-                                    launch { dragY.animateTo(0f, spring(dampingRatio = 0.72f, stiffness = 380f)) }
-                                    dragX.animateTo(0f, spring(dampingRatio = 0.72f, stiffness = 380f))
-                                }
-                            }
-                        }
-                    },
-                    onDragCancel = {
-                        scope.launch {
-                            launch { dragY.animateTo(0f, spring(dampingRatio = 0.72f, stiffness = 380f)) }
-                            dragX.animateTo(0f, spring(dampingRatio = 0.72f, stiffness = 380f))
-                        }
-                    }
+                    onDragEnd = { settle() },
+                    onDragCancel = { settle() }
                 )
             }
             .tap { onOpen() }
@@ -3226,8 +3295,13 @@ private fun PlayerScreen(
     // Oculto: artista e titulo descem juntos ate a base, na mesma
     // forma do exibido, so controles e album somem. Ao exibir sobem
     // juntos e o album volta com eles, mesma mola nos dois sentidos.
+    val playerLandscape = LocalConfiguration.current.screenWidthDp >
+        LocalConfiguration.current.screenHeightDp
     val infoBottom by animateDpAsState(
-        targetValue = if (interfaceVisible || lyricsOpen) 158.dp else 30.dp,
+        // Oculto um pouco mais baixo, perto da margem sem colar nela,
+        // no retrato e no paisagem.
+        targetValue = if (interfaceVisible || lyricsOpen) 158.dp
+            else if (playerLandscape) 12.dp else 16.dp,
         animationSpec = spring(dampingRatio = 0.86f, stiffness = 210f),
         label = "info-reprodutor"
     )
@@ -3336,7 +3410,7 @@ private fun PlayerScreen(
         // album se misturando em movimento, estilo Apple Music, sem a
         // foto competindo com a capa nem com o texto.
         Box(modifier = Modifier.fillMaxSize().alpha(1f - lyricsBgAlpha)) {
-            GrooveArtistPhoto(photos = photos, song = song)
+            GrooveArtistPhoto(allPhotos = photos, song = song)
         }
         if (lyricsBgAlpha > 0.01f) {
             Box(modifier = Modifier.fillMaxSize().alpha(lyricsBgAlpha)) {
@@ -3627,7 +3701,7 @@ private fun PlayerScreen(
  * lentos numa direcao so, e depois desaparece em fade com blur suave
  * enquanto a proxima entra do mesmo jeito. Nada volta para tras, nada
  * reinicia no meio da troca, e o cruzamento e longo: comeca a cada
- * 11s e leva 3,6s, entao a imagem fica nitida por cerca de 7s.
+ * 10s e leva 2,8s, entao a imagem fica nitida por cerca de 7s.
  */
 private data class GrooveLayer(
     val file: File,
@@ -3638,15 +3712,20 @@ private data class GrooveLayer(
 )
 
 @Composable
-private fun GrooveArtistPhoto(photos: List<File>, song: Song) {
-    var layers by remember(song.artist) { mutableStateOf<List<GrooveLayer>>(emptyList()) }
+private fun GrooveArtistPhoto(allPhotos: List<File>, song: Song) {
+    val landscape = LocalConfiguration.current.screenWidthDp >
+        LocalConfiguration.current.screenHeightDp
+    val photos = remember(allPhotos, landscape) {
+        photosForOrientation(allPhotos, landscape)
+    }
+    var layers by remember(song.artist, landscape) { mutableStateOf<List<GrooveLayer>>(emptyList()) }
     var now by remember(song.artist) { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(song.artist) {
         while (true) {
             withFrameMillis { now = System.currentTimeMillis() }
         }
     }
-    LaunchedEffect(photos, song.artist) {
+    LaunchedEffect(photos, song.artist, landscape) {
         if (photos.isEmpty()) {
             layers = emptyList()
             return@LaunchedEffect
@@ -3655,14 +3734,14 @@ private fun GrooveArtistPhoto(photos: List<File>, song: Song) {
         var current = GrooveLayer(photos[0], 0, System.currentTimeMillis(), initial = true)
         layers = listOf(current)
         while (photos.size > 1) {
-            delay(11000)
+            delay(10000)
             index = (index + 1) % photos.size
             val outgoing = current.copy(fadeOutStart = System.currentTimeMillis())
             val incoming = GrooveLayer(photos[index], index, System.currentTimeMillis())
             current = incoming
             layers = listOf(outgoing, incoming)
             launch {
-                delay(3600)
+                delay(2800)
                 if (layers.size == 2 && layers[1].file == incoming.file) {
                     layers = listOf(incoming)
                 }
@@ -3683,13 +3762,13 @@ private fun GrooveArtistPhoto(photos: List<File>, song: Song) {
     }
     for (layer in layers) {
         val ageSec = ((now - layer.bornAt).coerceAtLeast(0L)) / 1000f
-        // Entrada: 3,6s do desfoque ate nitida, comecando e terminando
+        // Entrada: 2,8s do desfoque ate nitida, comecando e terminando
         // devagar, sem tranco nas pontas.
-        val enterRaw = (ageSec / 3.6f).coerceIn(0f, 1f)
+        val enterRaw = (ageSec / 2.8f).coerceIn(0f, 1f)
         val enter = enterRaw * enterRaw * (3f - 2f * enterRaw)
         // Saida: o mesmo tempo e a mesma curva, desfocando enquanto some.
         val exitRaw = layer.fadeOutStart?.let {
-            ((now - it).coerceAtLeast(0L) / 3600f).coerceIn(0f, 1f)
+            ((now - it).coerceAtLeast(0L) / 2800f).coerceIn(0f, 1f)
         } ?: 0f
         val exit = exitRaw * exitRaw * (3f - 2f * exitRaw)
         // A primeira imagem nasce visivel, desfocada nas cores dela:
@@ -3698,11 +3777,11 @@ private fun GrooveArtistPhoto(photos: List<File>, song: Song) {
         val alpha = if (layer.initial) (1f - exit).coerceIn(0f, 1f)
             else (enter * (1f - exit)).coerceIn(0f, 1f)
         if (alpha <= 0.001f && layer.fadeOutStart != null) continue
-        val blurDp = (1f - enter) * 18f + exit * 22f
+        val blurDp = (1f - enter) * 15f + exit * 18f
         // Zoom e deriva proprios, numa direcao so durante a vida inteira
         // da imagem, entrada, permanencia e saida. Direcao alterna por
         // imagem para a galeria nao andar sempre para o mesmo lado.
-        val life = (ageSec / 14.6f).coerceIn(0f, 1f)
+        val life = (ageSec / 12.8f).coerceIn(0f, 1f)
         val scale = 1.0f + life * 0.028f
         val direction = if (layer.index % 2 == 0) 1f else -1f
         val panX = direction * (-6f + life * 12f)
@@ -4049,4 +4128,4 @@ private fun LyricLineText(
     )
 }
 
-// 0.3.11
+// 0.3.12

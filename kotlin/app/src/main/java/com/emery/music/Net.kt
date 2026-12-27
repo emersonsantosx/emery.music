@@ -17,7 +17,7 @@ private fun httpGet(url: String): String? = try {
     val conn = URL(url).openConnection() as HttpURLConnection
     conn.connectTimeout = 10000
     conn.readTimeout = 15000
-    conn.setRequestProperty("User-Agent", "emery-music/0.3.11 (Android)")
+    conn.setRequestProperty("User-Agent", "emery-music/0.3.12 (Android)")
     conn.inputStream.bufferedReader().use { it.readText() }
 } catch (_: Exception) {
     null
@@ -28,12 +28,16 @@ private data class DownloadedPhoto(val file: File, val width: Int, val height: I
     // paisagem larga, que obriga zoom absurdo e corta o grupo. Resolucao
     // conta, mas proporcao manda: oficial e nitida nao basta se o
     // enquadramento nao serve para a tela do aparelho.
-    val score: Float get() {
-        val aspect = width.toFloat() / height.coerceAtLeast(1)
-        val aspectScore = 1f - kotlin.math.abs(kotlin.math.ln(aspect / 0.82f)).coerceAtMost(1.4f) / 1.4f
+    val aspect: Float get() = width.toFloat() / height.coerceAtLeast(1)
+    private fun scoreFor(target: Float): Float {
+        val aspectScore = 1f - kotlin.math.abs(kotlin.math.ln(aspect / target)).coerceAtMost(1.4f) / 1.4f
         val resolutionScore = (minOf(width, height) / 1200f).coerceAtMost(1f)
         return aspectScore * 0.72f + resolutionScore * 0.28f
     }
+    // Retrato pede imagem em pe ou quadrada; paisagem pede imagem
+    // deitada. Uma galeria so nao serve para as duas orientacoes.
+    val portraitScore: Float get() = scoreFor(0.62f)
+    val landscapeScore: Float get() = scoreFor(1.78f)
 }
 
 /** Baixa ja conferindo qualidade e proporcao na origem. Foto pequena,
@@ -45,7 +49,7 @@ private fun downloadPhoto(
     val conn = URL(url).openConnection() as HttpURLConnection
     conn.connectTimeout = 10000
     conn.readTimeout = 20000
-    conn.setRequestProperty("User-Agent", "emery-music/0.3.11 (Android)")
+    conn.setRequestProperty("User-Agent", "emery-music/0.3.12 (Android)")
     val tmp = File(file.parentFile, file.name + ".tmp")
     conn.inputStream.use { input -> tmp.outputStream().use { input.copyTo(it) } }
     if (tmp.length() <= 8000) { tmp.delete(); return null }
@@ -149,9 +153,9 @@ object ArtistArt {
     fun cachedPhotos(context: Context, artist: String): List<File> {
         val memKey = normalize(artist)
         memory[memKey]?.let { if (it.isNotEmpty()) return it }
-        val dir = File(context.filesDir, "artista-v4")
+        val dir = File(context.filesDir, "artista-v5")
         val key = hash(memKey)
-        val cached = (0..5).map { File(dir, "$key-$it.jpg") }
+        val cached = (0..11).map { File(dir, "$key-$it.jpg") }
             .filter { it.exists() && it.length() > 8000 }
         if (cached.isNotEmpty()) memory[memKey] = cached
         return cached
@@ -175,15 +179,20 @@ object ArtistArt {
         val memKey = normalize(artist)
         thumbMemory[memKey]?.let { if (it.exists()) return it }
         memory[memKey]?.firstOrNull()?.let { return it }
-        val dir = File(context.filesDir, "artista-thumb-v4").apply { mkdirs() }
+        val dir = File(context.filesDir, "artista-thumb-v5").apply { mkdirs() }
         val key = hash(memKey)
         val file = File(dir, "$key.jpg")
-        if (file.exists() && file.length() > 4000) { thumbMemory[memKey] = file; return file }
+        // Imagem unica e atualizada da pagina do artista, como no
+        // Spotify e no Deezer: renova uma vez por semana em vez de
+        // ficar para sempre com a primeira foto baixada.
+        val fresh = file.exists() && file.length() > 4000 &&
+            System.currentTimeMillis() - file.lastModified() < 7L * 24 * 3600 * 1000
+        if (fresh) { thumbMemory[memKey] = file; return file }
         val marker = File(dir, "$key.ok")
         if (marker.exists() && System.currentTimeMillis() - marker.lastModified() < 24L * 3600 * 1000) return null
         gate.acquire()
         try {
-            if (file.exists() && file.length() > 4000) return file
+            if (fresh) return file
             var url: String? = null
             httpGet("https://api.deezer.com/search/artist?q=${enc(nameVariants(artist).first())}&limit=8")?.let { body ->
                 try {
@@ -223,6 +232,8 @@ object ArtistArt {
             val ok = url?.let { downloadPhoto(it, file, 500, 500, 1.6f) } != null
             try { marker.writeText(System.currentTimeMillis().toString()) } catch (_: Exception) {}
             if (ok) { thumbMemory[memKey] = file; return file }
+            // Sem rede na renovacao, a foto anterior continua valendo.
+            if (file.exists() && file.length() > 4000) { thumbMemory[memKey] = file; return file }
             return null
         } finally {
             gate.release()
@@ -230,10 +241,10 @@ object ArtistArt {
     }
 
     private fun photosLocked(context: Context, artist: String): List<File> {
-        val dir = File(context.filesDir, "artista-v4").apply { mkdirs() }
+        val dir = File(context.filesDir, "artista-v5").apply { mkdirs() }
         val key = hash(normalize(artist))
         val marker = File(dir, "$key.ok")
-        val cached = (0..5).map { File(dir, "$key-$it.jpg") }.filter { it.exists() && it.length() > 8000 }
+        val cached = (0..11).map { File(dir, "$key-$it.jpg") }.filter { it.exists() && it.length() > 8000 }
         if (marker.exists() && cached.isNotEmpty()) return cached
         if (marker.exists() && System.currentTimeMillis() - marker.lastModified() < 24L * 3600 * 1000) {
             return cached
@@ -295,10 +306,19 @@ object ArtistArt {
         val candidates = mutableListOf<DownloadedPhoto>()
         for ((index, url) in urls.distinct().take(12).withIndex()) {
             val file = File(dir, "$key-cand-$index.jpg")
-            downloadPhoto(url, file, 800, 650, 1.9f)?.let { candidates += it }
+            downloadPhoto(url, file, 700, 500, 2.4f)?.let { candidates += it }
         }
+        val distinct = candidates.distinctBy { it.file.length() to it.width to it.height }
+        // Galeria separada por orientacao: ate 6 em pe ou quadradas
+        // para o celular em pe, ate 6 deitadas para o celular deitado.
+        // Antes a selecao era uma so, dominada por fanart deitada, e
+        // no retrato sobrava faixa borrada gigante em cima e embaixo.
+        val chosen = distinct.filter { it.aspect <= 1.05f }
+            .sortedByDescending { it.portraitScore }.take(6) +
+            distinct.filter { it.aspect > 1.05f }
+                .sortedByDescending { it.landscapeScore }.take(6)
         val files = mutableListOf<File>()
-        for ((index, candidate) in candidates.distinctBy { it.file.length() to it.width to it.height }.sortedByDescending { it.score }.take(6).withIndex()) {
+        for ((index, candidate) in chosen.withIndex()) {
             val file = File(dir, "$key-$index.jpg")
             try {
                 candidate.file.copyTo(file, overwrite = true)
