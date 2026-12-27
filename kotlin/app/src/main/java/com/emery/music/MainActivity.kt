@@ -3443,6 +3443,7 @@ private fun PlayerScreen(
                     .padding(start = 22.dp, end = 22.dp, top = 28.dp, bottom = 18.dp)
             ) {
                 var seeking by remember(song.id) { mutableStateOf<Float?>(null) }
+                var showTotal by remember(song.id) { mutableStateOf(false) }
                 val durationMs = if (pb.durationMs > 0) pb.durationMs else song.durationMs
                 val progress = seeking ?: if (durationMs > 0) {
                     (pb.positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
@@ -3500,9 +3501,15 @@ private fun PlayerScreen(
                 Row(modifier = Modifier.fillMaxWidth()) {
                     Text(formatDuration((progress * durationMs).toLong()), color = Color.White.copy(alpha = 0.78f), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                     Spacer(Modifier.weight(1f))
+                    // Toque alterna restante e total, como no YouTube,
+                    // sem ocultar controles: o toque fica na minutagem.
                     Text(
-                        "-" + formatDuration((durationMs - progress * durationMs).toLong().coerceAtLeast(0)),
-                        color = Color.White.copy(alpha = 0.78f), fontSize = 12.sp, fontWeight = FontWeight.SemiBold
+                        if (showTotal) formatDuration(durationMs)
+                        else "-" + formatDuration((durationMs - progress * durationMs).toLong().coerceAtLeast(0)),
+                        color = Color.White.copy(alpha = 0.78f), fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.tap(enabled = controlsVisible && interfaceVisible) {
+                            userTouched(); showTotal = !showTotal
+                        }.padding(start = 12.dp, top = 4.dp, bottom = 4.dp)
                     )
                 }
                 Row(
