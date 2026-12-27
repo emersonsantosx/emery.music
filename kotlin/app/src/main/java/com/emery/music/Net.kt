@@ -22,7 +22,7 @@ private fun httpGet(url: String): HttpResult = try {
     val conn = URL(url).openConnection() as HttpURLConnection
     conn.connectTimeout = 10000
     conn.readTimeout = 15000
-    conn.setRequestProperty("User-Agent", "emery-music/0.3.33 (Android)")
+    conn.setRequestProperty("User-Agent", "emery-music/0.3.34 (Android)")
     val code = conn.responseCode
     if (code in 200..299) {
         HttpResult(conn.inputStream.bufferedReader().use { it.readText() }, true)
@@ -35,25 +35,90 @@ private fun httpGet(url: String): HttpResult = try {
 }
 
 private data class DownloadedPhoto(
-    val file: File, val width: Int, val height: Int, val fromDeezer: Boolean = false
+    val file: File, val width: Int, val height: Int,
+    val fromDeezer: Boolean = false, val fromApple: Boolean = false,
+    // Faixa vazia da composicao: fundo liso sobrando na borda da
+    // foto, como os 20% de baixo da quadrada dos Paralamas na
+    // Deezer, onde os corpos terminam e sobra fundo. Na vertical
+    // isso vira limite visivel na tela, entao perde prioridade.
+    val emptyBand: Float = 0f
 ) {
-    // Rotacao do reprodutor: so foto horizontal ou quadrada, nas duas
-    // orientacoes, preenchendo a tela com Crop e deslocamento pela
-    // parte cortada, como no Groove. Foto em pe fica fora da rotacao.
+    // Rotacao do reprodutor: foto vertical, quadrada ou horizontal,
+    // preenchendo a tela com Crop e deslocamento pela parte
+    // cortada, como no Groove. Exigencia do Emerson: na vertical a
+    // imagem ocupa a tela toda, nunca cortada e nunca com faixa
+    // vazia, entao foto em pe entra e e preferida.
     val aspect: Float get() = width.toFloat() / height.coerceAtLeast(1)
-    val rotationEligible: Boolean get() = aspect >= 0.92f
-    // Alta qualidade para tela cheia: fanart 1280x720 para cima, ou
-    // quadrada oficial de 1000x1000 para cima, como a do Deezer.
+    val rotationEligible: Boolean get() = aspect >= 0.62f
+    // Alta qualidade para tela cheia: fanart 1280x720 para cima,
+    // quadrada oficial de 1000x1000 para cima, como a do Deezer,
+    // ou vertical de 900x1200 para cima.
     val highQuality: Boolean get() =
-        (width >= 1280 && height >= 720) || (width >= 1000 && height >= 1000)
+        (width >= 1280 && height >= 720) || (width >= 1000 && height >= 1000) ||
+            (width >= 900 && height >= 1200)
     val rotationScore: Float get() {
-        // Resolucao manda mais que proporcao: foto mole em tela cheia
-        // era a reclamacao, e o Crop em pe usa uma faixa estreita da
-        // foto horizontal, entao altura e largura reais contam.
-        // Perto de 3:2 a foto ainda rende nas duas orientacoes.
-        val aspectScore = 1f - kotlin.math.abs(kotlin.math.ln(aspect / 1.5f)).coerceAtMost(1.2f) / 1.2f
-        val resolutionScore = ((width / 1920f) * 0.5f + (height / 1080f) * 0.5f).coerceAtMost(1f)
-        return aspectScore * 0.42f + resolutionScore * 0.58f
+        // Perto de quadrada ou levemente em pe a foto preenche a
+        // vertical sem faixa vazia e ainda rende deitada. Resolucao
+        // conta, faixa vazia derruba: fundo liso sobrando embaixo
+        // era o limite visivel na foto dos Paralamas.
+        val aspectScore = 1f - kotlin.math.abs(kotlin.math.ln(aspect / 0.9f)).coerceAtMost(1.2f) / 1.2f
+        val resolutionScore = ((width / 1920f) * 0.5f + (height / 1440f) * 0.5f).coerceAtMost(1f)
+        val sourceBonus = if (fromApple || fromDeezer) 0.08f else 0f
+        return aspectScore * 0.42f + resolutionScore * 0.58f + sourceBonus -
+            emptyBand * 1.1f
+    }
+}
+
+/** Mede a faixa vazia das bordas: linhas e colunas lisas, sem
+ *  variacao, a partir de cada borda. Embaixo pesa inteiro, porque
+ *  e onde o limite aparece atras do titulo; em cima pesa menos,
+ *  fundo liso no topo e composicao comum de foto editorial. */
+private fun emptyBandScore(file: File): Float {
+    return try {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.absolutePath, bounds)
+        var sample = 1
+        while (bounds.outWidth / (sample * 2) >= 96 &&
+            bounds.outHeight / (sample * 2) >= 96) sample *= 2
+        val bitmap = BitmapFactory.decodeFile(
+            file.absolutePath,
+            BitmapFactory.Options().apply { inSampleSize = sample }
+        ) ?: return 0f
+        val w = bitmap.width; val h = bitmap.height
+        if (w < 16 || h < 16) { bitmap.recycle(); return 0f }
+        val pixels = IntArray(w * h)
+        bitmap.getPixels(pixels, 0, w, 0, 0, w, h)
+        bitmap.recycle()
+        fun luminance(pixel: Int): Float =
+            ((pixel shr 16) and 0xFF) * 0.299f +
+                ((pixel shr 8) and 0xFF) * 0.587f + (pixel and 0xFF) * 0.114f
+        fun flat(values: List<Float>): Boolean {
+            val mean = values.average()
+            val variance = values.sumOf { (it - mean) * (it - mean) } / values.size
+            return kotlin.math.sqrt(variance) < 8.0
+        }
+        fun rowBand(fromBottom: Boolean): Float {
+            var count = 0
+            for (step in 0 until h) {
+                val y = if (fromBottom) h - 1 - step else step
+                val row = (0 until w step 2).map { luminance(pixels[y * w + it]) }
+                if (flat(row)) count++ else break
+            }
+            return count.toFloat() / h
+        }
+        fun columnBand(fromRight: Boolean): Float {
+            var count = 0
+            for (step in 0 until w) {
+                val x = if (fromRight) w - 1 - step else step
+                val column = (0 until h step 2).map { luminance(pixels[it * w + x]) }
+                if (flat(column)) count++ else break
+            }
+            return count.toFloat() / w
+        }
+        rowBand(true) + rowBand(false) * 0.25f +
+            (columnBand(false) + columnBand(true)) * 0.5f
+    } catch (_: Exception) {
+        0f
     }
 }
 
@@ -66,7 +131,7 @@ private fun downloadPhoto(
     val conn = URL(url).openConnection() as HttpURLConnection
     conn.connectTimeout = 10000
     conn.readTimeout = 20000
-    conn.setRequestProperty("User-Agent", "emery-music/0.3.33 (Android)")
+    conn.setRequestProperty("User-Agent", "emery-music/0.3.34 (Android)")
     val tmp = File(file.parentFile, file.name + ".tmp")
     conn.inputStream.use { input -> tmp.outputStream().use { input.copyTo(it) } }
     if (tmp.length() <= 8000) { tmp.delete(); return null }
@@ -79,7 +144,7 @@ private fun downloadPhoto(
     }
     downscale(tmp, file, 2560)
     tmp.delete()
-    if (file.length() > 8000) DownloadedPhoto(file, w, h) else null
+    if (file.length() > 8000) DownloadedPhoto(file, w, h, emptyBand = emptyBandScore(file)) else null
 } catch (_: Exception) {
     file.delete()
     null
@@ -561,14 +626,92 @@ object ArtistArt {
         return null to responded
     }
 
+    /** Foto editorial da Apple Music, fonte nova sem chave: o
+     *  iTunes Search acha o artista pelo nome exato, o lookup dos
+     *  albuns confirma a identidade contra a biblioteca local, e a
+     *  pagina do artista entrega a foto editorial oficial no
+     *  og:image. So caminho de foto editorial entra, AMCArtistImages
+     *  ou Features: og:image de capa de album, caminho Music, fica
+     *  fora. fanart.tv e Spotify pedem chave propria, Genius pede
+     *  token, Last.fm virou placeholder e Wikipedia e Commons ja
+     *  sairam por foto de fa, entao a Apple e a fonte nova viavel. */
+    private fun applePick(
+        artist: String, identity: ArtistIdentity
+    ): Pair<String?, Boolean> {
+        var responded = false
+        val evaluated = mutableSetOf<Long>()
+        for (variant in nameVariants(artist).distinctBy { normalize(it).replace(Regex("[^a-z0-9]"), "") }) {
+            val search = httpGet(
+                "https://itunes.apple.com/search?term=${enc(variant)}" +
+                    "&entity=musicArtist&limit=10"
+            )
+            responded = responded || search.responded
+            val body = search.body ?: continue
+            val candidates = mutableListOf<JSONObject>()
+            try {
+                val results = JSONObject(body).optJSONArray("results")
+                if (results != null) {
+                    for (i in 0 until results.length()) {
+                        val item = results.getJSONObject(i)
+                        if (sameArtist(item.optString("artistName"), artist)) {
+                            candidates += item
+                        }
+                    }
+                }
+            } catch (_: Exception) {}
+            for (item in candidates.take((5 - evaluated.size).coerceAtLeast(0))) {
+                val id = item.optLong("artistId")
+                if (id <= 0 || !evaluated.add(id)) continue
+                val lookup = httpGet(
+                    "https://itunes.apple.com/lookup?id=$id&entity=album&limit=200"
+                )
+                responded = responded || lookup.responded
+                val albums = mutableListOf<String>()
+                lookup.body?.let { lookupBody ->
+                    try {
+                        val results = JSONObject(lookupBody).optJSONArray("results")
+                        if (results != null) {
+                            for (i in 0 until results.length()) {
+                                val entry = results.getJSONObject(i)
+                                if (entry.optString("wrapperType") == "collection") {
+                                    albums += entry.optString("collectionName")
+                                }
+                            }
+                        }
+                    } catch (_: Exception) {}
+                }
+                if (!identityScore(identity, albums, emptyList(), emptyList()).confirmed) {
+                    continue
+                }
+                val pageUrl = item.optString("artistLinkUrl")
+                    .takeIf { it.startsWith("https://music.apple.com/") } ?: continue
+                val page = httpGet(pageUrl)
+                responded = responded || page.responded
+                val html = page.body ?: continue
+                val match = Regex(
+                    "property=\"og:image\" content=\"([^\"]+)\""
+                ).find(html) ?: continue
+                val ogImage = match.groupValues[1]
+                if (!ogImage.contains("AMCArtistImages") &&
+                    !ogImage.contains("/Features")) continue
+                // O og:image vem recortado largo, 1200x630. O mesmo
+                // caminho em 2000x2000 entrega a foto editorial
+                // inteira, que preenche a vertical sem faixa vazia.
+                val full = ogImage.substringBeforeLast('/') + "/2000x2000bb.jpg"
+                return full to responded
+            }
+        }
+        return null to responded
+    }
+
     /** Fotos ja em cache, sem rede: o reprodutor abre com foto na hora
-     *  em vez de mostrar a capa enquanto carrega. Cache artista-v11:
+     *  em vez de mostrar a capa enquanto carrega. Cache artista-v12:
      *  so foto de candidato confirmado pela discografia local, as
      *  erradas ja baixadas nas versoes anteriores ficam para tras. */
     fun cachedPhotos(context: Context, artist: String): List<File> {
         val memKey = normalize(artist)
         memory[memKey]?.let { if (it.isNotEmpty() && it.all { f -> f.exists() }) return it }
-        val dir = CacheStore.dir(context, "artista-v11")
+        val dir = CacheStore.dir(context, "artista-v12")
         val key = hash(memKey)
         val cached = (0..5).map { File(dir, "$key-$it.jpg") }
             .filter { it.exists() && it.length() > 8000 }
@@ -649,7 +792,7 @@ object ArtistArt {
     }
 
     private fun photosLocked(context: Context, artist: String, identity: ArtistIdentity): List<File> {
-        val dir = CacheStore.dir(context, "artista-v11")
+        val dir = CacheStore.dir(context, "artista-v12")
         val key = hash(normalize(artist))
         val marker = File(dir, "$key.ok")
         val cached = (0..5).map { File(dir, "$key-$it.jpg") }.filter { it.exists() && it.length() > 8000 }
@@ -672,10 +815,12 @@ object ArtistArt {
         // outra tenha confirmado.
         val (audioDb, audioDbResponded) = audioDbPick(artist, identity)
         val (deezer, deezerResponded) = deezerPick(artist, identity)
-        val responded = audioDbResponded || deezerResponded
+        val (apple, appleResponded) = applePick(artist, identity)
+        val responded = audioDbResponded || deezerResponded || appleResponded
         val urls = mutableListOf<String>()
         audioDb?.urls?.let { urls += it }
         deezer?.pictureXl?.let { urls += it }
+        apple?.let { urls += it }
 
         // So oficial, sem completar com Wikipedia ou Commons quando ha
         // poucas: melhor uma foto oficial girando devagar, ou a capa
@@ -685,14 +830,17 @@ object ArtistArt {
         for ((index, url) in urls.distinct().take(12).withIndex()) {
             val file = File(dir, "$key-cand-$index.jpg")
             downloadPhoto(url, file, 700, 500, 2.4f)?.let {
-                candidates += it.copy(fromDeezer = url == deezer?.pictureXl)
+                candidates += it.copy(
+                    fromDeezer = url == deezer?.pictureXl,
+                    fromApple = url == apple
+                )
             }
         }
         val distinct = candidates.distinctBy { it.file.length() to it.width to it.height }
         // Uma galeria so, horizontal e quadrada, para as duas
         // orientacoes: a foto preenche a tela com Crop e o
         // deslocamento percorre a parte cortada. Cache novo
-        // artista-v11 descarta as fotos guardadas antes do filtro
+        // artista-v12 descarta as fotos guardadas antes do filtro
         // de identidade, inclusive a pessoa errada ja baixada. Havendo pelo menos tres em alta
         // qualidade, so elas giram: menos foto, mas nitida em tela
         // cheia. Sem nenhuma horizontal ou quadrada oficial, guarda
@@ -711,11 +859,12 @@ object ArtistArt {
                 .sortedByDescending { it.rotationScore }
                 .take(3 - base.size)
         }
-        // A quadrada oficial da Deezer abre a galeria: e a foto que a
-        // pagina do artista mostra enquanto a miniatura carrega, e
-        // fanart cadastrada errada na outra fonte nao pode ser a
-        // primeira imagem do artista.
-        val chosen = completed.sortedByDescending { it.fromDeezer }
+        // A melhor foto para a vertical abre a galeria: foto que
+        // preenche a tela sem faixa vazia primeiro, com bonus para
+        // as oficiais da Apple e da Deezer. A quadrada dos
+        // Paralamas na Deezer, com fundo vazio embaixo, perde para
+        // a editorial da Apple, que preenche a tela toda.
+        val chosen = completed.sortedByDescending { it.rotationScore }
         val files = mutableListOf<File>()
         for ((index, candidate) in chosen.withIndex()) {
             val file = File(dir, "$key-$index.jpg")

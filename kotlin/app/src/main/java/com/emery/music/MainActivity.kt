@@ -470,7 +470,7 @@ private fun photoAspect(file: File): Float {
  *  reprodutor nao ficar sem foto do artista. */
 private fun photosForRotation(photos: List<File>): List<File> {
     if (photos.isEmpty()) return photos
-    val eligible = photos.filter { photoAspect(it) >= 0.92f }
+    val eligible = photos.filter { photoAspect(it) >= 0.62f }
     return eligible.ifEmpty { photos }
 }
 
@@ -2009,7 +2009,7 @@ private fun SettingsScreen(
                         },
                         fontSize = 34.sp, letterSpacing = (-1.19).sp, fontFamily = EmeryFont
                     )
-                    Text("Versão 0.3.33", color = c.muted, fontSize = 13.5.sp, fontWeight = FontWeight.Medium, fontFamily = EmeryFont, modifier = Modifier.padding(top = 10.dp))
+                    Text("Versão 0.3.34", color = c.muted, fontSize = 13.5.sp, fontWeight = FontWeight.Medium, fontFamily = EmeryFont, modifier = Modifier.padding(top = 10.dp))
                 }
             }
         }

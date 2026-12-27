@@ -23,11 +23,11 @@ object CacheStore {
 
     /** Pastas gerenciadas dentro do cache do Android. */
     private val MANAGED = listOf(
-        // artista-v11 e artista-thumb-v8 sao os caches atuais; os
+        // artista-v12 e artista-thumb-v8 sao os caches atuais; os
         // anteriores ficam gerenciados so para a limpeza apagar as
         // fotos erradas ja baixadas, como a fanart do Joe Jonas na
         // pagina do Jonas Blue.
-        "artista-v11", "artista-v10", "artista-v9", "artista-v8", "artista-v7",
+        "artista-v12", "artista-v11", "artista-v10", "artista-v9", "artista-v8", "artista-v7",
         "artista-thumb-v8", "artista-thumb-v7", "artista-thumb-v6", "capas-pasta",
         "letra-v2", "letra-v1", "sobre-v2", "rostos-v1"
     )
