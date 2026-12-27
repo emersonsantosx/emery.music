@@ -135,7 +135,6 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.input.pointer.changedToUp
-import androidx.compose.ui.input.pointer.changedToUpOrCanceled
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -3284,7 +3283,10 @@ private fun MiniPlayer(
                         val change = event.changes.firstOrNull { it.id == down.id }
                             ?: break
                         tracker.addPosition(change.uptimeMillis, change.position)
-                        if (change.changedToUpOrCanceled()) {
+                        // Soltou ou cancelou: pressed vira falso nos
+                        // dois casos. changedToUpOrCanceled nao existe
+                        // na API publica do Compose e quebrou o build.
+                        if (!change.pressed) {
                             released = true
                             if (axis != 0) {
                                 change.consume()
