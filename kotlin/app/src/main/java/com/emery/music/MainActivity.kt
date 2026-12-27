@@ -2024,14 +2024,13 @@ private fun SettingsScreen(
                 ) {
                     Text(
                         buildAnnotatedString {
-                            withStyle(SpanStyle(color = c.text, fontWeight = FontWeight.Light)) { append("eme") }
-                            withStyle(SpanStyle(color = Blue, fontWeight = FontWeight.Medium)) { append("ry") }
-                            withStyle(SpanStyle(color = c.text, fontWeight = FontWeight.Medium)) { append(".") }
+                            withStyle(SpanStyle(color = c.text, fontWeight = FontWeight.Medium)) { append("e") }
+                            withStyle(SpanStyle(color = Blue, fontWeight = FontWeight.Medium)) { append(".") }
                             withStyle(SpanStyle(color = c.muted, fontWeight = FontWeight.Light, fontSize = 21.sp)) { append(" music") }
                         },
                         fontSize = 34.sp, letterSpacing = (-1.19).sp, fontFamily = EmeryFont
                     )
-                    Text("Versão 0.3.37", color = c.muted, fontSize = 13.5.sp, fontWeight = FontWeight.Medium, fontFamily = EmeryFont, modifier = Modifier.padding(top = 10.dp))
+                    Text("Versão 0.3.38", color = c.muted, fontSize = 13.5.sp, fontWeight = FontWeight.Medium, fontFamily = EmeryFont, modifier = Modifier.padding(top = 10.dp))
                 }
             }
         }
