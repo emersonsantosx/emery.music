@@ -2009,7 +2009,7 @@ private fun SettingsScreen(
                         },
                         fontSize = 34.sp, letterSpacing = (-1.19).sp, fontFamily = EmeryFont
                     )
-                    Text("Versão 0.3.32", color = c.muted, fontSize = 13.5.sp, fontWeight = FontWeight.Medium, fontFamily = EmeryFont, modifier = Modifier.padding(top = 10.dp))
+                    Text("Versão 0.3.33", color = c.muted, fontSize = 13.5.sp, fontWeight = FontWeight.Medium, fontFamily = EmeryFont, modifier = Modifier.padding(top = 10.dp))
                 }
             }
         }
@@ -4308,13 +4308,22 @@ private fun PlayerScreen(
                 LyricsCoverBackground(song = song, contrast = contrast)
             }
         } else {
+            // Veu da previa aprovada, sem faixa escura seca: a foto
+            // preenche a tela inteira por tras de artista, titulo e
+            // controles e derrete aos poucos na base. O veu antigo
+            // chegava a 0,88 de preto no fim e transformava a parte
+            // de baixo numa faixa separada, com o encontro seco do
+            // print entre a foto e o texto. Agora sao os valores da
+            // previa: 0,38 no topo sumindo ate 22%, transparente no
+            // meio, 0,18 a 66% e 0,62 na base.
             Box(
                 modifier = Modifier.fillMaxSize().background(
                     Brush.verticalGradient(
-                        0f to TintState.deep.copy(alpha = 0.30f),
-                        0.32f to Color.Transparent,
-                        0.62f to Color.Transparent,
-                        1f to Color.Black.copy(alpha = 0.88f)
+                        0f to Color.Black.copy(alpha = 0.38f),
+                        0.22f to Color.Transparent,
+                        0.55f to Color.Transparent,
+                        0.66f to Color.Black.copy(alpha = 0.18f),
+                        1f to Color.Black.copy(alpha = 0.62f)
                     )
                 )
             )
@@ -4864,9 +4873,14 @@ private fun androidx.compose.foundation.layout.BoxScope.GrooveLayerPhoto(
         SizedImage(
             layer.file, 2560,
             Modifier
+                // Sangria de 4px nos dois eixos: a geometria ja
+                // cobre a tela inteira, mas arredondamento de dp
+                // nunca pode abrir uma linha da borda, nem em pe
+                // nem deitada. O percurso e a velocidade Calma
+                // aprovados nao mudam.
                 .requiredSize(
-                    with(density) { geometry.displayW.toDp() },
-                    with(density) { geometry.displayH.toDp() }
+                    with(density) { (geometry.displayW + 4f).toDp() },
+                    with(density) { (geometry.displayH + 4f).toDp() }
                 )
                 .align(Alignment.Center)
                 .graphicsLayer {
