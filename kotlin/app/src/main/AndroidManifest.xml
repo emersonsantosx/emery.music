@@ -19,6 +19,12 @@
         android:theme="@style/Theme.EmeryMusic"
         android:usesCleartextTraffic="false">
 
+        <!-- Modelo de rostos do ML Kit baixado pelo Play Services,
+             sem inflar o APK com o modelo embutido. -->
+        <meta-data
+            android:name="com.google.mlkit.vision.DEPENDENCIES"
+            android:value="face" />
+
         <activity
             android:name=".MainActivity"
             android:configChanges="orientation|screenSize|keyboardHidden"

@@ -26,11 +26,14 @@ data class FaceFocus(val x: Float, val y: Float, val span: Float, val found: Boo
 }
 
 /**
- * Deteccao de rostos no aparelho com o ML Kit, modelo embutido no APK:
- * funciona na primeira abertura e sem internet, sem esperar o Google
- * Play Services baixar o modelo. O resultado de cada foto fica em
- * cache em arquivo, entao a deteccao roda uma unica vez por imagem;
- * nas aberturas seguintes o enquadramento ja nasce centrado.
+ * Deteccao de rostos no aparelho com o ML Kit, modelo do Google
+ * Play Services declarado no AndroidManifest: o APK nao carrega o
+ * modelo, que baixa uma vez pelo Play Services. Enquanto o modelo
+ * nao chegou, a deteccao falha com UNAVAILABLE, nada entra no cache
+ * e a proxima abertura tenta de novo com o enquadramento padrao.
+ * O resultado de cada foto fica em cache em arquivo, entao a
+ * deteccao roda uma unica vez por imagem; nas aberturas seguintes
+ * o enquadramento ja nasce centrado.
  */
 object FaceFocusCache {
     private val memory = ConcurrentHashMap<String, FaceFocus>()

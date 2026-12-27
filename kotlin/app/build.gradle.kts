@@ -69,10 +69,12 @@ dependencies {
 
     implementation("io.coil-kt:coil-compose:2.7.0")
 
-    // ML Kit, deteccao de rostos no aparelho com modelo embutido:
-    // enquadra a foto do artista nos rostos ja na primeira abertura
-    // e sem internet, sem esperar download do Play Services.
-    implementation("com.google.mlkit:face-detection:16.1.7")
+    // ML Kit, deteccao de rostos no aparelho com modelo do Google
+    // Play Services: enquadra a foto do artista nos rostos sem
+    // inflar o APK. O modelo embutido somava cerca de 18 MB ao
+    // artefato universal; este soma menos de 1 MB e o modelo baixa
+    // uma vez pelo Play Services, declarado no AndroidManifest.
+    implementation("com.google.android.gms:play-services-mlkit-face-detection:17.1.0")
 }
 
 
