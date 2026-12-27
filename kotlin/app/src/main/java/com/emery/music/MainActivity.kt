@@ -1820,7 +1820,7 @@ private fun SettingsScreen(
                         },
                         fontSize = 34.sp, letterSpacing = (-1.19).sp, fontFamily = EmeryFont
                     )
-                    Text("Versão 0.3.24", color = c.muted, fontSize = 13.5.sp, fontWeight = FontWeight.Medium, fontFamily = EmeryFont, modifier = Modifier.padding(top = 10.dp))
+                    Text("Versão 0.3.25", color = c.muted, fontSize = 13.5.sp, fontWeight = FontWeight.Medium, fontFamily = EmeryFont, modifier = Modifier.padding(top = 10.dp))
                 }
             }
         }
@@ -4030,6 +4030,10 @@ private class GrooveLayer(
     // Lido so dentro da camada grafica, entao escrever a cada quadro
     // nao recompoe a tela.
     var s by mutableFloatStateOf(startS)
+    // Sentido do percurso: foto unica vai e volta na mesma camada,
+    // sem fade para si mesma. O fade da mesma imagem em sentidos
+    // opostos separava as duas copias e borrava a transicao.
+    var directionSign by mutableFloatStateOf(1f)
     // Tempo do fade de entrada; a primeira foto ja nasce visivel.
     var fadeT by mutableFloatStateOf(if (initial) 1.8f else 0f)
 }
@@ -4131,11 +4135,33 @@ private fun GrooveArtistPhoto(allPhotos: List<File>, song: Song) {
                         fading = false
                     }
                     lastAxisX = axisX
+                    val single = latestPhotos.size == 1 && layers.size == 1
                     for (layer in layers) {
                         val g = grooveGeometry(
                             w, h, photoAspect(layer.file).coerceAtLeast(0.2f)
                         )
-                        layer.s += g.speed * dt / g.travel
+                        if (single) {
+                            // Uma foto so: vai e volta desacelerando
+                            // so perto dos limites, sem parada seca,
+                            // sem fade fantasma e sem retorno estranho.
+                            // No meio do percurso a velocidade e a
+                            // Calma aprovada, constante.
+                            val edge = minOf(layer.s, 1f - layer.s)
+                            val ease = (edge / 0.08f).coerceIn(0f, 1f)
+                            val factor = ease * ease * (3f - 2f * ease)
+                            layer.s += layer.directionSign * factor *
+                                g.speed * dt / g.travel
+                            if (layer.s >= 0.995f) {
+                                layer.s = 0.995f
+                                layer.directionSign = -1f
+                            } else if (layer.s <= 0.005f && layer.directionSign < 0f) {
+                                layer.s = 0.005f
+                                layer.directionSign = 1f
+                            }
+                        } else {
+                            layer.directionSign = 1f
+                            layer.s += g.speed * dt / g.travel
+                        }
                         if (layer.fadeT < 1.8f) layer.fadeT += dt
                     }
                     if (fading) {
@@ -4143,7 +4169,7 @@ private fun GrooveArtistPhoto(allPhotos: List<File>, song: Song) {
                             layers = listOf(layers.last())
                             fading = false
                         }
-                    } else if (layers.last().s >= 1f) {
+                    } else if (latestPhotos.size > 1 && layers.last().s >= 1f) {
                         // Encostou no limite: a proxima entra na hora,
                         // independente dos segundos que o percurso levou.
                         val current = layers.last()
@@ -4187,7 +4213,7 @@ private fun GrooveArtistPhoto(allPhotos: List<File>, song: Song) {
         for (layer in layers) {
             // Identidade pela camada, nao pela posicao na lista: quando
             // a que sai some, a que entrou nao renasce do zero.
-            key(layer.bornAt) {
+            key(layer.index) {
                 GrooveLayerPhoto(
                     layer = layer,
                     widthPx = widthPx,

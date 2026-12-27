@@ -22,7 +22,7 @@ private fun httpGet(url: String): HttpResult = try {
     val conn = URL(url).openConnection() as HttpURLConnection
     conn.connectTimeout = 10000
     conn.readTimeout = 15000
-    conn.setRequestProperty("User-Agent", "emery-music/0.3.24 (Android)")
+    conn.setRequestProperty("User-Agent", "emery-music/0.3.25 (Android)")
     val code = conn.responseCode
     if (code in 200..299) {
         HttpResult(conn.inputStream.bufferedReader().use { it.readText() }, true)
@@ -34,7 +34,9 @@ private fun httpGet(url: String): HttpResult = try {
     HttpResult(null, false)
 }
 
-private data class DownloadedPhoto(val file: File, val width: Int, val height: Int) {
+private data class DownloadedPhoto(
+    val file: File, val width: Int, val height: Int, val fromDeezer: Boolean = false
+) {
     // Rotacao do reprodutor: so foto horizontal ou quadrada, nas duas
     // orientacoes, preenchendo a tela com Crop e deslocamento pela
     // parte cortada, como no Groove. Foto em pe fica fora da rotacao.
@@ -64,7 +66,7 @@ private fun downloadPhoto(
     val conn = URL(url).openConnection() as HttpURLConnection
     conn.connectTimeout = 10000
     conn.readTimeout = 20000
-    conn.setRequestProperty("User-Agent", "emery-music/0.3.24 (Android)")
+    conn.setRequestProperty("User-Agent", "emery-music/0.3.25 (Android)")
     val tmp = File(file.parentFile, file.name + ".tmp")
     conn.inputStream.use { input -> tmp.outputStream().use { input.copyTo(it) } }
     if (tmp.length() <= 8000) { tmp.delete(); return null }
@@ -429,20 +431,122 @@ object ArtistArt {
                         }
                     } catch (_: Exception) {}
                 }
-                val score = identityScore(identity, albums, emptyList(), genres)
+                var score = identityScore(identity, albums, emptyList(), genres)
+                if (!score.confirmed && evaluated.size <= 3) {
+                    // A lista de albuns do TheAudioDB e incompleta ou
+                    // antiga para muito artista: o Luan Santana tem
+                    // quatro fanarts cadastradas e mesmo assim a
+                    // galeria ficava com uma foto so, porque nenhum
+                    // album local batia com a lista. Confirmacao
+                    // extra buscando as faixas e os albuns locais na
+                    // fonte e exigindo o id do candidato na resposta:
+                    // homonimo errado nao recebe os pontos, porque a
+                    // faixa volta com o id do artista certo.
+                    val tracks = mutableListOf<String>()
+                    fun cleanTitle(title: String): String = title
+                        .replace(Regex("\\([^)]*\\)"), " ")
+                        .replace(Regex("\\[[^]]*]"), " ")
+                        .replace(Regex("(?i)\\b(feat|ft)\\..*$"), " ")
+                        .replace(Regex("\\s+"), " ").trim()
+                    val top = httpGet(
+                        "https://www.theaudiodb.com/api/v1/json/123/track-top10.php?s=${enc(variant)}"
+                    )
+                    responded = responded || top.responded
+                    top.body?.let { topBody ->
+                        try {
+                            val trackArray = JSONObject(topBody).optJSONArray("track")
+                            if (trackArray != null) {
+                                for (i in 0 until trackArray.length()) {
+                                    val track = trackArray.getJSONObject(i)
+                                    if (track.optString("idArtist") == id) {
+                                        tracks += track.optString("strTrack")
+                                    }
+                                }
+                            }
+                        } catch (_: Exception) {}
+                    }
+                    score = identityScore(identity, albums, tracks, genres)
+                    if (!score.confirmed) {
+                        for (localTrack in identity.tracks.take(8)) {
+                            val query = cleanTitle(localTrack)
+                            if (query.isBlank()) continue
+                            val found = httpGet(
+                                "https://www.theaudiodb.com/api/v1/json/123/searchtrack.php" +
+                                    "?s=${enc(artist)}&t=${enc(query)}"
+                            )
+                            responded = responded || found.responded
+                            found.body?.let { foundBody ->
+                                try {
+                                    val trackArray = JSONObject(foundBody).optJSONArray("track")
+                                    if (trackArray != null) {
+                                        for (i in 0 until trackArray.length()) {
+                                            val track = trackArray.getJSONObject(i)
+                                            if (track.optString("idArtist") == id) {
+                                                tracks += track.optString("strTrack")
+                                            }
+                                        }
+                                    }
+                                } catch (_: Exception) {}
+                            }
+                            score = identityScore(identity, albums, tracks, genres)
+                            if (score.confirmed) break
+                        }
+                    }
+                    if (!score.confirmed) {
+                        for (localAlbum in identity.albums.take(6)) {
+                            val query = cleanTitle(localAlbum)
+                            if (query.isBlank()) continue
+                            val found = httpGet(
+                                "https://www.theaudiodb.com/api/v1/json/123/searchalbum.php" +
+                                    "?s=${enc(artist)}&a=${enc(query)}"
+                            )
+                            responded = responded || found.responded
+                            found.body?.let { foundBody ->
+                                try {
+                                    val albumArray = JSONObject(foundBody).optJSONArray("album")
+                                    if (albumArray != null) {
+                                        for (i in 0 until albumArray.length()) {
+                                            val album = albumArray.getJSONObject(i)
+                                            if (album.optString("idArtist") == id) {
+                                                albums += album.optString("strAlbum")
+                                            }
+                                        }
+                                    }
+                                } catch (_: Exception) {}
+                            }
+                            score = identityScore(identity, albums, tracks, genres)
+                            if (score.confirmed) break
+                        }
+                    }
+                }
                 if (score.confirmed) {
+                    // Imagem cadastrada com nome de outra pessoa no
+                    // arquivo nao entra: a confusao conhecida e o
+                    // Joe Jonas, colaborador do album Blue, aparecendo
+                    // como Jonas Blue. Nome de arquivo aleatorio nao
+                    // prova nada e segue o filtro de discografia.
+                    fun wrongPersonFile(url: String): Boolean {
+                        val fileName = url.substringAfterLast('/').lowercase()
+                        val artistKey = normalize(artist)
+                            .replace(Regex("[^a-z0-9]"), "")
+                        return listOf("joe-jonas", "jonas-brothers").any {
+                            it.replace("-", "") != artistKey && fileName.contains(it)
+                        }
+                    }
                     val urls = mutableListOf<String>()
                     for (field in listOf(
                         "strArtistFanart", "strArtistFanart2", "strArtistFanart3",
                         "strArtistFanart4", "strArtistThumb",
                         "strArtistWideThumb", "strArtistBanner"
                     )) {
-                        item.optString(field).takeIf { it.startsWith("http") }?.let { urls += it }
+                        item.optString(field)
+                            .takeIf { it.startsWith("http") && !wrongPersonFile(it) }
+                            ?.let { urls += it }
                     }
                     val thumb = item.optString("strArtistThumb")
-                        .takeIf { it.startsWith("http") }
+                        .takeIf { it.startsWith("http") && !wrongPersonFile(it) }
                         ?: item.optString("strArtistFanart")
-                            .takeIf { it.startsWith("http") }
+                            .takeIf { it.startsWith("http") && !wrongPersonFile(it) }
                     return AudioDbPick(urls, thumb) to responded
                 }
             }
@@ -451,13 +555,13 @@ object ArtistArt {
     }
 
     /** Fotos ja em cache, sem rede: o reprodutor abre com foto na hora
-     *  em vez de mostrar a capa enquanto carrega. Cache artista-v9:
+     *  em vez de mostrar a capa enquanto carrega. Cache artista-v10:
      *  so foto de candidato confirmado pela discografia local, as
      *  erradas ja baixadas nas versoes anteriores ficam para tras. */
     fun cachedPhotos(context: Context, artist: String): List<File> {
         val memKey = normalize(artist)
         memory[memKey]?.let { if (it.isNotEmpty() && it.all { f -> f.exists() }) return it }
-        val dir = CacheStore.dir(context, "artista-v9")
+        val dir = CacheStore.dir(context, "artista-v10")
         val key = hash(memKey)
         val cached = (0..5).map { File(dir, "$key-$it.jpg") }
             .filter { it.exists() && it.length() > 8000 }
@@ -485,14 +589,18 @@ object ArtistArt {
     fun thumb(context: Context, artist: String, identity: ArtistIdentity): File? {
         val memKey = normalize(artist)
         thumbMemory[memKey]?.let { if (it.exists()) return it }
-        memory[memKey]?.firstOrNull { it.exists() }?.let { return it }
-        val dir = CacheStore.dir(context, "artista-thumb-v7")
+        // Sem atalho para a primeira foto da galeria: era assim que a
+        // pagina do Jonas Blue mostrava a fanart larga do TheAudioDB
+        // com o Joe Jonas de cabelo azul, mesmo com a quadrada
+        // oficial da Deezer confirmada pela discografia. Miniatura e
+        // pagina usam a foto propria, Deezer primeiro.
+        val dir = CacheStore.dir(context, "artista-thumb-v8")
         val key = hash(memKey)
         val file = File(dir, "$key.jpg")
         // Imagem unica e atualizada da pagina do artista, como no
         // Spotify e no Deezer: renova uma vez por semana em vez de
         // ficar para sempre com a primeira foto baixada. Cache
-        // artista-thumb-v7 descarta a miniatura errada ja baixada.
+        // artista-thumb-v8 descarta a miniatura errada ja baixada.
         val fresh = file.exists() && file.length() > 4000 &&
             System.currentTimeMillis() - file.lastModified() < 7L * 24 * 3600 * 1000
         if (fresh) { thumbMemory[memKey] = file; CacheStore.touch(file); return file }
@@ -534,14 +642,21 @@ object ArtistArt {
     }
 
     private fun photosLocked(context: Context, artist: String, identity: ArtistIdentity): List<File> {
-        val dir = CacheStore.dir(context, "artista-v9")
+        val dir = CacheStore.dir(context, "artista-v10")
         val key = hash(normalize(artist))
         val marker = File(dir, "$key.ok")
         val cached = (0..5).map { File(dir, "$key-$it.jpg") }.filter { it.exists() && it.length() > 8000 }
-        if (marker.exists() && cached.isNotEmpty()) return cached
-        if (marker.exists() && System.currentTimeMillis() - marker.lastModified() < 24L * 3600 * 1000) {
-            return cached
-        }
+        // Galeria completa vale por uma semana. Galeria com uma ou
+        // duas fotos tenta de novo depois de um dia: antes o
+        // marcador segurava para sempre a galeria de uma foto so,
+        // indo e voltando no reprodutor, mesmo com a fonte tendo
+        // mais imagens oficiais do artista.
+        val markerAge = if (marker.exists()) {
+            System.currentTimeMillis() - marker.lastModified()
+        } else Long.MAX_VALUE
+        if (cached.size >= 3 && markerAge < 7L * 24 * 3600 * 1000) return cached
+        if (cached.isNotEmpty() && markerAge < 24L * 3600 * 1000) return cached
+        if (cached.isEmpty() && markerAge < 24L * 3600 * 1000) return cached
 
         // Galeria so de fontes confirmadas pela discografia local,
         // cada uma por si: TheAudioDB confirmado entrega as
@@ -562,13 +677,15 @@ object ArtistArt {
         val candidates = mutableListOf<DownloadedPhoto>()
         for ((index, url) in urls.distinct().take(12).withIndex()) {
             val file = File(dir, "$key-cand-$index.jpg")
-            downloadPhoto(url, file, 700, 500, 2.4f)?.let { candidates += it }
+            downloadPhoto(url, file, 700, 500, 2.4f)?.let {
+                candidates += it.copy(fromDeezer = url == deezer?.pictureXl)
+            }
         }
         val distinct = candidates.distinctBy { it.file.length() to it.width to it.height }
         // Uma galeria so, horizontal e quadrada, para as duas
         // orientacoes: a foto preenche a tela com Crop e o
         // deslocamento percorre a parte cortada. Cache novo
-        // artista-v9 descarta as fotos guardadas antes do filtro
+        // artista-v10 descarta as fotos guardadas antes do filtro
         // de identidade, inclusive a pessoa errada ja baixada. Havendo pelo menos tres em alta
         // qualidade, so elas giram: menos foto, mas nitida em tela
         // cheia. Sem nenhuma horizontal ou quadrada oficial, guarda
@@ -576,9 +693,22 @@ object ArtistArt {
         val eligible = distinct.filter { it.rotationEligible }
             .sortedByDescending { it.rotationScore }
         val high = eligible.filter { it.highQuality }
-        val chosen = (if (high.size >= 3) high else eligible).take(6).ifEmpty {
+        val base = (if (high.size >= 3) high else eligible).take(6).ifEmpty {
             distinct.sortedByDescending { it.rotationScore }.take(3)
         }
+        // Faltando foto para girar, completa com foto oficial em pe
+        // nao muito estreita, que tambem preenche a tela com Crop:
+        // melhor tres imagens oficiais do que uma indo e voltando.
+        val completed = if (base.size >= 3) base else {
+            base + distinct.filter { it !in base && it.aspect >= 0.62f }
+                .sortedByDescending { it.rotationScore }
+                .take(3 - base.size)
+        }
+        // A quadrada oficial da Deezer abre a galeria: e a foto que a
+        // pagina do artista mostra enquanto a miniatura carrega, e
+        // fanart cadastrada errada na outra fonte nao pode ser a
+        // primeira imagem do artista.
+        val chosen = completed.sortedByDescending { it.fromDeezer }
         val files = mutableListOf<File>()
         for ((index, candidate) in chosen.withIndex()) {
             val file = File(dir, "$key-$index.jpg")
