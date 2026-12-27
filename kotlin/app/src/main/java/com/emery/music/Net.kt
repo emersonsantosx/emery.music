@@ -18,11 +18,13 @@ import java.security.MessageDigest
  *  marcador de 24h bloqueando a foto depois que a rede volta. */
 private class HttpResult(val body: String?, val responded: Boolean)
 
-private fun httpGet(url: String): HttpResult = try {
+private fun httpGet(
+    url: String, userAgent: String = "emery-music/0.3.36 (Android)"
+): HttpResult = try {
     val conn = URL(url).openConnection() as HttpURLConnection
     conn.connectTimeout = 10000
     conn.readTimeout = 15000
-    conn.setRequestProperty("User-Agent", "emery-music/0.3.35 (Android)")
+    conn.setRequestProperty("User-Agent", userAgent)
     val code = conn.responseCode
     if (code in 200..299) {
         HttpResult(conn.inputStream.bufferedReader().use { it.readText() }, true)
@@ -193,7 +195,7 @@ private fun downloadPhoto(
     val conn = URL(url).openConnection() as HttpURLConnection
     conn.connectTimeout = 10000
     conn.readTimeout = 20000
-    conn.setRequestProperty("User-Agent", "emery-music/0.3.35 (Android)")
+    conn.setRequestProperty("User-Agent", "emery-music/0.3.36 (Android)")
     val tmp = File(file.parentFile, file.name + ".tmp")
     conn.inputStream.use { input -> tmp.outputStream().use { input.copyTo(it) } }
     if (tmp.length() <= 8000) { tmp.delete(); return null }
@@ -438,7 +440,7 @@ object ArtistArt {
     private fun deezerPick(artist: String, identity: ArtistIdentity): Pair<DeezerPick?, Boolean> {
         var responded = false
         val evaluated = mutableSetOf<Long>()
-        for (variant in nameVariants(artist).distinctBy { normalize(it).replace(Regex("[^a-z0-9]"), "") }) {
+        for (variant in nameVariants(artist).distinctBy { normalize(it) }) {
             val result = httpGet(
                 "https://api.deezer.com/search/artist?q=${enc(variant)}&limit=25"
             )
@@ -523,11 +525,12 @@ object ArtistArt {
     private class AudioDbPick(val urls: List<String>, val thumb: String?)
 
     private fun audioDbPick(
-        artist: String, identity: ArtistIdentity
+        artist: String, identity: ArtistIdentity,
+        crossConfirmed: Boolean = false
     ): Pair<AudioDbPick?, Boolean> {
         var responded = false
         val evaluated = mutableSetOf<String>()
-        for (variant in nameVariants(artist).distinctBy { normalize(it).replace(Regex("[^a-z0-9]"), "") }) {
+        for (variant in nameVariants(artist).distinctBy { normalize(it) }) {
             val result = httpGet(
                 "https://www.theaudiodb.com/api/v1/json/123/search.php?s=${enc(variant)}"
             )
@@ -655,7 +658,24 @@ object ArtistArt {
                         }
                     }
                 }
-                if (score.confirmed) {
+                // Confirmacao cruzada: ha artista com fanarts no
+                // TheAudioDB mas sem discografia nenhuma cadastrada
+                // la, como o G-IDLE, com quatro fanarts e album.php
+                // e track-top10 vazios, entao a conferencia local
+                // nunca confirmava e a galeria ficava com uma foto
+                // so indo e voltando. Quando Deezer e Apple ja
+                // confirmaram o mesmo artista pela discografia da
+                // biblioteca, candidato de nome exato ou alias
+                // conhecido com genero batendo com o da biblioteca
+                // e sem discografia cadastrada que contradiga
+                // entra: a LOONA holandesa tem album cadastrado
+                // que nao bate com a biblioteca, entao continua
+                // fora, e homonimo sem genero batendo tambem.
+                val genreHit = identityScore(
+                    identity, emptyList(), emptyList(), genres
+                ).points >= 1
+                if (score.confirmed ||
+                    (crossConfirmed && genreHit && albums.isEmpty())) {
                     // Imagem cadastrada com nome de outra pessoa no
                     // arquivo nao entra: a confusao conhecida e o
                     // Joe Jonas, colaborador do album Blue, aparecendo
@@ -704,7 +724,7 @@ object ArtistArt {
     ): Pair<String?, Boolean> {
         var responded = false
         val evaluated = mutableSetOf<Long>()
-        for (variant in nameVariants(artist).distinctBy { normalize(it).replace(Regex("[^a-z0-9]"), "") }) {
+        for (variant in nameVariants(artist).distinctBy { normalize(it) }) {
             val search = httpGet(
                 "https://itunes.apple.com/search?term=${enc(variant)}" +
                     "&entity=musicArtist&limit=10"
@@ -768,14 +788,112 @@ object ArtistArt {
         return null to responded
     }
 
+    /** Canal Topic do YouTube, fonte em cascata sem chave: canal
+     *  gerado pelo catalogo da gravadora, com avatar oficial
+     *  quadrado e banner oficial largo. So entra quando as fontes
+     *  anteriores juntas nao deram fotos distintas suficientes
+     *  para girar, do mesmo jeito que as letras chamam a proxima
+     *  fonte quando a anterior nao tem a letra. Identidade
+     *  conferida como nas outras: titulo do canal e o nome exato
+     *  ou alias conhecido seguido de " - Topic", e albuns e
+     *  faixas da biblioteca precisam aparecer na pagina do canal,
+     *  porque homonimo tambem ganha canal Topic proprio e a
+     *  pagina dele nao tem a discografia local. Testado ao vivo
+     *  em 2026-12-27: i-dle, Taylor Swift, Os Paralamas do
+     *  Sucesso e Red Velvet confirmaram, os canais Topic
+     *  homonimos nao. Spotify, fanart.tv e Genius pedem chave ou
+     *  token proprio, Tidal e Qobuz responderam 403, Bandcamp
+     *  estourou o tempo e nao tem esses artistas, Last.fm virou
+     *  placeholder e Wikipedia e Commons ja sairam por foto de
+     *  fa, entao o Topic e a fonte nova viavel sem chave. */
+    private fun youtubeTopicPick(
+        artist: String, identity: ArtistIdentity
+    ): Pair<List<String>, Boolean> {
+        val desktopUa = "Mozilla/5.0 (X11; Linux x86_64) " +
+            "AppleWebKit/537.36 Chrome/120 Safari/537.36"
+        var responded = false
+        val evaluated = mutableSetOf<String>()
+        for (variant in nameVariants(artist).distinctBy { normalize(it) }.take(4)) {
+            val search = httpGet(
+                "https://www.youtube.com/results?search_query=" +
+                    enc("$variant - Topic") + "&sp=EgIQAg%253D%253D",
+                desktopUa
+            )
+            responded = responded || search.responded
+            val html = search.body ?: continue
+            val channels = Regex(
+                "\"channelRenderer\":\\{\"channelId\":\"([^\"]+)\"" +
+                    ".{0,600}?\"title\":\\{\"simpleText\":\"([^\"]+)\""
+            ).findAll(html).map { it.groupValues[1] to it.groupValues[2] }
+                .filter { (_, title) ->
+                    title.endsWith(" - Topic") &&
+                        sameArtist(title.removeSuffix(" - Topic"), artist)
+                }
+                .distinctBy { it.first }
+                .take((3 - evaluated.size).coerceAtLeast(0))
+            for ((channelId, _) in channels) {
+                if (!evaluated.add(channelId)) continue
+                val page = httpGet(
+                    "https://www.youtube.com/channel/$channelId", desktopUa
+                )
+                responded = responded || page.responded
+                val body = page.body ?: continue
+                // Albuns e faixas locais presentes na pagina do
+                // canal: titulo distintivo de verdade, chave curta
+                // ou generica aparece em qualquer pagina e nao
+                // prova nada.
+                val blob = normalize(body).replace("\\u0026", "&")
+                    .replace(Regex("[^a-z0-9]"), "")
+                fun present(titles: List<String>): List<String> =
+                    titles.filter { title ->
+                        titleVariants(title).any {
+                            it.length >= 5 && blob.contains(it)
+                        }
+                    }
+                val score = identityScore(
+                    identity, present(identity.albums),
+                    present(identity.tracks), emptyList()
+                )
+                // Um album so de palavra comum, como "Lover",
+                // aparece ate na pagina do canal homonimo: exige
+                // dois albuns, duas faixas ou um de cada.
+                val confirmed = score.confirmed &&
+                    (score.albums >= 2 || score.tracks >= 2 ||
+                        (score.albums >= 1 && score.tracks >= 1))
+                if (!confirmed) continue
+                val urls = mutableListOf<String>()
+                // Banner oficial inteiro: a pagina entrega o
+                // recorte largo de 2560x424, o mesmo caminho sem
+                // recorte entrega 2560x1440, que preenche a tela.
+                Regex(
+                    "https://yt3\\.googleusercontent\\.com/" +
+                        "[A-Za-z0-9_-]+(?==w\\d+-fcrop64)"
+                ).find(body)?.let { urls += it.value + "=w2560-no-nd-rj" }
+                Regex("property=\"og:image\" content=\"([^\"]+)\"")
+                    .find(body)?.let { match ->
+                        val avatar = match.groupValues[1]
+                        if (avatar.contains("yt3.googleusercontent.com")) {
+                            urls += avatar.substringBefore('=') +
+                                "=s900-c-k-c0x00ffffff-no-rj"
+                        }
+                    }
+                if (urls.isNotEmpty()) return urls.distinct() to responded
+            }
+        }
+        return emptyList<String>() to responded
+    }
+
     /** Fotos ja em cache, sem rede: o reprodutor abre com foto na hora
-     *  em vez de mostrar a capa enquanto carrega. Cache artista-v13:
+     *  em vez de mostrar a capa enquanto carrega. Cache artista-v14:
      *  so foto de candidato confirmado pela discografia local, as
-     *  erradas ja baixadas nas versoes anteriores ficam para tras. */
+     *  erradas ja baixadas nas versoes anteriores ficam para tras.
+     *  A v14 descarta a galeria de uma foto so guardada quando as
+     *  fanarts do TheAudioDB eram rejeitadas sem discografia na
+     *  fonte, como a do G-IDLE. */
     fun cachedPhotos(context: Context, artist: String): List<File> {
         val memKey = normalize(artist)
         memory[memKey]?.let { if (it.isNotEmpty() && it.all { f -> f.exists() }) return it }
-        val dir = CacheStore.dir(context, "artista-v13")
+        val dir = CacheStore.dir(context, "artista-v14")
         val key = hash(memKey)
         val cached = (0..5).map { File(dir, "$key-$it.jpg") }
             .filter { it.exists() && it.length() > 8000 }
@@ -856,7 +974,7 @@ object ArtistArt {
     }
 
     private fun photosLocked(context: Context, artist: String, identity: ArtistIdentity): List<File> {
-        val dir = CacheStore.dir(context, "artista-v13")
+        val dir = CacheStore.dir(context, "artista-v14")
         val key = hash(normalize(artist))
         val marker = File(dir, "$key.ok")
         val cached = (0..5).map { File(dir, "$key-$it.jpg") }.filter { it.exists() && it.length() > 8000 }
@@ -872,15 +990,21 @@ object ArtistArt {
         if (cached.isNotEmpty() && markerAge < 24L * 3600 * 1000) return cached
         if (cached.isEmpty() && markerAge < 24L * 3600 * 1000) return cached
 
-        // Galeria so de fontes confirmadas pela discografia local,
-        // cada uma por si: TheAudioDB confirmado entrega as
-        // fanarts, Deezer confirmado entrega a quadrada oficial.
-        // Fonte com homonimo nao confirmado nao entra, mesmo que a
-        // outra tenha confirmado.
-        val (audioDb, audioDbResponded) = audioDbPick(artist, identity)
+        // Galeria em cascata de fontes, como as letras: junta
+        // todas as fontes confirmadas pela discografia local ate
+        // ter fotos de verdade diferentes para girar, para
+        // qualquer artista da biblioteca. Deezer e Apple vem
+        // primeiro porque a confirmacao dos dois libera as
+        // fanarts do TheAudioDB quando ele nao tem discografia
+        // cadastrada do artista, caso do G-IDLE. Homonimo nao
+        // confirmado nao entra, mesmo que outra fonte confirme.
         val (deezer, deezerResponded) = deezerPick(artist, identity)
         val (apple, appleResponded) = applePick(artist, identity)
-        val responded = audioDbResponded || deezerResponded || appleResponded
+        val (audioDb, audioDbResponded) = audioDbPick(
+            artist, identity,
+            crossConfirmed = deezer != null && apple != null
+        )
+        var responded = audioDbResponded || deezerResponded || appleResponded
         val urls = mutableListOf<String>()
         audioDb?.urls?.let { urls += it }
         deezer?.pictureXl?.let { urls += it }
@@ -891,33 +1015,56 @@ object ArtistArt {
         // desfocada, do que foto de fa em tela cheia. Candidatas sao
         // baixadas, conferidas e ordenadas por proporcao e resolucao.
         val candidates = mutableListOf<DownloadedPhoto>()
-        for ((index, url) in urls.distinct().take(12).withIndex()) {
-            val file = File(dir, "$key-cand-$index.jpg")
-            downloadPhoto(url, file, 700, 500, 2.4f)?.let {
-                candidates += it.copy(
-                    fromDeezer = url == deezer?.pictureXl,
-                    fromApple = url == apple
-                )
+        var candidateIndex = 0
+        fun downloadCandidates(newUrls: List<String>) {
+            for (url in newUrls.distinct().take(12)) {
+                val file = File(dir, "$key-cand-${candidateIndex++}.jpg")
+                downloadPhoto(url, file, 700, 500, 2.4f)?.let {
+                    candidates += it.copy(
+                        fromDeezer = url == deezer?.pictureXl,
+                        fromApple = url == apple
+                    )
+                }
             }
         }
         // Mesma foto por fontes diferentes sai aqui, ficando a de
         // melhor pontuacao: sem isso a galeria transitava para a
         // mesma imagem, Taylor Swift e Beatles no relato dele.
-        val distinct = candidates.sortedByDescending { it.rotationScore }
-            .fold(mutableListOf<DownloadedPhoto>()) { acc, candidate ->
-                val repeated = acc.any { kept ->
-                    (kept.file.length() == candidate.file.length() &&
-                        kept.width == candidate.width && kept.height == candidate.height) ||
-                        samePhotoFingerprint(kept.fingerprint, candidate.fingerprint)
+        fun distinctPhotos(): List<DownloadedPhoto> =
+            candidates.sortedByDescending { it.rotationScore }
+                .fold(mutableListOf<DownloadedPhoto>()) { acc, candidate ->
+                    val repeated = acc.any { kept ->
+                        (kept.file.length() == candidate.file.length() &&
+                            kept.width == candidate.width &&
+                            kept.height == candidate.height) ||
+                            samePhotoFingerprint(
+                                kept.fingerprint, candidate.fingerprint
+                            )
+                    }
+                    if (!repeated) acc += candidate
+                    acc
                 }
-                if (!repeated) acc += candidate
-                acc
+        downloadCandidates(urls)
+        var distinct = distinctPhotos()
+        // Cascata: faltando foto distinta para girar, chama a
+        // proxima fonte, o canal Topic do YouTube, em vez de
+        // deixar uma foto so indo e voltando. Com tres ou mais
+        // distintas das fontes oficiais, nao gasta a consulta.
+        if (distinct.count { it.rotationEligible } < 3) {
+            val (youtube, youtubeResponded) = youtubeTopicPick(artist, identity)
+            responded = responded || youtubeResponded
+            if (youtube.isNotEmpty()) {
+                urls += youtube
+                downloadCandidates(youtube)
+                distinct = distinctPhotos()
             }
+        }
         // Uma galeria so, horizontal e quadrada, para as duas
         // orientacoes: a foto preenche a tela com Crop e o
         // deslocamento percorre a parte cortada. Cache novo
-        // artista-v13 descarta a galeria guardada com a mesma foto
-        // repetida de fontes diferentes. Havendo pelo menos tres em alta
+        // artista-v14 descarta a galeria guardada com a mesma foto
+        // repetida de fontes diferentes e a de uma foto so de
+        // antes da cascata de fontes. Havendo pelo menos tres em alta
         // qualidade, so elas giram: menos foto, mas nitida em tela
         // cheia. Sem nenhuma horizontal ou quadrada oficial, guarda
         // as melhores que houver para o reprodutor nao ficar sem foto.

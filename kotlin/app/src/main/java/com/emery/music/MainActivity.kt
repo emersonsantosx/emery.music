@@ -2027,7 +2027,7 @@ private fun SettingsScreen(
                         },
                         fontSize = 34.sp, letterSpacing = (-1.19).sp, fontFamily = EmeryFont
                     )
-                    Text("Versão 0.3.35", color = c.muted, fontSize = 13.5.sp, fontWeight = FontWeight.Medium, fontFamily = EmeryFont, modifier = Modifier.padding(top = 10.dp))
+                    Text("Versão 0.3.36", color = c.muted, fontSize = 13.5.sp, fontWeight = FontWeight.Medium, fontFamily = EmeryFont, modifier = Modifier.padding(top = 10.dp))
                 }
             }
         }
