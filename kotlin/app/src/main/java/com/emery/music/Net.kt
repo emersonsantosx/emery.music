@@ -22,7 +22,7 @@ private fun httpGet(url: String): HttpResult = try {
     val conn = URL(url).openConnection() as HttpURLConnection
     conn.connectTimeout = 10000
     conn.readTimeout = 15000
-    conn.setRequestProperty("User-Agent", "emery-music/0.3.23 (Android)")
+    conn.setRequestProperty("User-Agent", "emery-music/0.3.24 (Android)")
     val code = conn.responseCode
     if (code in 200..299) {
         HttpResult(conn.inputStream.bufferedReader().use { it.readText() }, true)
@@ -64,7 +64,7 @@ private fun downloadPhoto(
     val conn = URL(url).openConnection() as HttpURLConnection
     conn.connectTimeout = 10000
     conn.readTimeout = 20000
-    conn.setRequestProperty("User-Agent", "emery-music/0.3.23 (Android)")
+    conn.setRequestProperty("User-Agent", "emery-music/0.3.24 (Android)")
     val tmp = File(file.parentFile, file.name + ".tmp")
     conn.inputStream.use { input -> tmp.outputStream().use { input.copyTo(it) } }
     if (tmp.length() <= 8000) { tmp.delete(); return null }
@@ -166,6 +166,119 @@ private fun sameArtist(a: String, b: String): Boolean {
     return key(a) == key(b) || nameVariants(b).any { key(it) == key(a) }
 }
 
+
+/** Identidade local do artista, tirada da biblioteca do Emerson:
+ *  albuns, faixas e generos das tags. Nome igual nao prova nada,
+ *  LOONA grupo de K-pop nao e a cantora loira de mesmo nome que
+ *  apareceu na pagina, igual ao Jonas Blue virando outra pessoa.
+ *  Streaming desambigua pelo catalogo: aqui a foto so entra se a
+ *  discografia do candidato na fonte bater com estes albuns e
+ *  faixas. Sem confirmacao, melhor sem foto oficial do que com a
+ *  foto de outra pessoa. */
+data class ArtistIdentity(
+    val albums: List<String>,
+    val tracks: List<String>,
+    val genres: List<String>
+)
+
+fun artistIdentity(artist: String, songs: List<Song>): ArtistIdentity {
+    val mine = songs.filter { normalize(it.artist) == normalize(artist) }
+    return ArtistIdentity(
+        albums = mine.map { it.album }.distinctBy { normalize(it) }.take(48),
+        tracks = mine.map { it.title }.distinctBy { normalize(it) }.take(96),
+        genres = mine.map { it.genre }.distinctBy { normalize(it) }.take(8)
+    )
+}
+
+/** Variacoes comparaveis de um titulo de album ou faixa. Tag local
+ *  vem como "Summer Special [Flip That]", "[&]", "[#] - EP" e
+ *  "Not Friends (Sung by Heejin...)", enquanto a fonte cadastra
+ *  "Flip That", "&" ou o titulo limpo: comparar so o texto inteiro
+ *  rejeitaria justamente o artista certo. */
+private fun titleVariants(title: String): Set<String> {
+    val base = normalize(title)
+    val raws = linkedSetOf(base)
+    raws += base.replace(Regex("\\([^)]*\\)"), " ").replace(Regex("\\[[^]]*]"), " ")
+    Regex("\\(([^)]*)\\)").findAll(base).forEach { raws += it.groupValues[1] }
+    Regex("\\[([^]]*)]").findAll(base).forEach { raws += it.groupValues[1] }
+    base.split(" - ").forEach { raws += it }
+    val suffixes = setOf(
+        "ep", "single", "album", "deluxe", "edition", "remaster",
+        "remastered", "version", "explicit", "clean"
+    )
+    val out = mutableSetOf<String>()
+    for (raw in raws) {
+        val words = raw.replace("&", " and ")
+            .split(Regex("[^a-z0-9]+")).filter { it.isNotBlank() }
+            .dropLastWhile { it in suffixes }
+        if (words.isNotEmpty()) out += words.joinToString("")
+        // Album chamado so "&" ou "#": sem os simbolos nao sobra
+        // chave nenhuma, entao o simbolo tambem vira chave.
+        val symbols = raw.filter { it == '&' || it == '#' || it == '+' }
+        if (symbols.isNotEmpty() && raw.replace(Regex("[^a-z0-9]"), "").length <= 2) {
+            out += symbols
+        }
+    }
+    return out
+}
+
+private val GENERIC_TITLES = setOf(
+    "greatesthits", "bestof", "thebest", "love", "live", "acoustic",
+    "singles", "collection", "essentials", "debut", "intro", "outro",
+    "interlude", "home", "stay", "you", "me", "us", "forever",
+    "unplugged", "remixes", "covers", "gold", "hits", "thehits"
+)
+
+private fun distinctive(key: String): Boolean =
+    key.length >= 5 && key !in GENERIC_TITLES
+
+/** Pontos de identidade do candidato contra a biblioteca local.
+ *  Album com titulo distintivo vale 3 e ja confirma sozinho, album
+ *  generico ou curto vale 1, faixa distintiva vale 2, generica 1,
+ *  genero batendo vale 1. Confirmado com 3 pontos vindos de pelo
+ *  menos um album ou duas faixas: genero sozinho, ou um "Greatest
+ *  Hits" solto, nao prova que e a mesma pessoa. */
+private data class IdentityScore(val points: Int, val albums: Int, val tracks: Int) {
+    val confirmed: Boolean get() = points >= 3 && (albums >= 1 || tracks >= 2)
+}
+
+private fun identityScore(
+    identity: ArtistIdentity,
+    candidateAlbums: List<String>,
+    candidateTracks: List<String>,
+    candidateGenres: List<String>
+): IdentityScore {
+    val albumKeys = candidateAlbums.flatMap { titleVariants(it) }.toSet()
+    val trackKeys = candidateTracks.flatMap { titleVariants(it) }.toSet()
+    var points = 0
+    var albumMatches = 0
+    for (album in identity.albums) {
+        val hit = titleVariants(album).intersect(albumKeys)
+        if (hit.isEmpty()) continue
+        albumMatches++
+        points += if (hit.any { distinctive(it) }) 3 else 1
+    }
+    var trackMatches = 0
+    for (track in identity.tracks) {
+        val hit = titleVariants(track).intersect(trackKeys)
+        if (hit.isEmpty()) continue
+        trackMatches++
+        points += if (hit.any { distinctive(it) }) 2 else 1
+    }
+    fun genreKey(g: String) = normalize(g).replace(Regex("[^a-z0-9]"), "")
+    val localGenres = identity.genres.map { genreKey(it) }
+        .filter { it.isNotBlank() && it != "generodesconhecido" && it != "unknown" }
+    val remoteGenres = candidateGenres.map { genreKey(it) }.filter { it.isNotBlank() }
+    val genreHit = localGenres.any { local ->
+        remoteGenres.any { remote ->
+            remote == local || remote.contains(local) || local.contains(remote) ||
+                (local == "kpop" && (remote.contains("kpop") || remote.contains("korean")))
+        }
+    }
+    if (genreHit) points += 1
+    return IdentityScore(points, albumMatches, trackMatches)
+}
+
 object ArtistArt {
     // No maximo 3 buscas de foto ao mesmo tempo: abrir Artistas disparava
     // dezenas de downloads de fanart inteira de uma vez e travava o aparelho.
@@ -176,12 +289,175 @@ object ArtistArt {
     private val memory = ConcurrentHashMap<String, List<File>>()
     private val thumbMemory = ConcurrentHashMap<String, File>()
 
+
+    /** Candidato da Deezer ja conferido contra a biblioteca local.
+     *  A busca devolve todos os homonimos de nome exato, nao so o
+     *  primeiro: cada um tem a discografia conferida em
+     *  /artist/{id}/albums e as faixas em /artist/{id}/top, e so o
+     *  confirmado entrega foto. Ordenado por fas, o artista certo
+     *  costuma ser conferido primeiro, mas fama nao confirma nada. */
+    private class DeezerPick(val pictureXl: String?, val pictureBig: String?)
+
+    private fun deezerPick(artist: String, identity: ArtistIdentity): Pair<DeezerPick?, Boolean> {
+        var responded = false
+        val evaluated = mutableSetOf<Long>()
+        for (variant in nameVariants(artist).distinctBy { normalize(it).replace(Regex("[^a-z0-9]"), "") }) {
+            val result = httpGet(
+                "https://api.deezer.com/search/artist?q=${enc(variant)}&limit=25"
+            )
+            responded = responded || result.responded
+            val body = result.body ?: continue
+            val candidates = mutableListOf<JSONObject>()
+            try {
+                val data = JSONObject(body).optJSONArray("data")
+                if (data != null) {
+                    for (i in 0 until data.length()) {
+                        val item = data.getJSONObject(i)
+                        if (sameArtist(item.optString("name"), artist)) candidates += item
+                    }
+                }
+            } catch (_: Exception) {}
+            candidates.sortByDescending { it.optLong("nb_fan") }
+            for (item in candidates.take((10 - evaluated.size).coerceAtLeast(0))) {
+                val id = item.optLong("id")
+                if (id <= 0 || !evaluated.add(id)) continue
+                val albums = mutableListOf<String>()
+                var index = 0
+                // Ate tres paginas de albuns: discografia grande nao
+                // pode esconder o album local da conferencia.
+                while (index < 300) {
+                    val page = httpGet(
+                        "https://api.deezer.com/artist/$id/albums?limit=100&index=$index"
+                    )
+                    responded = responded || page.responded
+                    val pageBody = page.body ?: break
+                    var total = 0
+                    try {
+                        val root = JSONObject(pageBody)
+                        total = root.optInt("total")
+                        val data = root.optJSONArray("data")
+                        if (data != null) {
+                            for (i in 0 until data.length()) {
+                                albums += data.getJSONObject(i).optString("title")
+                            }
+                        }
+                    } catch (_: Exception) {}
+                    index += 100
+                    if (albums.size >= total || total == 0) break
+                    if (identityScore(identity, albums, emptyList(), emptyList()).confirmed) break
+                }
+                val tracks = mutableListOf<String>()
+                if (identityScore(identity, albums, emptyList(), emptyList()).confirmed) {
+                    return DeezerPick(
+                        item.optString("picture_xl").takeIf { it.startsWith("http") },
+                        item.optString("picture_big").takeIf { it.startsWith("http") }
+                    ) to responded
+                }
+                val top = httpGet("https://api.deezer.com/artist/$id/top?limit=50")
+                responded = responded || top.responded
+                top.body?.let { topBody ->
+                    try {
+                        val data = JSONObject(topBody).optJSONArray("data")
+                        if (data != null) {
+                            for (i in 0 until data.length()) {
+                                tracks += data.getJSONObject(i).optString("title")
+                            }
+                        }
+                    } catch (_: Exception) {}
+                }
+                val score = identityScore(identity, albums, tracks, emptyList())
+                if (score.confirmed) {
+                    return DeezerPick(
+                        item.optString("picture_xl").takeIf { it.startsWith("http") },
+                        item.optString("picture_big").takeIf { it.startsWith("http") }
+                    ) to responded
+                }
+            }
+        }
+        return null to responded
+    }
+
+    /** Candidato do TheAudioDB ja conferido: todos os homonimos de
+     *  nome exato tem os albuns conferidos em album.php?i={idArtist},
+     *  com genero e estilo do cadastro como apoio. So o confirmado
+     *  entrega fanart e thumb, mesmo que a Deezer ja tenha
+     *  confirmado outra fonte: foto de fonte nao conferida nao
+     *  entra na galeria. */
+    private class AudioDbPick(val urls: List<String>, val thumb: String?)
+
+    private fun audioDbPick(
+        artist: String, identity: ArtistIdentity
+    ): Pair<AudioDbPick?, Boolean> {
+        var responded = false
+        val evaluated = mutableSetOf<String>()
+        for (variant in nameVariants(artist).distinctBy { normalize(it).replace(Regex("[^a-z0-9]"), "") }) {
+            val result = httpGet(
+                "https://www.theaudiodb.com/api/v1/json/123/search.php?s=${enc(variant)}"
+            )
+            responded = responded || result.responded
+            val body = result.body ?: continue
+            val candidates = mutableListOf<JSONObject>()
+            try {
+                val artists = JSONObject(body).optJSONArray("artists")
+                if (artists != null) {
+                    for (i in 0 until artists.length()) {
+                        val item = artists.getJSONObject(i)
+                        if (sameArtist(item.optString("strArtist"), artist)) candidates += item
+                    }
+                }
+            } catch (_: Exception) {}
+            for (item in candidates.take((10 - evaluated.size).coerceAtLeast(0))) {
+                val id = item.optString("idArtist")
+                if (id.isBlank() || !evaluated.add(id)) continue
+                val albums = mutableListOf<String>()
+                val genres = mutableListOf(
+                    item.optString("strGenre"), item.optString("strStyle")
+                )
+                val discography = httpGet(
+                    "https://www.theaudiodb.com/api/v1/json/123/album.php?i=${enc(id)}"
+                )
+                responded = responded || discography.responded
+                discography.body?.let { albumBody ->
+                    try {
+                        val albumArray = JSONObject(albumBody).optJSONArray("album")
+                        if (albumArray != null) {
+                            for (i in 0 until albumArray.length()) {
+                                val album = albumArray.getJSONObject(i)
+                                albums += album.optString("strAlbum")
+                                genres += album.optString("strGenre")
+                            }
+                        }
+                    } catch (_: Exception) {}
+                }
+                val score = identityScore(identity, albums, emptyList(), genres)
+                if (score.confirmed) {
+                    val urls = mutableListOf<String>()
+                    for (field in listOf(
+                        "strArtistFanart", "strArtistFanart2", "strArtistFanart3",
+                        "strArtistFanart4", "strArtistThumb",
+                        "strArtistWideThumb", "strArtistBanner"
+                    )) {
+                        item.optString(field).takeIf { it.startsWith("http") }?.let { urls += it }
+                    }
+                    val thumb = item.optString("strArtistThumb")
+                        .takeIf { it.startsWith("http") }
+                        ?: item.optString("strArtistFanart")
+                            .takeIf { it.startsWith("http") }
+                    return AudioDbPick(urls, thumb) to responded
+                }
+            }
+        }
+        return null to responded
+    }
+
     /** Fotos ja em cache, sem rede: o reprodutor abre com foto na hora
-     *  em vez de mostrar a capa enquanto carrega. */
+     *  em vez de mostrar a capa enquanto carrega. Cache artista-v9:
+     *  so foto de candidato confirmado pela discografia local, as
+     *  erradas ja baixadas nas versoes anteriores ficam para tras. */
     fun cachedPhotos(context: Context, artist: String): List<File> {
         val memKey = normalize(artist)
         memory[memKey]?.let { if (it.isNotEmpty() && it.all { f -> f.exists() }) return it }
-        val dir = CacheStore.dir(context, "artista-v8")
+        val dir = CacheStore.dir(context, "artista-v9")
         val key = hash(memKey)
         val cached = (0..5).map { File(dir, "$key-$it.jpg") }
             .filter { it.exists() && it.length() > 8000 }
@@ -192,12 +468,12 @@ object ArtistArt {
         return cached
     }
 
-    fun photos(context: Context, artist: String): List<File> {
+    fun photos(context: Context, artist: String, identity: ArtistIdentity): List<File> {
         val memKey = normalize(artist)
         memory[memKey]?.let { if (it.isNotEmpty() && it.all { f -> f.exists() }) return it }
         playerGate.acquire()
         try {
-            val result = photosLocked(context, artist)
+            val result = photosLocked(context, artist, identity)
             if (result.isNotEmpty()) memory[memKey] = result
             return result
         } finally {
@@ -206,16 +482,17 @@ object ArtistArt {
     }
 
     /** Uma foto pequena para grade e circulo, sem baixar as 5 fanarts. */
-    fun thumb(context: Context, artist: String): File? {
+    fun thumb(context: Context, artist: String, identity: ArtistIdentity): File? {
         val memKey = normalize(artist)
         thumbMemory[memKey]?.let { if (it.exists()) return it }
         memory[memKey]?.firstOrNull { it.exists() }?.let { return it }
-        val dir = CacheStore.dir(context, "artista-thumb-v6")
+        val dir = CacheStore.dir(context, "artista-thumb-v7")
         val key = hash(memKey)
         val file = File(dir, "$key.jpg")
         // Imagem unica e atualizada da pagina do artista, como no
         // Spotify e no Deezer: renova uma vez por semana em vez de
-        // ficar para sempre com a primeira foto baixada.
+        // ficar para sempre com a primeira foto baixada. Cache
+        // artista-thumb-v7 descarta a miniatura errada ja baixada.
         val fresh = file.exists() && file.length() > 4000 &&
             System.currentTimeMillis() - file.lastModified() < 7L * 24 * 3600 * 1000
         if (fresh) { thumbMemory[memKey] = file; CacheStore.touch(file); return file }
@@ -224,44 +501,16 @@ object ArtistArt {
         gate.acquire()
         try {
             if (fresh) return file
-            var url: String? = null
-            var responded = false
-            val deezerResult = httpGet("https://api.deezer.com/search/artist?q=${enc(nameVariants(artist).first())}&limit=8")
-            responded = responded || deezerResult.responded
-            deezerResult.body?.let { body ->
-                try {
-                    val data = JSONObject(body).optJSONArray("data")
-                    if (data != null) {
-                        var best: JSONObject? = null
-                        for (i in 0 until data.length()) {
-                            val item = data.getJSONObject(i)
-                            if (sameArtist(item.optString("name"), artist)) { best = item; break }
-                        }
-                        url = best?.optString("picture_xl")?.takeIf { it.startsWith("http") }
-                            ?: best?.optString("picture_big")?.takeIf { it.startsWith("http") }
-                    }
-                } catch (_: Exception) {}
-            }
+            // Foto so de candidato confirmado pela discografia
+            // local: homonimo de nome exato sem album nem faixa
+            // batendo nao entrega foto, fica sem foto oficial.
+            val (deezer, deezerResponded) = deezerPick(artist, identity)
+            var url = deezer?.pictureXl ?: deezer?.pictureBig
+            var responded = deezerResponded
             if (url == null) {
-                for (variant in nameVariants(artist)) {
-                    val result = httpGet("https://www.theaudiodb.com/api/v1/json/123/search.php?s=${enc(variant)}")
-                    responded = responded || result.responded
-                    result.body?.let { body ->
-                        try {
-                            val artists = JSONObject(body).optJSONArray("artists")
-                            if (artists != null) {
-                                for (i in 0 until artists.length()) {
-                                    val item = artists.getJSONObject(i)
-                                    if (!sameArtist(item.optString("strArtist"), artist)) continue
-                                    url = item.optString("strArtistThumb").takeIf { it.startsWith("http") }
-                                        ?: item.optString("strArtistFanart").takeIf { it.startsWith("http") }
-                                    break
-                                }
-                            }
-                        } catch (_: Exception) {}
-                    }
-                    if (url != null) break
-                }
+                val (audioDb, audioDbResponded) = audioDbPick(artist, identity)
+                responded = responded || audioDbResponded
+                url = audioDb?.thumb
             }
             // So fonte oficial: Deezer e TheAudioDB. Wikipedia e Commons
             // sairam, era de la que vinha foto de fa e paparazzi.
@@ -272,16 +521,20 @@ object ArtistArt {
                 try { marker.writeText(System.currentTimeMillis().toString()) } catch (_: Exception) {}
             }
             if (ok) { thumbMemory[memKey] = file; CacheStore.prune(context); return file }
-            // Sem rede na renovacao, a foto anterior continua valendo.
-            if (file.exists() && file.length() > 4000) { thumbMemory[memKey] = file; return file }
+            // Sem rede na renovacao, a foto anterior, ja confirmada
+            // neste cache, continua valendo. Fonte respondeu e
+            // nenhum candidato confirmou: nao ressuscita foto velha.
+            if (!responded && file.exists() && file.length() > 4000) {
+                thumbMemory[memKey] = file; return file
+            }
             return null
         } finally {
             gate.release()
         }
     }
 
-    private fun photosLocked(context: Context, artist: String): List<File> {
-        val dir = CacheStore.dir(context, "artista-v8")
+    private fun photosLocked(context: Context, artist: String, identity: ArtistIdentity): List<File> {
+        val dir = CacheStore.dir(context, "artista-v9")
         val key = hash(normalize(artist))
         val marker = File(dir, "$key.ok")
         val cached = (0..5).map { File(dir, "$key-$it.jpg") }.filter { it.exists() && it.length() > 8000 }
@@ -290,60 +543,17 @@ object ArtistArt {
             return cached
         }
 
+        // Galeria so de fontes confirmadas pela discografia local,
+        // cada uma por si: TheAudioDB confirmado entrega as
+        // fanarts, Deezer confirmado entrega a quadrada oficial.
+        // Fonte com homonimo nao confirmado nao entra, mesmo que a
+        // outra tenha confirmado.
+        val (audioDb, audioDbResponded) = audioDbPick(artist, identity)
+        val (deezer, deezerResponded) = deezerPick(artist, identity)
+        val responded = audioDbResponded || deezerResponded
         val urls = mutableListOf<String>()
-        var responded = false
-        // TheAudioDB, chave gratuita atual documentada por eles (123).
-        // A antiga chave 2 responde 404 hoje: era por isso que so
-        // vinha a foto unica do Deezer e a galeria nao girava.
-        for (variant in nameVariants(artist)) {
-        val result = httpGet("https://www.theaudiodb.com/api/v1/json/123/search.php?s=${enc(variant)}")
-        responded = responded || result.responded
-        result.body?.let { body ->
-            try {
-                val artists = JSONObject(body).optJSONArray("artists")
-                if (artists != null) {
-                    for (i in 0 until artists.length()) {
-                        val a = artists.getJSONObject(i)
-                        if (!sameArtist(a.optString("strArtist"), artist)) continue
-                        // Fanart, thumb, wide thumb e banner oficiais:
-                        // a selecao abaixo fica so com horizontal e
-                        // quadrada de qualidade. Clearart e recorte com
-                        // transparencia, nao entra.
-                        for (field in listOf(
-                            "strArtistFanart", "strArtistFanart2", "strArtistFanart3",
-                            "strArtistFanart4", "strArtistThumb",
-                            "strArtistWideThumb", "strArtistBanner"
-                        )) {
-                            a.optString(field).takeIf { it.startsWith("http") }?.let { urls += it }
-                        }
-                        break
-                    }
-                }
-            } catch (_: Exception) {}
-        }
-        if (urls.isNotEmpty()) break
-        }
-        // Deezer, foto oficial em 1000x1000, tambem pelas variacoes
-        // de nome: uma imagem so, mas oficial e quadrada.
-        for (variant in nameVariants(artist)) {
-        val before = urls.size
-        val result = httpGet("https://api.deezer.com/search/artist?q=${enc(variant)}&limit=5")
-        responded = responded || result.responded
-        result.body?.let { body ->
-            try {
-                val data = JSONObject(body).optJSONArray("data")
-                if (data != null) {
-                    var best: JSONObject? = null
-                    for (i in 0 until data.length()) {
-                        val item = data.getJSONObject(i)
-                        if (sameArtist(item.optString("name"), artist)) { best = item; break }
-                    }
-                    best?.optString("picture_xl")?.takeIf { it.startsWith("http") }?.let { urls += it }
-                }
-            } catch (_: Exception) {}
-        }
-        if (urls.size > before) break
-        }
+        audioDb?.urls?.let { urls += it }
+        deezer?.pictureXl?.let { urls += it }
 
         // So oficial, sem completar com Wikipedia ou Commons quando ha
         // poucas: melhor uma foto oficial girando devagar, ou a capa
@@ -358,8 +568,8 @@ object ArtistArt {
         // Uma galeria so, horizontal e quadrada, para as duas
         // orientacoes: a foto preenche a tela com Crop e o
         // deslocamento percorre a parte cortada. Cache novo
-        // artista-v8 descarta as fotos recomprimidas e de baixa
-        // resolucao guardadas antes. Havendo pelo menos tres em alta
+        // artista-v9 descarta as fotos guardadas antes do filtro
+        // de identidade, inclusive a pessoa errada ja baixada. Havendo pelo menos tres em alta
         // qualidade, so elas giram: menos foto, mas nitida em tela
         // cheia. Sem nenhuma horizontal ou quadrada oficial, guarda
         // as melhores que houver para o reprodutor nao ficar sem foto.
@@ -384,7 +594,9 @@ object ArtistArt {
             try { marker.writeText(System.currentTimeMillis().toString()) } catch (_: Exception) {}
         }
         if (files.isNotEmpty()) CacheStore.prune(context)
-        return files.ifEmpty { cached }
+        // Sem rede, a galeria ja confirmada neste cache continua.
+        // Fonte respondeu e nada confirmou: vazio, sem foto errada.
+        return files.ifEmpty { if (responded) emptyList() else cached }
     }
 }
 

@@ -1039,6 +1039,12 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
     }
 
     val currentSong = remember(songs, pb.currentId) { songs.firstOrNull { it.id == pb.currentId } }
+    // Identidade local para conferir a foto do artista contra a
+    // discografia da biblioteca, nao so pelo nome.
+    val playerIdentity = remember(songs, currentSong?.artist) {
+        currentSong?.let { artistIdentity(it.artist, songs) }
+            ?: ArtistIdentity(emptyList(), emptyList(), emptyList())
+    }
     // Tocadas recentemente sao gravadas no servico, em
     // onMediaItemTransition, inclusive com a tela apagada.
     val recentSongs = remember(songs, recents) {
@@ -1414,6 +1420,7 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
             )
             PlayerScreen(
                 song = currentSong,
+                identity = playerIdentity,
                 pb = pb,
                 showPhotos = config.photos,
                 lyricsEnabled = config.lyrics,
@@ -1813,7 +1820,7 @@ private fun SettingsScreen(
                         },
                         fontSize = 34.sp, letterSpacing = (-1.19).sp, fontFamily = EmeryFont
                     )
-                    Text("Versão 0.3.23", color = c.muted, fontSize = 13.5.sp, fontWeight = FontWeight.Medium, fontFamily = EmeryFont, modifier = Modifier.padding(top = 10.dp))
+                    Text("Versão 0.3.24", color = c.muted, fontSize = 13.5.sp, fontWeight = FontWeight.Medium, fontFamily = EmeryFont, modifier = Modifier.padding(top = 10.dp))
                 }
             }
         }
@@ -2280,6 +2287,7 @@ private fun HomeScreen(
                             ) {
                                 ArtistPhoto(
                                     artist,
+                                    songs,
                                     Modifier.fillMaxWidth().aspectRatio(1f)
                                         .clip(CircleShape)
                                 )
@@ -2360,11 +2368,12 @@ private fun HomeScreen(
     }
 }
 @Composable
-private fun ArtistPhoto(artist: String, modifier: Modifier = Modifier) {
+private fun ArtistPhoto(artist: String, songs: List<Song>, modifier: Modifier = Modifier) {
     val context = LocalContext.current
-    val photo by produceState<File?>(null, artist) {
+    val identity = remember(songs, artist) { artistIdentity(artist, songs) }
+    val photo by produceState<File?>(null, artist, identity) {
         value = null
-        value = withContext(Dispatchers.IO) { ArtistArt.thumb(context, artist) }
+        value = withContext(Dispatchers.IO) { ArtistArt.thumb(context, artist, identity) }
     }
     Box(modifier = modifier.background(ThemeState.colors.card), contentAlignment = Alignment.Center) {
         val thumb = photo
@@ -2446,6 +2455,7 @@ private fun ArtistsScreen(songs: List<Song>, onArtist: (String) -> Unit) {
                 Column(modifier = Modifier.tap { onArtist(artist) }) {
                     ArtistPhoto(
                         artist,
+                        songs,
                         Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(18.dp))
                     )
                     Text(artist, color = ThemeState.colors.text, fontWeight = FontWeight.Bold, fontSize = 15.5.sp, letterSpacing = (-0.19).sp, fontFamily = EmeryFont, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 11.dp))
@@ -2537,20 +2547,21 @@ private fun ArtistScreen(
         songs.filter { it.artist == name }.distinctBy { it.id }
             .sortedWith(compareBy<Song> { order[it.albumKey] ?: 0 }.thenBy { it.track })
     }
+    val identity = remember(songs, name) { artistIdentity(name, songs) }
     // Foto e biografia nunca derrubam a pagina: erro vira ausencia.
     val photos by produceState<List<File>>(
         try { ArtistArt.cachedPhotos(context, name) } catch (_: Exception) { emptyList() },
-        name
+        name, identity
     ) {
         value = try { ArtistArt.cachedPhotos(context, name) } catch (_: Exception) { emptyList() }
         value = try {
-            withContext(Dispatchers.IO) { ArtistArt.photos(context, name) }
+            withContext(Dispatchers.IO) { ArtistArt.photos(context, name, identity) }
         } catch (_: Exception) { value }
     }
-    val mainPhoto by produceState<File?>(null, name) {
+    val mainPhoto by produceState<File?>(null, name, identity) {
         value = null
         value = try {
-            withContext(Dispatchers.IO) { ArtistArt.thumb(context, name) }
+            withContext(Dispatchers.IO) { ArtistArt.thumb(context, name, identity) }
         } catch (_: Exception) { null }
     }
     val hero = mainPhoto ?: photos.firstOrNull()
@@ -2828,7 +2839,7 @@ private fun AlbumScreen(
                         .padding(start = 5.dp, end = 13.dp, top = 5.dp, bottom = 5.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    ArtistPhoto(first.artist, Modifier.size(30.dp).clip(CircleShape))
+                    ArtistPhoto(first.artist, songs, Modifier.size(30.dp).clip(CircleShape))
                     Spacer(Modifier.size(9.dp))
                     Text(first.artist, color = ThemeState.colors.text, fontSize = 15.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.15).sp, fontFamily = EmeryFont)
                     Spacer(Modifier.size(6.dp))
@@ -3494,6 +3505,7 @@ private fun OutlineSkip(next: Boolean, modifier: Modifier = Modifier, color: Col
 @Composable
 private fun PlayerScreen(
     song: Song,
+    identity: ArtistIdentity,
     pb: PlaybackState,
     showPhotos: Boolean,
     lyricsEnabled: Boolean,
@@ -3527,12 +3539,12 @@ private fun PlayerScreen(
     }
     val photos by produceState<List<File>>(
         if (showPhotos) ArtistArt.cachedPhotos(context, song.artist) else emptyList(),
-        song.artist, showPhotos
+        song.artist, showPhotos, identity
     ) {
         // Foto do artista anterior sai na hora: primeiro o cache do
         // artista novo, ou vazio, e so depois a busca.
         value = if (showPhotos) ArtistArt.cachedPhotos(context, song.artist) else emptyList()
-        value = if (showPhotos) withContext(Dispatchers.IO) { ArtistArt.photos(context, song.artist) }
+        value = if (showPhotos) withContext(Dispatchers.IO) { ArtistArt.photos(context, song.artist, identity) }
         else emptyList()
     }
     var interfaceVisible by remember(song.id) { mutableStateOf(true) }

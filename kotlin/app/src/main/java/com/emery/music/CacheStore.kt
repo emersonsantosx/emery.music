@@ -23,7 +23,11 @@ object CacheStore {
 
     /** Pastas gerenciadas dentro do cache do Android. */
     private val MANAGED = listOf(
-        "artista-v8", "artista-v7", "artista-thumb-v6", "capas-pasta",
+        // artista-v9 e artista-thumb-v7 sao os caches com filtro de
+        // identidade; os anteriores ficam gerenciados so para a
+        // limpeza apagar as fotos erradas ja baixadas.
+        "artista-v9", "artista-v8", "artista-v7",
+        "artista-thumb-v7", "artista-thumb-v6", "capas-pasta",
         "letra-v1", "sobre-v2", "rostos-v1"
     )
 
@@ -94,7 +98,7 @@ object CacheStore {
         val prefs = context.getSharedPreferences("emery", Context.MODE_PRIVATE)
         if (prefs.getBoolean("cache-v1-migrado", false)) return
         try {
-            val move = listOf("artista-thumb-v6", "capas-pasta", "letra-v1", "sobre-v2", "rostos-v1")
+            val move = listOf("artista-thumb-v7", "capas-pasta", "letra-v1", "sobre-v2", "rostos-v1")
             for (name in move) {
                 moveDir(File(context.filesDir, name), File(context.cacheDir, name))
             }
