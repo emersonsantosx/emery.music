@@ -484,15 +484,33 @@ internal fun LyricsView(
             }
         }
     }
+    // Quando cada linha vira a atual. Nao e so o tempo que a fonte
+    // marca para a linha: medido nos dados reais de 12 musicas da
+    // Paxsenix, em 50 de 683 trocas a proxima linha comeca antes de
+    // a anterior terminar de cantar, mediana de 266ms e maximo de
+    // 1708ms, e a troca pelo tempo da linha punha a proxima ja
+    // iluminando com o cantor ainda na anterior, como o Emerson
+    // relatou. A linha atual segura ate o canto principal dela
+    // terminar e a proxima so entra quando o canto dela comeca,
+    // pelo tempo da primeira palavra. A espera tem teto de 700ms,
+    // o percentil 90 das sobreposicoes medidas: sobreposicao maior
+    // que isso e nota segurada ou eco por cima do verso seguinte,
+    // e segurar tudo atrasaria a linha nova ja cantada. Nas trocas
+    // sem sobreposicao, a grande maioria, nada muda.
+    val activationMs = remember(displayLines) {
+        lyricActivationMs(displayLines ?: emptyList())
+    }
     // So muda quando a linha muda: a posicao quadro a quadro nao
     // redesenha a lista.
-    val currentIndex by remember(displayLines, framePosition) {
+    val currentIndex by remember(displayLines, activationMs, framePosition) {
         derivedStateOf {
             val list = displayLines ?: return@derivedStateOf -1
             val pos = framePosition.value
             var index = -1
-            for ((i, line) in list.withIndex()) {
-                if (line.timeMs <= pos) index = i else break
+            for (i in list.indices) {
+                if (activationMs.getOrElse(i) { list[i].timeMs } <= pos) {
+                    index = i
+                } else break
             }
             index
         }
@@ -779,7 +797,14 @@ internal fun LyricsView(
                                 } else {
                                     manual = true
                                     manualToken++
-                                    onSeek(line.timeMs + 10)
+                                    // Pula para onde a linha vira a
+                                    // atual: pelo tempo cru da fonte,
+                                    // linha sobreposta a anterior
+                                    // ainda nao seria a atual depois
+                                    // do toque.
+                                    onSeek(
+                                        activationMs.getOrElse(index) { line.timeMs } + 10
+                                    )
                                     launchScroll(index, force = true)
                                 }
                             }
@@ -860,6 +885,42 @@ internal class LyricBlock(
     val smallMain: Boolean = false
 )
 
+/**
+ * Instante em que cada linha vira a atual, pelo canto e nao so
+ * pelo tempo da linha. Comeco do canto e a primeira palavra
+ * principal marcada pela fonte, que as vezes vem depois do tempo
+ * da linha, e fim do canto e o fim da ultima palavra principal.
+ * Vocal de fundo nao segura a troca: ele costuma seguir cantando
+ * por cima do verso seguinte, mais de um segundo em Welcome to
+ * the Jungle, e segurar por ele atrasaria a linha nova. Linha de
+ * pontinhos e linha so por linha, sem palavra marcada, entram
+ * pelo tempo que tem. O resultado nunca anda para tras.
+ */
+internal fun lyricActivationMs(lines: List<LyricLine>): List<Long> {
+    val out = mutableListOf<Long>()
+    var previousSingEnd = 0L
+    for (line in lines) {
+        val mainWords = line.words.filter { !it.backing && it.startMs >= 0 }
+        val anyWords = line.words.filter { it.startMs >= 0 }
+        val singStart = (mainWords.firstOrNull() ?: anyWords.firstOrNull())
+            ?.startMs ?: line.timeMs
+        var activation = maxOf(line.timeMs, singStart)
+        if (previousSingEnd > activation) {
+            activation = minOf(previousSingEnd, activation + 700L)
+        }
+        activation = maxOf(activation, out.lastOrNull() ?: 0L)
+        out += activation
+        val singEnd = (mainWords.ifEmpty { anyWords })
+            .maxOfOrNull { it.endMs } ?: 0L
+        // Pontinhos nao cantam: depois deles a proxima entra pelo
+        // proprio comeco, sem herdar espera da linha de antes.
+        previousSingEnd = if (line.text.isBlank() && line.words.isEmpty()) {
+            0L
+        } else singEnd
+    }
+    return out
+}
+
 internal fun buildLyricBlocks(lines: List<LyricLine>): List<LyricBlock> {
     return lines.mapIndexed { index, line ->
         val lineEnd = when {
@@ -906,13 +967,20 @@ internal fun lyricLetters(
     if (words.isEmpty()) return emptyList()
     val timed = words.any { it.startMs >= 0 }
     // Sem tempo de palavra, reparte o tempo da linha pelas palavras
-    // pelo tamanho, como na previa. O fundo sem tempo entra
-    // cantando ainda durante a principal e termina com ela.
+    // pelo tamanho, nos valores da previa aprovada: a luz comeca
+    // 120ms depois do tempo da linha e percorre 88% do intervalo
+    // dela. Antes comecava no tempo cru da linha e ia ate quase a
+    // proxima, iluminando a frente da voz nas fontes so por linha.
+    // O fundo sem tempo entra cantando ainda durante a principal e
+    // termina com ela, como ja era.
     val synthStart = if (backing) {
         lineStartMs + ((lineEndMs - lineStartMs) * 0.55f).toLong()
-    } else lineStartMs
-    val synthEnd = (lineEndMs - if (backing) 150 else 250)
-        .coerceAtLeast(synthStart + 200)
+    } else lineStartMs + 120L
+    val synthEnd = if (backing) {
+        lineEndMs - 150L
+    } else {
+        lineStartMs + ((lineEndMs - lineStartMs) * 0.88f).toLong()
+    }.coerceAtLeast(synthStart + 200)
     val totalWeight = words.sumOf { it.text.length + 1.6 }
     var cursor = synthStart.toFloat()
     val letters = mutableListOf<LyricLetter>()
@@ -1079,9 +1147,12 @@ internal fun LyricLettersText(
     val isCurrent = state == 1
     // Letra que vem em cinza legivel, cantada em branco puro. Sem
     // gradiente varrendo a frase ou a palavra: cada letra clareia
-    // no seu proprio tempo, com borda macia entre vizinhas, um
-    // instante antes e um instante depois, sem corte seco e sem
-    // preenchimento karaoke continuo.
+    // a partir do instante em que comeca a ser cantada, nunca
+    // antes. Antes a rampa comecava ate 90ms antes da letra e a
+    // luz andava a frente da voz, parte do adiantamento que o
+    // Emerson sentiu. A rampa dura o tempo da letra, no minimo
+    // 120ms para letra curta nao acender em corte seco, e termina
+    // depois dela, como rastro, sem preenchimento karaoke.
     val base = if (contrast) 0.58f else 0.42f
     Text(
         buildAnnotatedString {
@@ -1110,18 +1181,16 @@ internal fun LyricLettersText(
                 val alpha = when {
                     !isCurrent -> 0.85f
                     else -> {
-                        val feather = minOf(
-                            90f,
-                            (letter.endMs - letter.startMs).toFloat() * 0.85f
+                        val ramp = maxOf(
+                            120f,
+                            (letter.endMs - letter.startMs).toFloat()
                         )
                         when {
-                            positionMs <= letter.startMs - feather -> base
-                            positionMs >= letter.endMs + feather -> 1f
+                            positionMs <= letter.startMs -> base
+                            positionMs >= letter.startMs + ramp -> 1f
                             else -> {
                                 val p = lyricSmooth(
-                                    (positionMs - (letter.startMs - feather)) /
-                                        ((letter.endMs - letter.startMs).toFloat() +
-                                            feather * 2f)
+                                    (positionMs - letter.startMs) / ramp
                                 )
                                 // Palavra longa segurada ganha so um
                                 // brilho suave na letra que acende,
