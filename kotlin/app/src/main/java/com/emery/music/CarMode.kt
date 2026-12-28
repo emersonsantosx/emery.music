@@ -37,6 +37,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
@@ -838,9 +839,12 @@ internal fun CarModeScreen(
             }
         }
 
-        // Fila simplificada lateral: atual em destaque, a seguir
-        // marcada, linhas grandes, Aleatorio e Repetir no topo e
-        // Fechar grande embaixo.
+        // Fila simplificada lateral, igual a folha normal: as que
+        // ja tocaram acima da atual, apagadas, atual em destaque,
+        // proximas abaixo e a seguir marcada. Linhas grandes,
+        // Aleatorio e Repetir no topo e Fechar grande embaixo.
+        // Sem reordenar nem remover aqui: no carro, alvo grande e
+        // gesto simples mandam, editar a fila fica na folha normal.
         AnimatedVisibility(
             visible = queueOpen,
             enter = fadeIn(tween(260)),
@@ -891,22 +895,39 @@ internal fun CarModeScreen(
                             ) { onRepeat() }
                         }
                         val currentIndex = queue.indexOfFirst { it.id == song.id }
-                        val visibleQueue = if (currentIndex >= 0) {
-                            queue.drop(currentIndex)
-                        } else queue
+                        // Abre com a anterior visivel acima da atual,
+                        // como na folha normal, e acompanha a virada
+                        // de faixa com a fila aberta.
+                        val queueListState = rememberLazyListState(
+                            initialFirstVisibleItemIndex =
+                                (currentIndex - 1).coerceAtLeast(0)
+                        )
+                        LaunchedEffect(queueOpen, song.id) {
+                            if (queueOpen && currentIndex >= 0) {
+                                queueListState.animateScrollToItem(
+                                    (currentIndex - 1).coerceAtLeast(0)
+                                )
+                            }
+                        }
                         LazyColumn(
+                            state = queueListState,
                             modifier = Modifier.weight(1f),
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                             contentPadding = PaddingValues(bottom = 2.dp)
                         ) {
                             itemsIndexed(
-                                visibleQueue,
+                                queue,
                                 key = { _, item -> item.id }
                             ) { index, item ->
-                                val current = item.id == song.id
+                                val current = index == currentIndex
+                                val previous = currentIndex >= 0 && index < currentIndex
                                 Row(
                                     modifier = Modifier.fillMaxWidth()
                                         .height(66.dp)
+                                        // Ja passou: apagada a 45%,
+                                        // igual a folha normal, mas
+                                        // continua tocavel.
+                                        .alpha(if (previous) 0.45f else 1f)
                                         .clip(RoundedCornerShape(20.dp))
                                         .background(
                                             if (current) Color(0xFF4DA3FF).copy(alpha = 0.22f)
@@ -963,7 +984,7 @@ internal fun CarModeScreen(
                                     val stateLabel = when {
                                         current && pb.playing -> "Tocando"
                                         current -> "Pausada"
-                                        index == 1 -> "A seguir"
+                                        index == currentIndex + 1 -> "A seguir"
                                         else -> ""
                                     }
                                     if (stateLabel.isNotEmpty()) {
