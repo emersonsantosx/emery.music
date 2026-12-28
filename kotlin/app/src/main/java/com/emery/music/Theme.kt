@@ -532,6 +532,14 @@ internal fun Modifier.tap(enabled: Boolean = true, onClick: () -> Unit): Modifie
  */
 internal object FloatingPressState {
     var requested by mutableStateOf(false)
+
+    // Saida do cartao ja comecou: o fundo le isto para desfazer o
+    // desfoque junto com o cartao, nos mesmos 200ms da saida dele.
+    // Sem isto o blur so comecava a voltar depois que o cartao ja
+    // tinha sumido, e ainda levava os 450ms da entrada, entao a
+    // tela ficava desfocada um tempinho depois de fechar.
+    var closing by mutableStateOf(false)
+        private set
     var anchor by mutableStateOf<Rect?>(null)
     var pointer by mutableStateOf<Offset?>(null)
     var gestureActive by mutableStateOf(false)
@@ -586,6 +594,7 @@ internal object FloatingPressState {
         this.dragThresholdPx = dragThresholdPx
         dragArmed = false
         gestureActive = true
+        closing = false
         requested = true
         releaseBaseSerial = releaseSerial
         consumedReleaseSerial = releaseSerial
@@ -598,6 +607,7 @@ internal object FloatingPressState {
         dragOrigin = null
         dragArmed = false
         gestureActive = false
+        closing = false
         requested = true
         releaseBaseSerial = releaseSerial
         consumedReleaseSerial = releaseSerial
@@ -616,8 +626,13 @@ internal object FloatingPressState {
         consumedReleaseSerial = serial
     }
 
+    fun beginClosing() {
+        closing = true
+    }
+
     fun clearRequest() {
         requested = false
+        closing = false
         anchor = null
         pointer = null
         pointerId = null

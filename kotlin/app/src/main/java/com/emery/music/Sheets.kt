@@ -574,6 +574,9 @@ internal fun FloatingOptionsOverlay(
     fun closeThen(action: () -> Unit) {
         if (closing) return
         closing = true
+        // Avisa o fundo no mesmo instante: o blur e a escala voltam
+        // junto com a saida do cartao, sem esperar ele sumir.
+        FloatingPressState.beginClosing()
         scope.launch {
             delay(200)
             FloatingPressState.clearRequest()

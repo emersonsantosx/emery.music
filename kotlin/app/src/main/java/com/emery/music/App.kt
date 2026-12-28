@@ -1299,19 +1299,28 @@ internal fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
     // como na previa aprovada, e a barra de baixo apaga e desce.
     // Abaixo do Android 12 o desfoque nao existe e fica so o veu
     // escuro da previa, como ja acontece nas letras e na foto.
+    // Fechando ja conta como fechado para o fundo: o blur, a escala
+    // e a barra voltam nos mesmos 200ms da saida do cartao, junto
+    // com ele, sem atraso depois que ele some. A entrada continua
+    // como aprovada, 450ms no fundo e 350ms na barra.
     val floatingOpen = FloatingPressState.requested &&
+        !FloatingPressState.closing &&
         (optionsSong != null || blockOptions != null)
     val backdropBlur by animateFloatAsState(
-        if (floatingOpen) 20f else 0f, tween(450), label = "flutuante-fundo"
+        if (floatingOpen) 20f else 0f,
+        tween(if (floatingOpen) 450 else 200), label = "flutuante-fundo"
     )
     val backdropScale by animateFloatAsState(
-        if (floatingOpen) 0.965f else 1f, tween(450), label = "flutuante-escala"
+        if (floatingOpen) 0.965f else 1f,
+        tween(if (floatingOpen) 450 else 200), label = "flutuante-escala"
     )
     val dockAlpha by animateFloatAsState(
-        if (floatingOpen) 0.35f else 1f, tween(350), label = "flutuante-barra"
+        if (floatingOpen) 0.35f else 1f,
+        tween(if (floatingOpen) 350 else 200), label = "flutuante-barra"
     )
     val dockOffset by animateFloatAsState(
-        if (floatingOpen) 8f else 0f, tween(450), label = "flutuante-barra-desce"
+        if (floatingOpen) 8f else 0f,
+        tween(if (floatingOpen) 450 else 200), label = "flutuante-barra-desce"
     )
 
     Box(
