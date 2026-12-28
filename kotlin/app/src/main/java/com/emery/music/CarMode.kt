@@ -314,8 +314,37 @@ internal fun CarModeScreen(
     val latestControlsVisible by rememberUpdatedState(controlsVisible)
     val latestSwipeAnimating by rememberUpdatedState(swipeAnimating)
 
+    // Navegar na musica segurando dois segundos e arrastando,
+    // igual ao reprodutor: arma fora dos botoes do topo e do
+    // painel de controles, as mesmas zonas excluidas do gesto do
+    // carro, e com a fila fechada. A musica continua tocando
+    // durante o arrasto e so busca ao soltar, sem virar volume
+    // nem troca de musica no caminho.
+    val scrubState = remember(song.id) { LongPressScrubState() }
+    val latestScrubActive by rememberUpdatedState(scrubState.active)
+
     BoxWithConstraints(
         modifier = Modifier.fillMaxSize().background(Color(0xFF0A0E16))
+            .longPressScrub(
+                state = scrubState,
+                canArm = { pos, width, height ->
+                    val xDp = pos.x / density.density
+                    val yDp = pos.y / density.density
+                    val widthDp = width / density.density
+                    val heightDp = height / density.density
+                    !queueOpen && !swipeAnimating &&
+                        !(controlsVisible &&
+                            ((yDp < 82f && xDp > widthDp - 280f) ||
+                                (xDp > widthDp * 0.50f &&
+                                    yDp > heightDp - 158f)))
+                },
+                durationMs = {
+                    if (pb.durationMs > 0) pb.durationMs else song.durationMs
+                },
+                positionMs = { pb.positionMs },
+                onActivate = { showControls() },
+                onSeek = { showControls(); onSeek(it) }
+            )
             .pointerInput(Unit) {
                 val touchSlopPx = viewConfiguration.touchSlop
                 awaitPointerEventScope {
@@ -333,6 +362,19 @@ internal fun CarModeScreen(
                         val heightDp = size.height / density.density
                         val xDp = change.position.x / density.density
                         val yDp = change.position.y / density.density
+                        // Navegacao armada: o arrasto e dela, nao
+                        // vira volume nem troca de musica. Soltar
+                        // ela ja consome e busca antes daqui, e o
+                        // toque longo nao cai no ocultar.
+                        if (latestScrubActive) {
+                            if (!change.pressed) {
+                                downId = null
+                                axis = null
+                                excluded = false
+                                consumeFromDown = false
+                            }
+                            continue
+                        }
                         when {
                             change.pressed && !change.previousPressed -> {
                                 downId = change.id.value
@@ -791,7 +833,8 @@ internal fun CarModeScreen(
             ) {
                 Text(
                     "Deslize para cima e para baixo: volume. " +
-                        "Para os lados: trocar de música.",
+                        "Para os lados: trocar de música. " +
+                        "Segure dois segundos e arraste: navegar na música.",
                     color = Color.White, fontSize = 15.sp,
                     fontWeight = FontWeight.Bold, fontFamily = EmeryFont
                 )
@@ -851,6 +894,12 @@ internal fun CarModeScreen(
                 )
             }
         }
+
+        LongPressScrubHud(
+            state = scrubState,
+            durationMs = if (pb.durationMs > 0) pb.durationMs
+                else song.durationMs
+        )
 
         // Fila simplificada lateral, igual a folha normal: as que
         // ja tocaram acima da atual, apagadas, atual em destaque,

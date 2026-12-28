@@ -331,6 +331,14 @@ internal fun PlayerScreen(
         targetValue = if (lyricsOpen) 1f else 0f,
         animationSpec = tween(650), label = "fundo-letra"
     )
+    // Navegar na musica segurando dois segundos e arrastando, nos
+    // dois temas e com a letra aberta: arma na area principal,
+    // foto, capa e linhas da letra, fora do cabecalho e da coluna
+    // de controles, onde botoes e barra ja tem o toque deles. A
+    // musica continua tocando durante o arrasto e so busca ao
+    // soltar. Trocar de musica no meio descarta o gesto junto.
+    val scrubState = remember(song.id) { LongPressScrubState() }
+    val scrubDensity = LocalDensity.current.density
     // Minimizar arrastando para baixo, do topo ou da foto: o cartao
     // segue o dedo com a velocidade do gesto, encolhe, arredonda e
     // ganha sombra enquanto mini player e barra reaparecem atras com
@@ -411,6 +419,30 @@ internal fun PlayerScreen(
 
     Box(
         modifier = Modifier.fillMaxSize()
+            .longPressScrub(
+                state = scrubState,
+                canArm = { pos, width, height ->
+                    val topLimit = headerHeightPx + 44f * scrubDensity
+                    val bottomLimit = if (controlsHeightPx > 0) {
+                        height - controlsHeightPx
+                    } else (height * 0.78f).toInt()
+                    pos.y > topLimit && pos.y < bottomLimit &&
+                        // Classico no paisagem: controles moram a
+                        // direita, a navegacao arma na capa e no
+                        // fundo a esquerda deles.
+                        !(classicTheme && playerLandscape && !lyricsOpen &&
+                            pos.x > width * 0.46f)
+                },
+                durationMs = {
+                    if (pb.durationMs > 0) pb.durationMs else song.durationMs
+                },
+                positionMs = { pb.positionMs },
+                onActivate = {
+                    userTouched()
+                    if (!lyricsOpen && !classicTheme) interfaceVisible = true
+                },
+                onSeek = { userTouched(); onSeek(it) }
+            )
             .graphicsLayer {
                 val offset = dragY.value + enterY.value
                 translationY = offset
@@ -996,6 +1028,11 @@ internal fun PlayerScreen(
                     }
             )
         }
+        LongPressScrubHud(
+            state = scrubState,
+            durationMs = if (pb.durationMs > 0) pb.durationMs
+                else song.durationMs
+        )
     }
 }
 

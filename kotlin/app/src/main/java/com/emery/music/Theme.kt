@@ -152,6 +152,9 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.ui.zIndex
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -848,6 +851,277 @@ internal fun Modifier.press(
                 pressed = false
             }
         }
+}
+
+/**
+ * Navegar na musica pressionando por dois segundos e arrastando,
+ * pedido do Emerson: tocar na tela, segurar dois segundos e
+ * arrastar para os lados escolhe a parte da musica, para frente
+ * arrastando para a direita e para tras para a esquerda. A musica
+ * nao para enquanto arrasta, continua tocando de onde estava, e
+ * so ao soltar vai para a parte escolhida. O indicador de vidro
+ * mostra o tempo alvo, a diferenca e a barra acompanhando o dedo.
+ *
+ * O gesto so observa na passagem inicial e nao consome nada antes
+ * de armar: toque curto continua ocultando e mostrando, arrasto
+ * que comeca antes dos dois segundos continua sendo o gesto de
+ * sempre, minimizar no reprodutor, volume e troca de musica no
+ * carro e rolagem da letra. Depois de armar ele consome o resto
+ * do toque, entao soltar nao oculta, nao pula de linha da letra
+ * nem troca de musica. Quem chama decide onde pode armar, fora
+ * dos botoes e da barra de progresso, que ja tem o arrasto dela.
+ * Segundo dedo cancela sem buscar, igual a soltar fora do gesto.
+ */
+internal class LongPressScrubState {
+    var active by mutableStateOf(false)
+    var targetMs by mutableLongStateOf(0L)
+    var startMs by mutableLongStateOf(0L)
+}
+
+@Composable
+internal fun Modifier.longPressScrub(
+    state: LongPressScrubState,
+    canArm: (Offset, Int, Int) -> Boolean,
+    durationMs: () -> Long,
+    positionMs: () -> Long,
+    onActivate: () -> Unit,
+    onSeek: (Long) -> Unit
+): Modifier {
+    val feedback = LocalHapticFeedback.current
+    val currentCanArm by rememberUpdatedState(canArm)
+    val currentDuration by rememberUpdatedState(durationMs)
+    val currentPosition by rememberUpdatedState(positionMs)
+    val currentOnActivate by rememberUpdatedState(onActivate)
+    val currentOnSeek by rememberUpdatedState(onSeek)
+    return this.pointerInput(state) {
+        awaitPointerEventScope {
+            var downId: PointerId? = null
+            var downPos = Offset.Zero
+            var downWallMs = 0L
+            var candidate = false
+            var blocked = false
+            fun activate() {
+                val duration = currentDuration()
+                if (duration <= 0L) {
+                    candidate = false
+                    return
+                }
+                // A musica seguiu tocando durante os dois segundos:
+                // a navegacao parte de onde ela esta agora, nao de
+                // onde estava quando o dedo encostou.
+                state.startMs = currentPosition().coerceIn(0L, duration)
+                state.targetMs = state.startMs
+                state.active = true
+                feedback.performHapticFeedback(HapticFeedbackType.LongPress)
+                currentOnActivate()
+            }
+            while (true) {
+                // Dedo parado nao gera evento: sem o prazo, os dois
+                // segundos so seriam percebidos no primeiro
+                // movimento depois deles.
+                val event = if (candidate && !state.active) {
+                    val remaining = 2000L -
+                        (System.currentTimeMillis() - downWallMs)
+                    withTimeoutOrNull(remaining.coerceAtLeast(1L)) {
+                        awaitPointerEvent(PointerEventPass.Initial)
+                    }
+                } else {
+                    awaitPointerEvent(PointerEventPass.Initial)
+                }
+                if (event == null) {
+                    if (candidate && !state.active) activate()
+                    continue
+                }
+                if (blocked) {
+                    event.changes.forEach { it.consume() }
+                    if (event.changes.none { it.pressed }) blocked = false
+                    continue
+                }
+                // Segundo dedo: cancela a navegacao sem buscar e
+                // espera todos soltarem para nao armar de novo no
+                // mesmo toque.
+                if (downId != null &&
+                    event.changes.any { it.pressed && it.id != downId }
+                ) {
+                    if (state.active) {
+                        state.active = false
+                        event.changes.forEach { it.consume() }
+                    }
+                    candidate = false
+                    downId = null
+                    blocked = true
+                    continue
+                }
+                val change = event.changes.firstOrNull { it.id == downId }
+                    ?: event.changes.firstOrNull()
+                    ?: continue
+                when {
+                    change.pressed && !change.previousPressed -> {
+                        if (downId == null) {
+                            downId = change.id
+                            downPos = change.position
+                            downWallMs = System.currentTimeMillis()
+                            candidate = currentDuration() > 0L &&
+                                currentCanArm(
+                                    change.position, size.width, size.height
+                                )
+                        }
+                    }
+                    change.pressed && change.id == downId -> {
+                        if (state.active) {
+                            change.consume()
+                            val duration = currentDuration()
+                            if (duration > 0L) {
+                                // 360dp de arrasto atravessam a
+                                // musica inteira, no retrato e no
+                                // paisagem do carro: preciso o
+                                // bastante para escolher a parte e
+                                // curto o bastante para chegar ao
+                                // comeco ou ao fim sem soltar.
+                                val dxDp = (change.position.x - downPos.x) /
+                                    density
+                                state.targetMs = (
+                                    state.startMs +
+                                        (dxDp / 360f * duration).toLong()
+                                    ).coerceIn(0L, duration)
+                            }
+                        } else if (candidate) {
+                            if ((change.position - downPos).getDistance() >
+                                viewConfiguration.touchSlop
+                            ) {
+                                // Mexeu antes dos dois segundos: e
+                                // o gesto de sempre, sem consumir.
+                                candidate = false
+                            } else if (
+                                System.currentTimeMillis() - downWallMs >= 2000L
+                            ) {
+                                activate()
+                                if (state.active) change.consume()
+                            }
+                        }
+                    }
+                    !change.pressed && change.previousPressed &&
+                        change.id == downId -> {
+                        if (state.active) {
+                            change.consume()
+                            val target = state.targetMs
+                            state.active = false
+                            // Cancelamento do sistema nao busca:
+                            // so soltar de verdade vai para a parte.
+                            if (event.type == PointerEventType.Release) {
+                                currentOnSeek(target)
+                            }
+                        }
+                        candidate = false
+                        downId = null
+                    }
+                    !change.pressed && change.id == downId -> {
+                        state.active = false
+                        candidate = false
+                        downId = null
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** Indicador da navegacao: vidro no centro, igual ao volume do
+ *  carro, tempo alvo grande, diferenca para onde a musica esta e
+ *  barra acompanhando o dedo. Some suave ao soltar. */
+@Composable
+internal fun BoxScope.LongPressScrubHud(
+    state: LongPressScrubState,
+    durationMs: Long
+) {
+    val hudAlpha by animateFloatAsState(
+        targetValue = if (state.active) 1f else 0f,
+        animationSpec = tween(220), label = "navegar-musica"
+    )
+    if (hudAlpha > 0.01f) {
+        val fraction = if (durationMs > 0L) {
+            (state.targetMs.toFloat() / durationMs.toFloat())
+                .coerceIn(0f, 1f)
+        } else 0f
+        val delta = state.targetMs - state.startMs
+        Column(
+            modifier = Modifier.align(Alignment.Center)
+                .alpha(hudAlpha)
+                .graphicsLayer {
+                    val scale = 0.94f + 0.06f * hudAlpha
+                    scaleX = scale
+                    scaleY = scale
+                }
+                .width(248.dp)
+                .shadow(24.dp, RoundedCornerShape(26.dp), clip = false)
+                .clip(RoundedCornerShape(26.dp))
+                .background(Color(0xFF0A0D14).copy(alpha = 0.72f))
+                .border(
+                    1.dp, Color.White.copy(alpha = 0.24f),
+                    RoundedCornerShape(26.dp)
+                )
+                .padding(start = 20.dp, end = 20.dp, top = 18.dp, bottom = 16.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(
+                when {
+                    delta > 0L -> "+" + formatDuration(delta)
+                    delta < 0L -> "-" + formatDuration(-delta)
+                    else -> "Arraste para navegar"
+                },
+                color = TintState.accent,
+                fontSize = 14.sp, lineHeight = 14.sp,
+                fontWeight = FontWeight.Bold, fontFamily = EmeryFont
+            )
+            Text(
+                formatDuration(state.targetMs),
+                color = Color.White,
+                fontSize = 42.sp, lineHeight = 42.sp,
+                fontWeight = FontWeight.ExtraBold, fontFamily = EmeryFont
+            )
+            Box(
+                modifier = Modifier.fillMaxWidth().height(16.dp),
+                contentAlignment = Alignment.CenterStart
+            ) {
+                Box(
+                    modifier = Modifier.fillMaxWidth().height(6.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(Color.White.copy(alpha = 0.28f))
+                )
+                Box(
+                    modifier = Modifier.fillMaxWidth(fraction).height(6.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(TintState.accent)
+                )
+                Box(
+                    modifier = Modifier.fillMaxWidth(fraction).height(16.dp),
+                    contentAlignment = Alignment.CenterEnd
+                ) {
+                    Box(
+                        modifier = Modifier.size(14.dp).clip(CircleShape)
+                            .background(Color.White)
+                            .border(2.dp, TintState.accent, CircleShape)
+                    )
+                }
+            }
+            Row(modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    formatDuration(state.startMs),
+                    color = Color.White.copy(alpha = 0.62f),
+                    fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
+                    fontFamily = EmeryFont
+                )
+                Spacer(Modifier.weight(1f))
+                Text(
+                    formatDuration(durationMs),
+                    color = Color.White.copy(alpha = 0.62f),
+                    fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
+                    fontFamily = EmeryFont
+                )
+            }
+        }
+    }
 }
 
 /**
