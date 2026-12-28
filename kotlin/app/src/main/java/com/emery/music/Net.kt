@@ -19,7 +19,7 @@ import java.security.MessageDigest
 private class HttpResult(val body: String?, val responded: Boolean)
 
 private fun httpGet(
-    url: String, userAgent: String = "emery-music/0.3.44 (Android)"
+    url: String, userAgent: String = "emery-music/0.3.45 (Android)"
 ): HttpResult = try {
     val conn = URL(url).openConnection() as HttpURLConnection
     conn.connectTimeout = 10000
@@ -195,7 +195,7 @@ private fun downloadPhoto(
     val conn = URL(url).openConnection() as HttpURLConnection
     conn.connectTimeout = 10000
     conn.readTimeout = 20000
-    conn.setRequestProperty("User-Agent", "emery-music/0.3.44 (Android)")
+    conn.setRequestProperty("User-Agent", "emery-music/0.3.45 (Android)")
     val tmp = File(file.parentFile, file.name + ".tmp")
     conn.inputStream.use { input -> tmp.outputStream().use { input.copyTo(it) } }
     if (tmp.length() <= 8000) { tmp.delete(); return null }
@@ -1253,15 +1253,35 @@ object Biography {
     }
 }
 
-/** Palavra com tempo proprio, quando a fonte marca palavra por
- *  palavra. Vocal de fundo vem marcado e aparece menor, como no
- *  Apple Music. Sem tempo de palavra, a linha acende inteira. */
+/** Palavra ou silaba com tempo proprio, quando a fonte marca
+ *  palavra por palavra. Vocal de fundo vem marcado e aparece
+ *  menor, como no Apple Music. Sem tempo de palavra, a linha
+ *  acende inteira.
+ *
+ *  spaceBefore diz se ha espaco antes deste pedaco no texto.
+ *  Silaba que continua a palavra, o "ney" de "money", nao tem
+ *  espaco antes; palavra nova tem. Sem guardar isso, a montagem
+ *  punha espaco antes de toda silaba e a palavra quebrava no
+ *  meio, ou colava na anterior quando a fonte era lida ao
+ *  contrario, como o Emerson viu em Welcome to the Jungle. */
 data class LyricWord(
     val text: String,
     val startMs: Long,
     val endMs: Long,
-    val backing: Boolean = false
+    val backing: Boolean = false,
+    val spaceBefore: Boolean = true
 )
+
+/** Texto da linha juntando os pedacos com os espacos que a fonte
+ *  marcou, nem um a mais nem um a menos. */
+internal fun joinLyricWords(words: List<LyricWord>): String {
+    val out = StringBuilder()
+    for ((index, word) in words.withIndex()) {
+        if (index > 0 && word.spaceBefore) out.append(' ')
+        out.append(word.text)
+    }
+    return out.toString()
+}
 
 data class LyricLine(
     val timeMs: Long,
@@ -1368,7 +1388,10 @@ object Lyrics {
     )
 
     fun fetch(context: Context, song: Song): LyricsResult {
-        val dir = CacheStore.dir(context, "letra-v2")
+        // letra-v3: o cache antigo guarda as palavras ja montadas
+        // com espaco errado, "themo ney,ho ney", e precisa ser
+        // descartado para a letra ser buscada e montada de novo.
+        val dir = CacheStore.dir(context, "letra-v3")
         val key = hash(normalize(song.artist) + "|" + normalize(song.title))
         val file = File(dir, "$key.json")
         if (file.exists()) {
@@ -1518,28 +1541,36 @@ object Lyrics {
                 val words = mutableListOf<LyricWord>()
                 fun addWords(array: org.json.JSONArray?, backing: Boolean) {
                     if (array == null) return
+                    // "part" marca a silaba que continua na proxima,
+                    // nao a que continua a anterior: em "money" o
+                    // "mo" vem part=true e o "ney," part=false.
+                    // Lido ao contrario, o "mo" colava no "the" e o
+                    // "ney," ganhava espaco, "themo ney,ho ney",
+                    // como no print do Emerson. Quem nao tem espaco
+                    // antes e a silaba seguinte a uma com part=true.
+                    var previousPart = false
+                    var first = true
                     for (j in 0 until array.length()) {
                         val w = array.optJSONObject(j) ?: continue
-                        val text = w.optString("text")
-                        if (text.isBlank()) continue
+                        val text = w.optString("text").trim()
+                        if (text.isBlank()) {
+                            previousPart = w.optBoolean("part")
+                            continue
+                        }
                         val start = w.optLong("timestamp")
                         val end = w.optLong("endtime").takeIf { it > start }
                             ?: (start + w.optLong("duration"))
-                        // Silaba que continua a palavra anterior entra
-                        // colada nela, sem espaco no meio da palavra.
-                        val previous = words.lastOrNull()
-                        if (w.optBoolean("part") && previous != null && previous.backing == backing) {
-                            words[words.lastIndex] = previous.copy(
-                                text = previous.text + text, endMs = end
-                            )
-                        } else {
-                            words += LyricWord(text, start, end, backing)
-                        }
+                        words += LyricWord(
+                            text, start, end, backing,
+                            spaceBefore = !first && !previousPart
+                        )
+                        first = false
+                        previousPart = w.optBoolean("part")
                     }
                 }
                 addWords(item.optJSONArray("text"), backing = false)
                 addWords(item.optJSONArray("backgroundText"), backing = true)
-                val text = words.filter { !it.backing }.joinToString(" ") { it.text }
+                val text = joinLyricWords(words.filter { !it.backing })
                 if (text.isBlank() && words.isEmpty()) continue
                 lines += LyricLine(
                     timeMs = item.optLong("timestamp"),
@@ -1643,32 +1674,46 @@ object Lyrics {
             for (s in span.findAll(inner)) {
                 val start = clock(attrValue(s.groupValues[1], "begin"))
                 val end = clock(attrValue(s.groupValues[1], "end"))
-                val text = unescapeXml(s.groupValues[2].replace(Regex("<[^>]+>"), ""))
-                if (text.isBlank() || start < 0) continue
+                val rawText = unescapeXml(s.groupValues[2].replace(Regex("<[^>]+>"), ""))
+                if (rawText.isBlank() || start < 0) continue
                 val backing = backingRanges.any { s.range.first in it }
+                // Entre uma silaba e outra, o TTML da Apple poe um
+                // espaco quando comeca palavra nova e nada quando a
+                // palavra continua: "mo</span><span>ney," colado,
+                // "the</span> <span>mo" com espaco. A regra antiga
+                // exigia texto entre os spans para colar, e o nada
+                // da continuacao nunca colava: "mo ney" partido.
                 val between = if (previousSpanEnd >= 0) {
-                    inner.substring(previousSpanEnd, s.range.first)
-                        .replace(Regex("<[^>]+>"), "")
-                } else " "
+                    unescapeXml(
+                        inner.substring(previousSpanEnd, s.range.first)
+                            .replace(Regex("<[^>]+>"), "")
+                    )
+                } else ""
+                // Pontuacao solta entre spans, "</span>, <span>",
+                // pertence a palavra anterior e nao pode sumir.
+                val loose = between.trim()
+                var text = rawText.trim()
                 val previous = words.lastOrNull()
-                if (previous != null && previous.backing == backing &&
-                    between.isNotEmpty() && !between.contains(Regex("""\s"""))
-                ) {
-                    words[words.lastIndex] = previous.copy(
-                        text = previous.text + text.trim(),
-                        endMs = if (end > start) end else previous.endMs
-                    )
-                } else {
-                    words += LyricWord(
-                        text.trim(), start,
-                        if (end > start) end else start + 300, backing
-                    )
+                if (loose.isNotEmpty() && loose.none { it.isLetterOrDigit() }) {
+                    if (previous != null && previous.backing == backing) {
+                        words[words.lastIndex] =
+                            previous.copy(text = previous.text + loose)
+                    } else {
+                        text = loose + text
+                    }
                 }
+                words += LyricWord(
+                    text, start,
+                    if (end > start) end else start + 300, backing,
+                    spaceBefore = previousSpanEnd >= 0 &&
+                        (between.any { it.isWhitespace() } ||
+                            rawText.firstOrNull()?.isWhitespace() == true)
+                )
                 previousSpanEnd = s.range.last + 1
             }
             val plain = unescapeXml(inner.replace(Regex("<[^>]+>"), " "))
                 .replace(Regex("""\s+"""), " ").trim()
-            val text = words.filter { !it.backing }.joinToString(" ") { it.text }
+            val text = joinLyricWords(words.filter { !it.backing })
                 .ifBlank { plain }
             if (text.isBlank() && words.isEmpty()) continue
             lines += LyricLine(
@@ -2016,12 +2061,23 @@ object Lyrics {
             val rest = match.groupValues[3]
             val wordMatches = wordTag.findAll(rest).toList()
             val words = mutableListOf<LyricWord>()
+            var previousRaw = ""
             for ((index, wm) in wordMatches.withIndex()) {
                 val textEnd = wordMatches.getOrNull(index + 1)?.range?.first ?: rest.length
-                val text = rest.substring(wm.range.last + 1, textEnd).trim()
+                val rawText = rest.substring(wm.range.last + 1, textEnd)
+                val text = rawText.trim()
                 if (text.isEmpty()) continue
                 val start = lineStart + wm.groupValues[1].toLong()
-                words += LyricWord(text, start, start + wm.groupValues[2].toLong())
+                // O espaco que separa palavra da silaba seguinte
+                // mora na borda do pedaco cru: aparar sem guardar
+                // partia a palavra no meio na montagem.
+                words += LyricWord(
+                    text, start, start + wm.groupValues[2].toLong(),
+                    spaceBefore = words.isNotEmpty() &&
+                        (rawText.firstOrNull()?.isWhitespace() == true ||
+                            previousRaw.lastOrNull()?.isWhitespace() == true)
+                )
+                previousRaw = rawText
             }
             val text = rest.replace(wordTag, "").trim()
             if (text.isEmpty() && words.isEmpty()) continue
@@ -2053,14 +2109,25 @@ object Lyrics {
             val wordMatches = wordStamp.findAll(rest).toList()
             val words = mutableListOf<LyricWord>()
             if (wordMatches.isNotEmpty()) {
+                var previousRaw = ""
                 for ((index, wm) in wordMatches.withIndex()) {
                     val start = stampMs(wm)
                     val textEnd = wordMatches.getOrNull(index + 1)?.range?.first ?: rest.length
-                    val text = rest.substring(wm.range.last + 1, textEnd).trim()
+                    val rawText = rest.substring(wm.range.last + 1, textEnd)
+                    val text = rawText.trim()
                     if (text.isEmpty()) continue
                     val end = wordMatches.getOrNull(index + 1)?.let { stampMs(it) }
                         ?: (start + 400)
-                    words += LyricWord(text, start, end)
+                    // Mesmo cuidado do KRC: o espaco da borda do
+                    // pedaco cru diz se comeca palavra nova ou se a
+                    // silaba continua a anterior.
+                    words += LyricWord(
+                        text, start, end,
+                        spaceBefore = words.isNotEmpty() &&
+                            (rawText.firstOrNull()?.isWhitespace() == true ||
+                                previousRaw.lastOrNull()?.isWhitespace() == true)
+                    )
+                    previousRaw = rawText
                 }
             }
             val text = rest.replace(wordStamp, "").trim()
@@ -2119,6 +2186,7 @@ object Lyrics {
                         .put("i", word.startMs)
                         .put("f", word.endMs)
                         .put("b", word.backing)
+                        .put("e", word.spaceBefore)
                 )
             }
             item.put("palavras", words)
@@ -2142,7 +2210,8 @@ object Lyrics {
                         val w = wordArray.optJSONObject(j) ?: continue
                         words += LyricWord(
                             w.optString("p"), w.optLong("i"),
-                            w.optLong("f"), w.optBoolean("b")
+                            w.optLong("f"), w.optBoolean("b"),
+                            w.optBoolean("e", true)
                         )
                     }
                 }

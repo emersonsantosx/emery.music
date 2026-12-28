@@ -962,8 +962,11 @@ internal fun lyricLetters(
                 endMs = end.coerceAtLeast(start + 20),
                 wordStartMs = wordStart,
                 wordEndMs = wordEnd,
+                // Espaco so onde a fonte marcou palavra nova.
+                // Silaba que continua a palavra, o "ney" de
+                // "money", entra colada, sem partir a palavra.
                 spaceBefore = wordIndex > 0 && letterIndex == 0 &&
-                    !word.text.startsWith(" ")
+                    word.spaceBefore && !word.text.startsWith(" ")
             )
         }
     }
