@@ -158,7 +158,6 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.input.pointer.changedToUp
 import androidx.compose.ui.input.pointer.PointerId
-import androidx.compose.ui.input.pointer.changedToUpOrCanceled
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -769,7 +768,9 @@ internal fun Modifier.press(
                         val change = event.changes.firstOrNull { it.id == down.id }
                             ?: break
                         change.consume()
-                        if (change.changedToUpOrCanceled()) break
+                        // Soltou ou cancelou: pressed vira falso
+                        // nos dois casos, igual ao MiniPlayer.
+                        if (!change.pressed) break
                     }
                     pressed = false
                     return@awaitEachGesture

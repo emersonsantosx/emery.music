@@ -39,6 +39,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -426,6 +427,9 @@ internal fun CarModeScreen(
                 }
             }
     ) {
+        // Largura capturada na raiz: dentro das linhas e da folha
+        // o maxWidth do BoxWithConstraints nao esta acessivel.
+        val screenWidth = maxWidth
         GrooveArtistPhoto(
             allPhotos = photos,
             song = song,
@@ -633,7 +637,7 @@ internal fun CarModeScreen(
             }
 
             Column(
-                modifier = Modifier.width(minOf(maxWidth * 0.48f, 460.dp))
+                modifier = Modifier.width(minOf(screenWidth * 0.48f, 460.dp))
                     .alpha(controlsAlpha)
                     .graphicsLayer { translationY = (1f - controlsAlpha) * 16f }
             ) {
@@ -847,7 +851,7 @@ internal fun CarModeScreen(
                     modifier = Modifier.align(Alignment.CenterEnd)
                 ) {
                     Column(
-                        modifier = Modifier.width(minOf(maxWidth * 0.56f, 460.dp))
+                        modifier = Modifier.width(minOf(screenWidth * 0.56f, 460.dp))
                             .fillMaxHeight()
                             .background(Color(0xFF101521).copy(alpha = 0.92f))
                             .border(

@@ -236,14 +236,14 @@ internal fun buildSearchIndex(songs: List<Song>): SearchIndex {
     val albumTracks = HashMap<String, Int>()
     for (song in songs) {
         val ai = artistOrder.getOrPut(song.artist) {
-            artistGenre += ""
-            artistSongs += 0
-            artistAlbums += HashSet()
+            artistGenre.add("")
+            artistSongs.add(0)
+            artistAlbums.add(HashSet<String>())
             artistOrder.size
         }
         if (artistGenre[ai].isEmpty() && song.genre.isNotBlank()) artistGenre[ai] = song.genre
         artistSongs[ai] = artistSongs[ai] + 1
-        artistAlbums[ai] += song.albumKey
+        artistAlbums[ai].add(song.albumKey)
         if (song.albumKey !in albumOrder) albumOrder[song.albumKey] = SearchAlbum(song, 0)
         albumTracks[song.albumKey] = (albumTracks[song.albumKey] ?: 0) + 1
     }
