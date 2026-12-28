@@ -605,22 +605,38 @@ internal fun PlayerScreen(
                 // esquerda e os controles a direita. Tocar na capa
                 // abre o album, arrastar para baixo minimiza igual
                 // ao moderno.
+                // No retrato a capa mora no espaco ACIMA dos
+                // controles, como o flex da previa: a altura deles
+                // sai da caixa da capa, senao ela centra na tela
+                // inteira e o titulo, o coracao e os tres pontinhos
+                // nascem sobrepostos a base dela, como nos prints.
+                // Antes da primeira medicao vale a altura tipica
+                // dos controles, para nao piscar sobreposto.
+                val controlsReserve = if (playerLandscape) 6.dp else {
+                    if (controlsHeightPx > 0) {
+                        with(LocalDensity.current) { controlsHeightPx.toDp() }
+                    } else 300.dp
+                }
                 BoxWithConstraints(
                     modifier = Modifier.fillMaxSize().playerDrag()
                         .padding(
                             start = if (playerLandscape) 40.dp else 30.dp,
                             end = if (playerLandscape) 40.dp else 30.dp,
-                            top = 6.dp, bottom = 6.dp
+                            top = 6.dp, bottom = controlsReserve
                         ),
                     contentAlignment = if (playerLandscape) Alignment.CenterStart else Alignment.Center
                 ) {
                     // O respiro lateral ja saiu da largura: no retrato
                     // a capa ocupa a largura util, os 86% da tela da
-                    // previa, ate 352dp.
+                    // previa, ate 352dp, e nunca passa da altura que
+                    // sobra acima dos controles. No paisagem ela
+                    // tambem respeita a fracao da largura, para nao
+                    // encostar nos controles da direita em tela
+                    // mais estreita.
                     val coverSize = if (playerLandscape) {
-                        minOf(maxHeight * 0.92f, 308.dp)
+                        minOf(maxHeight * 0.92f, maxWidth * 0.42f, 308.dp)
                     } else {
-                        minOf(maxWidth, maxHeight * 0.98f, 352.dp)
+                        minOf(maxWidth, maxHeight, 352.dp)
                     }
                     val coverScale by animateFloatAsState(
                         targetValue = if (pb.playing) 1f else 0.845f,
@@ -1610,10 +1626,12 @@ internal fun ClassicSeekBar(
             modifier = Modifier.fillMaxWidth(progress).height(24.dp),
             contentAlignment = Alignment.CenterEnd
         ) {
+            // Circulo branco limpo, sem sombra: a sombra depois do
+            // fundo desenhava uma luz estranha dentro da bolinha,
+            // como nos prints do Emerson.
             Box(
                 modifier = Modifier.size(thumbSize).clip(CircleShape)
                     .background(Color.White)
-                    .shadow(3.dp, CircleShape)
             )
         }
     }

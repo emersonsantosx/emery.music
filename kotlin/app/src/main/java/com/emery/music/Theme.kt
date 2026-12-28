@@ -709,6 +709,14 @@ internal fun Modifier.press(
             if (!enabled) return@pointerInput
             awaitEachGesture {
                 val down = awaitFirstDown(requireUnconsumed = true)
+                // Botao pequeno de dentro da linha, coracao, tres
+                // pontinhos e xis, consome o toque ja na descida:
+                // a linha de baixo espera toque nao consumido, entao
+                // ela nao encolhe nem escurece junto. Sem isso os
+                // dois acendiam ao mesmo tempo e a faixa toda
+                // parecia selecionada ao tocar nos tres pontinhos,
+                // como o Emerson relatou. So o botao acende.
+                if (!haptic) down.consume()
                 pressed = true
                 var outcome: PressOutcome? = null
                 // Botao pequeno consome o segurar mais cedo, para o

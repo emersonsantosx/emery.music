@@ -436,8 +436,9 @@ internal fun LyricsView(
     // abaixo do cabecalho: a caixa comeca 64dp abaixo do topo, entao
     // dentro dela a ancora fica 44dp mais alta que 32% da caixa.
     fun anchorPx(): Float = if (carMode) {
-        // Painel do modo carro ja nasce com respiro de cima e de
-        // baixo: a linha atual ancora a 34% dele, como na previa.
+        // Painel do modo carro ocupa a altura inteira da direita:
+        // a linha atual ancora a 34% dele, como na previa, e as
+        // vizinhas passam por tras dos controles sem corte.
         viewportHeightPx * 0.34f
     } else {
         (viewportHeightPx * 0.32f - 44f * density).coerceAtLeast(72f * density)

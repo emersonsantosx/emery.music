@@ -430,11 +430,13 @@ internal fun CarModeScreen(
         // Largura capturada na raiz: dentro das linhas e da folha
         // o maxWidth do BoxWithConstraints nao esta acessivel.
         val screenWidth = maxWidth
+        // A foto continua passando com a letra aberta, a pedido
+        // do Emerson: so pausa junto com a musica.
         GrooveArtistPhoto(
             allPhotos = photos,
             song = song,
             state = grooveState,
-            active = pb.playing && !lyricsOpen
+            active = pb.playing
         )
         // Veu da previa: topo e base fecham, esquerda fecha um
         // pouco, e com a letra aberta a direita fecha mais para o
@@ -467,15 +469,19 @@ internal fun CarModeScreen(
             )
         }
 
-        // Letra otimizada em paisagem: painel a direita, linhas
-        // grandes, controles ocultando por cima dela.
+        // Letra otimizada em paisagem: painel a direita ocupando
+        // a altura inteira, linhas grandes passando por tras dos
+        // controles, que ocultam por cima dela. Sem respiro de
+        // cima e de baixo: com eles a letra nascia cortada
+        // justamente onde ficam os controles, como o Emerson
+        // relatou.
         if (lyricsOpen || lyricsAlpha > 0.01f) {
             Box(
                 modifier = Modifier.align(Alignment.CenterEnd)
                     .fillMaxHeight().fillMaxWidth(0.49f)
                     .alpha(lyricsAlpha)
                     .graphicsLayer { translationX = (1f - lyricsAlpha) * 36f }
-                    .padding(start = 30.dp, end = 34.dp, top = 74.dp, bottom = 148.dp)
+                    .padding(start = 30.dp, end = 34.dp)
             ) {
                 LyricsView(
                     song = song,
@@ -710,10 +716,12 @@ internal fun CarModeScreen(
                         modifier = Modifier.fillMaxWidth(progress).height(16.dp),
                         contentAlignment = Alignment.CenterEnd
                     ) {
+                        // Circulo branco limpo, sem sombra, igual
+                        // ao classico: sombra depois do fundo
+                        // desenhava luz estranha dentro dele.
                         Box(
                             modifier = Modifier.size(11.dp).clip(CircleShape)
                                 .background(Color.White)
-                                .shadow(3.dp, CircleShape)
                         )
                     }
                 }
