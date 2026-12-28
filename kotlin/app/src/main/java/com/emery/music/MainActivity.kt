@@ -150,6 +150,9 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.zIndex
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.input.pointer.changedToUp
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
@@ -2319,7 +2322,7 @@ private fun SettingsScreen(
                         },
                         fontSize = 34.sp, letterSpacing = (-1.19).sp, fontFamily = EmeryFont
                     )
-                    Text("Versão 0.3.39", color = c.muted, fontSize = 13.5.sp, fontWeight = FontWeight.Medium, fontFamily = EmeryFont, modifier = Modifier.padding(top = 10.dp))
+                    Text("Versão 0.3.40", color = c.muted, fontSize = 13.5.sp, fontWeight = FontWeight.Medium, fontFamily = EmeryFont, modifier = Modifier.padding(top = 10.dp))
                 }
             }
         }
@@ -4120,10 +4123,14 @@ private fun SongOptionsSheet(
     }
 }
 
-/** Fila atual, a folha A seguir da WebView aprovada: atual em
- *  destaque, tocar numa seguinte pula para ela, arrastar pela
- *  pegada reordena, o xis remove e Limpar a seguir esvazia o
- *  resto, como nos players de referencia. */
+/** Fila atual, igual ao YouTube Music e ao Apple Music: a atual
+ *  em destaque no topo e so as proximas abaixo. Depois que uma
+ *  musica passa ela some da folha, as anteriores nao ficam na
+ *  lista. O historico continua na fila fisica, entao voltar para
+ *  a anterior pelo botao de voltar segue funcionando. Arrastar
+ *  pela pegada reordena com a linha inteira acompanhando o dedo,
+ *  as vizinhas abrindo espaco animadas, o xis remove e Limpar a
+ *  seguir esvazia o resto. */
 @Composable
 private fun QueueSheet(
     queue: List<Song>,
@@ -4137,15 +4144,88 @@ private fun QueueSheet(
 ) {
     val currentIndex = queue.indexOfFirst { it.id == currentId }
     val current = queue.getOrNull(currentIndex)
+    // So o que vem depois da atual: passada a musica, ela sai da
+    // folha na mesma hora, sem historico ocupando a lista.
     val upcoming = if (currentIndex >= 0) queue.drop(currentIndex + 1) else emptyList()
     var dragId by remember { mutableStateOf<Long?>(null) }
     var dragOffset by remember { mutableFloatStateOf(0f) }
+    var overscroll by remember { mutableFloatStateOf(0f) }
     val rowHeight = 62.dp
+    val listState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
+    val haptic = LocalHapticFeedback.current
+    var settleJob by remember { mutableStateOf<Job?>(null) }
     // A fila muda a cada troca durante o arrasto: ler a viva, nao a
     // capturada quando o gesto comecou, senao a segunda troca usa
     // posicao velha e move a musica errada.
     val liveQueue by rememberUpdatedState(queue)
     val liveCurrentIndex by rememberUpdatedState(currentIndex)
+    val rowPx = with(LocalDensity.current) { rowHeight.toPx() }
+
+    // Limita o deslocamento as bordas da lista: com uma musica so
+    // a seguir ela nem sai do lugar, e nenhuma linha e cortada
+    // pela borda da folha nem espremida fora da lista.
+    fun clampOffset(id: Long, offset: Float): Float {
+        val up = liveQueue.drop(liveCurrentIndex + 1)
+        val i = up.indexOfFirst { it.id == id }
+        if (i < 0) return 0f
+        return offset.coerceIn(-i * rowPx, (up.lastIndex - i) * rowPx)
+    }
+
+    // Passou da metade da linha vizinha, troca de lugar e o dedo
+    // continua, sem salto: o deslocamento desconta a linha trocada.
+    fun settleSwaps(id: Long) {
+        while (dragOffset > rowPx / 2) {
+            val from = liveQueue.indexOfFirst { it.id == id }
+            if (from < 0 || from >= liveQueue.lastIndex) break
+            onMove(from, from + 1)
+            dragOffset -= rowPx
+        }
+        while (dragOffset < -rowPx / 2) {
+            val from = liveQueue.indexOfFirst { it.id == id }
+            if (from <= liveCurrentIndex + 1) break
+            onMove(from, from - 1)
+            dragOffset += rowPx
+        }
+    }
+
+    // Perto da borda da lista ela rola sozinha, como nos players
+    // de referencia, e a linha continua debaixo do dedo.
+    LaunchedEffect(overscroll) {
+        val id = dragId ?: return@LaunchedEffect
+        if (overscroll == 0f) return@LaunchedEffect
+        while (dragId == id && overscroll != 0f) {
+            val consumed = listState.scrollBy(overscroll)
+            if (consumed == 0f) break
+            dragOffset = clampOffset(id, dragOffset + consumed)
+            settleSwaps(id)
+            withFrameNanos { }
+        }
+    }
+
+    // A musica virou com a folha aberta: a que passou some da
+    // lista e as proximas voltam ao topo, atual em destaque.
+    // Se era justamente a arrastada, o arrasto encerra limpo.
+    LaunchedEffect(currentId) {
+        if (dragId == currentId) {
+            settleJob?.cancel(); dragId = null; dragOffset = 0f; overscroll = 0f
+        }
+        if (dragId == null && upcoming.isNotEmpty()) listState.scrollToItem(0)
+    }
+
+    // Soltar assenta a linha no lugar com mola, sem corte seco.
+    fun settle(id: Long) {
+        overscroll = 0f
+        settleJob?.cancel()
+        settleJob = scope.launch {
+            animate(dragOffset, 0f, spring(dampingRatio = 0.86f, stiffness = 520f)) { value, _ ->
+                dragOffset = value
+            }
+            if (dragId == id) dragId = null
+            dragOffset = 0f
+        }
+    }
+
     BottomSheet(onDismiss) {
         SheetTitle("A seguir")
         Text(
@@ -4164,7 +4244,11 @@ private fun QueueSheet(
             QueueRow(current, current = true, dragging = false, dragOffset = 0f,
                 onTap = {}, onRemove = null, dragModifier = Modifier)
         }
-        LazyColumn(modifier = Modifier.fillMaxWidth().heightIn(max = 434.dp)) {
+        LazyColumn(
+            state = listState,
+            userScrollEnabled = dragId == null,
+            modifier = Modifier.fillMaxWidth().heightIn(max = 434.dp)
+        ) {
             items(upcoming, key = { it.id }) { song ->
                 val dragging = dragId == song.id
                 QueueRow(
@@ -4172,28 +4256,45 @@ private fun QueueSheet(
                     dragOffset = if (dragging) dragOffset else 0f,
                     onTap = { onJump(song) },
                     onRemove = { onRemove(song) },
-                    dragModifier = Modifier.pointerInput(song.id, currentIndex) {
+                    // Vizinhas abrem espaco animadas; a arrastada
+                    // nao anima o lugar, quem manda nela e o dedo.
+                    itemModifier = Modifier
+                        .zIndex(if (dragging) 1f else 0f)
+                        .animateItem(
+                            placementSpec = if (dragging) null
+                            else spring(dampingRatio = 0.86f, stiffness = 520f)
+                        ),
+                    dragModifier = Modifier.pointerInput(song.id) {
                         detectVerticalDragGestures(
-                            onDragStart = { dragId = song.id; dragOffset = 0f },
-                            onDragEnd = { dragId = null; dragOffset = 0f },
-                            onDragCancel = { dragId = null; dragOffset = 0f }
+                            onDragStart = {
+                                settleJob?.cancel()
+                                if (dragId != song.id) dragOffset = 0f
+                                dragId = song.id
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            },
+                            onDragEnd = { settle(song.id) },
+                            onDragCancel = { settle(song.id) }
                         ) { change, dragAmount ->
                             change.consume()
-                            dragOffset += dragAmount
-                            val rowPx = rowHeight.toPx()
-                            // Passou da metade da linha vizinha,
-                            // troca de lugar e o dedo continua.
-                            while (dragOffset > rowPx / 2) {
-                                val from = liveQueue.indexOfFirst { it.id == song.id }
-                                if (from < 0 || from >= liveQueue.lastIndex) break
-                                onMove(from, from + 1)
-                                dragOffset -= rowPx
-                            }
-                            while (dragOffset < -rowPx / 2) {
-                                val from = liveQueue.indexOfFirst { it.id == song.id }
-                                if (from <= liveCurrentIndex + 1) break
-                                onMove(from, from - 1)
-                                dragOffset += rowPx
+                            dragOffset = clampOffset(song.id, dragOffset + dragAmount)
+                            settleSwaps(song.id)
+                            // Borda da lista: rola sozinha na
+                            // direcao do dedo, velocidade pela
+                            // proximidade da borda.
+                            val info = listState.layoutInfo.visibleItemsInfo
+                                .firstOrNull { it.key == song.id }
+                            overscroll = if (info == null) 0f else {
+                                val top = info.offset + dragOffset
+                                val bottom = top + info.size
+                                val viewport = listState.layoutInfo.viewportSize.height
+                                val edge = rowPx * 0.75f
+                                when {
+                                    bottom > viewport - edge && dragAmount > 0f ->
+                                        ((bottom - (viewport - edge)) / edge).coerceIn(0f, 1f) * 14f
+                                    top < edge && dragAmount < 0f ->
+                                        -((edge - top) / edge).coerceIn(0f, 1f) * 14f
+                                    else -> 0f
+                                }
                             }
                         }
                     }
@@ -4223,18 +4324,29 @@ private fun QueueRow(
     dragOffset: Float,
     onTap: () -> Unit,
     onRemove: (() -> Unit)?,
-    dragModifier: Modifier
+    dragModifier: Modifier,
+    itemModifier: Modifier = Modifier
 ) {
     Row(
-        modifier = Modifier.fillMaxWidth().height(62.dp)
+        modifier = itemModifier.fillMaxWidth().height(62.dp)
             .graphicsLayer {
                 translationY = dragOffset
-                shadowElevation = if (dragging) 18f else 0f
+                // Levantada sobre as vizinhas, altura inteira,
+                // sombra curta que nao vaza nem espreme a linha.
+                shadowElevation = if (dragging) 10f else 0f
                 shape = RoundedCornerShape(16.dp)
                 clip = dragging
             }
             .clip(RoundedCornerShape(16.dp))
-            .background(if (dragging) ThemeState.colors.surface2 else Color.Transparent)
+            // Fundo opaco ao arrastar: o translucido deixava a
+            // vizinha aparecer por dentro e a linha parecia
+            // cortada e espremida.
+            .background(if (dragging) ThemeState.colors.card else Color.Transparent)
+            .then(
+                if (dragging) Modifier.border(
+                    1.dp, ThemeState.colors.line, RoundedCornerShape(16.dp)
+                ) else Modifier
+            )
             .tap(enabled = !current) { onTap() }
             .padding(horizontal = 8.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically
