@@ -252,10 +252,13 @@ internal fun HomeScreen(
     // Inicio aprovado: saudacao fina, secoes de 30dp, Musicas em lista,
     // Albuns em grade de 2, Artistas em grade de 4 com foto redonda e
     // Playlists em grade de 2. Nada de fileira horizontal generica.
-    // As tres secoes mostram o que entrou por ultimo na biblioteca:
-    // musica pela propria data, album e artista pela musica mais
-    // recente deles. Empate de data, lote baixado junto, cai para
+    // Musicas mostram o que entrou por ultimo na biblioteca, pela
+    // propria data. Empate de data, lote baixado junto, cai para
     // artista, album e faixa, para o lote nascer em ordem.
+    // Albuns e Artistas mostram quem tem mais faixas, na mesma
+    // ordem "Mais faixas" das secoes completas: empate de
+    // contagem cai para o nome, estavel de uma abertura para
+    // outra. O Inicio continua fora do filtro de ordenacao.
     val recentSongs = remember(songs) {
         songs.sortedWith(
             compareByDescending<Song> { it.addedAt }
@@ -264,20 +267,10 @@ internal fun HomeScreen(
         )
     }
     val albums = remember(songs) {
-        songs.groupBy { it.albumKey }.values
-            .sortedWith(
-                compareByDescending<List<Song>> { group -> group.maxOf { it.addedAt } }
-                    .thenBy { it.first().artistKey }.thenBy { it.first().albumTitleKey }
-            )
-            .map { it.first() }.take(4)
+        sortAlbums(songs, "faixas").map { it.first() }.take(4)
     }
     val artists = remember(songs) {
-        songs.groupBy { it.artist }.entries
-            .sortedWith(
-                compareByDescending<Map.Entry<String, List<Song>>> { it.value.maxOf { song -> song.addedAt } }
-                    .thenBy { normalize(it.key) }
-            )
-            .map { it.key }.take(8)
+        sortArtists(songs, "faixas").map { it.first }.take(8)
     }
     val albumRows = albums.chunked(2)
     val artistRows = artists.chunked(4)
