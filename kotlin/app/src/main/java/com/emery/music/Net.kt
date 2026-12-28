@@ -19,7 +19,7 @@ import java.security.MessageDigest
 private class HttpResult(val body: String?, val responded: Boolean)
 
 private fun httpGet(
-    url: String, userAgent: String = "emery-music/0.3.42 (Android)"
+    url: String, userAgent: String = "emery-music/0.3.43 (Android)"
 ): HttpResult = try {
     val conn = URL(url).openConnection() as HttpURLConnection
     conn.connectTimeout = 10000
@@ -195,7 +195,7 @@ private fun downloadPhoto(
     val conn = URL(url).openConnection() as HttpURLConnection
     conn.connectTimeout = 10000
     conn.readTimeout = 20000
-    conn.setRequestProperty("User-Agent", "emery-music/0.3.42 (Android)")
+    conn.setRequestProperty("User-Agent", "emery-music/0.3.43 (Android)")
     val tmp = File(file.parentFile, file.name + ".tmp")
     conn.inputStream.use { input -> tmp.outputStream().use { input.copyTo(it) } }
     if (tmp.length() <= 8000) { tmp.delete(); return null }
@@ -1130,36 +1130,122 @@ object ArtistArt {
 }
 
 object Biography {
-    fun fetch(context: Context, artist: String): String? {
-        val dir = CacheStore.dir(context, "sobre-v2")
+    // Termos que provam que o artigo e sobre musico ou banda, nas
+    // duas linguas buscadas. Nome comum traz artigo errado da
+    // Wikipedia, caso do Muse, da Queen ou do Genesis: sem sinal
+    // musical na descricao, nas categorias ou no comeco do texto,
+    // o artigo e rejeitado e a pagina fica sem biografia, nunca
+    // com a biografia de outra coisa.
+    private val musicTerms = listOf(
+        "cantor", "cantora", "banda", "grupo musical", "musico",
+        "musica", "rapper", "compositor", "compositora", "duo",
+        "trio", "boy band", "girl group", "grupo feminino",
+        "grupo masculino", "vocalista", "guitarrista", "baterista",
+        "baixista", "produtor musical", "singer", "songwriter",
+        "musician", "band", "musical group", "record producer",
+        "vocalist", "guitarist", "drummer", "bassist", "dj",
+        "bandas", "cantores", "cantoras", "musicos", "grupos musicais",
+        "singers", "musicians", "bands", "songwriters"
+    )
+
+    private fun musicSignals(text: String): Int {
+        // Pontuacao vira espaco: categoria vem como
+        // "Categoria:Bandas de rock" e descricao termina em ponto.
+        val normalized = " " + normalize(text)
+            .replace(Regex("[^a-z0-9]+"), " ") + " "
+        return musicTerms.count { term -> normalized.contains(" $term ") }
+    }
+
+    /** Albuns e faixas da biblioteca citados no artigo: prova forte
+     *  de que e o artista certo, nao um homonimo. Titulo curto ou
+     *  comum demais nao conta sozinho. */
+    private fun identityHits(extract: String, identity: ArtistIdentity?): Int {
+        if (identity == null) return 0
+        val normalized = normalize(extract)
+        val names = (identity.albums + identity.tracks)
+            .map { normalize(it) }
+            .filter { it.length >= 5 }
+            .distinct()
+        return names.count { normalized.contains(it) }
+    }
+
+    fun fetch(context: Context, artist: String, identity: ArtistIdentity? = null): String? {
+        // sobre-v3: o cache antigo podia guardar artigo errado de
+        // nome comum, buscado so pelo nome. Descarta e busca de novo
+        // com a conferencia musical.
+        val dir = CacheStore.dir(context, "sobre-v3")
         val file = File(dir, "${hash(normalize(artist))}.txt")
-        // Cache antigo guardava o artigo inteiro da Wikipedia, dezenas
-        // de milhares de caracteres medidos de uma vez na pagina do
-        // artista. Agora so o comeco, sem titulos de secao.
         if (file.exists()) {
             CacheStore.touch(file)
             return try {
                 file.readText().take(5000).takeIf { it.isNotBlank() }
             } catch (_: Exception) { null }
         }
+        // Titulos qualificados entram na mesma consulta: quando o
+        // nome puro e outra coisa, a Wikipedia guarda o artista em
+        // "Nome (banda)", "Nome (cantor)" e afins.
+        val qualifiers = mapOf(
+            "pt" to listOf(
+                "", " (banda)", " (grupo musical)", " (cantor)",
+                " (cantora)", " (musico)", " (rapper)", " (dupla musical)"
+            ),
+            "en" to listOf(
+                "", " (band)", " (singer)", " (musician)",
+                " (rapper)", " (musical group)", " (duo)"
+            )
+        )
         for (lang in listOf("pt", "en")) {
+            val titles = qualifiers.getValue(lang).joinToString("|") { artist + it }
             val body = httpGet(
-                "https://$lang.wikipedia.org/w/api.php?action=query&prop=extracts&explaintext=1" +
-                    "&titles=${enc(artist)}&format=json&redirects=1"
+                "https://$lang.wikipedia.org/w/api.php?action=query" +
+                    "&prop=extracts|description|categories&explaintext=1&exlimit=max" +
+                    "&cllimit=max&titles=${enc(titles)}&format=json&redirects=1"
             ).body ?: continue
             try {
                 val pages = JSONObject(body).getJSONObject("query").getJSONObject("pages")
+                var best: Pair<Int, String>? = null
                 val keys = pages.keys()
                 while (keys.hasNext()) {
                     val page = pages.getJSONObject(keys.next())
+                    if (page.has("missing")) continue
+                    val title = page.optString("title")
+                    val description = page.optString("description")
+                    val categories = page.optJSONArray("categories")?.let { array ->
+                        (0 until array.length()).joinToString(" ") {
+                            array.optJSONObject(it)?.optString("title") ?: ""
+                        }
+                    } ?: ""
                     val extract = page.optString("extract").trim()
                         .lines().filterNot { it.trim().startsWith("==") }
                         .joinToString("\n").trim().take(5000)
-                    if (extract.length > 120) {
-                        try { file.writeText(extract) } catch (_: Exception) {}
-                        CacheStore.prune(context)
-                        return extract
+                    if (extract.length <= 120) continue
+                    val head = normalize(description + " " + extract.take(700))
+                    if (head.contains("desambiguacao") || head.contains("disambiguation") ||
+                        head.contains("pode referir") || head.contains("may refer to")
+                    ) continue
+                    val signals = musicSignals(description) * 2 +
+                        musicSignals(categories) + musicSignals(extract.take(700))
+                    val hits = identityHits(extract, identity)
+                    val qualified = normalize(title) != normalize(artist)
+                    // Sem sinal musical nenhum, fora. Com discografia
+                    // da biblioteca citada, um sinal basta. Sem ela,
+                    // exige sinal na descricao ou nas categorias e
+                    // no texto, para nome comum nao passar.
+                    val proven = when {
+                        signals == 0 -> false
+                        hits >= 1 -> true
+                        qualified -> signals >= 2
+                        else -> musicSignals(description + " " + categories) >= 1 && signals >= 3
                     }
+                    if (!proven) continue
+                    val score = hits * 10 + signals + if (qualified) 2 else 0
+                    if (best == null || score > best.first) best = score to extract
+                }
+                val chosen = best?.second
+                if (chosen != null) {
+                    try { file.writeText(chosen) } catch (_: Exception) {}
+                    CacheStore.prune(context)
+                    return chosen
                 }
             } catch (_: Exception) {}
         }
@@ -1190,7 +1276,11 @@ data class LyricLine(
 data class LyricsResult(
     val lines: List<LyricLine>,
     val sourceId: String = "",
-    val credit: String = ""
+    val credit: String = "",
+    // Vazio por falta de rede nao e letra inexistente: a tela
+    // mostra sem internet, e ausencia nenhuma e marcada.
+    val offline: Boolean = false,
+    val noSources: Boolean = false
 )
 
 /** Fonte de letras da cascata, na ordem sugerida da previa aprovada. */
@@ -1297,7 +1387,7 @@ object Lyrics {
         val prefs = context.getSharedPreferences("emery", Context.MODE_PRIVATE)
         val config = loadConfig(prefs.getString("fontes-letra-v1", null))
             .filter { it.enabled }
-        if (config.isEmpty()) return LyricsResult(emptyList())
+        if (config.isEmpty()) return LyricsResult(emptyList(), noSources = true)
         var allResponded = true
         for (state in config) {
             val result = try {
@@ -1331,7 +1421,7 @@ object Lyrics {
         if (allResponded) {
             try { noneFile.writeText(System.currentTimeMillis().toString()) } catch (_: Exception) {}
         }
-        return LyricsResult(emptyList())
+        return LyricsResult(emptyList(), offline = !allResponded)
     }
 
     // ---------- conferencia de candidato ----------

@@ -12,8 +12,8 @@ android {
         applicationId = "com.emery.music"
         minSdk = 26
         targetSdk = 35
-        versionCode = 342
-        versionName = "0.3.42"
+        versionCode = 343
+        versionName = "0.3.43"
     }
 
     buildTypes {
@@ -39,6 +39,8 @@ android {
     }
     buildFeatures {
         compose = true
+        // Versao nas Configuracoes vem daqui, uma fonte so.
+        buildConfig = true
     }
     packaging {
         resources {

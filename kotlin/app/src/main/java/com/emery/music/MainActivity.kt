@@ -2340,7 +2340,7 @@ private fun SettingsScreen(
                         },
                         fontSize = 34.sp, letterSpacing = (-1.19).sp, fontFamily = EmeryFont
                     )
-                    Text("Versão 0.3.42", color = c.muted, fontSize = 13.5.sp, fontWeight = FontWeight.Medium, fontFamily = EmeryFont, modifier = Modifier.padding(top = 10.dp))
+                    Text("Versão " + BuildConfig.VERSION_NAME, color = c.muted, fontSize = 13.5.sp, fontWeight = FontWeight.Medium, fontFamily = EmeryFont, modifier = Modifier.padding(top = 10.dp))
                 }
             }
         }
@@ -3502,10 +3502,10 @@ private fun ArtistScreen(
     val photoColor by produceState<Color?>(null, hero) {
         value = withContext(Dispatchers.IO) { hero?.let { extractPhotoColor(it) } }
     }
-    val biography by produceState<String?>(null, name) {
+    val biography by produceState<String?>(null, name, identity) {
         value = null
         value = try {
-            withContext(Dispatchers.IO) { Biography.fetch(context, name) }
+            withContext(Dispatchers.IO) { Biography.fetch(context, name, identity) }
         } catch (_: Exception) { null }
     }
     var expanded by remember(name) { mutableStateOf(false) }
@@ -6162,11 +6162,27 @@ private fun LyricsView(
             modifier.fillMaxWidth().padding(28.dp),
             contentAlignment = Alignment.Center
         ) {
-            Text(
-                "Letra não encontrada para esta música.",
-                color = Color.White.copy(alpha = 0.85f),
-                fontSize = 18.sp, fontFamily = EmeryFont
-            )
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(
+                    when {
+                        result?.offline == true -> "Sem internet para buscar a letra."
+                        result?.noSources == true -> "Nenhuma fonte de letras está ligada."
+                        else -> "Letra não encontrada para esta música."
+                    },
+                    color = Color.White.copy(alpha = 0.85f),
+                    fontSize = 18.sp, fontFamily = EmeryFont,
+                    textAlign = TextAlign.Center
+                )
+                if (result?.offline == true) {
+                    Text(
+                        "Confira a conexão e abra a letra de novo.",
+                        color = Color.White.copy(alpha = 0.62f),
+                        fontSize = 14.5.sp, fontFamily = EmeryFont,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(top = 8.dp)
+                    )
+                }
+            }
         }
         else -> {
             // Respiro de cima igual ao ponto de ancoragem, para a
