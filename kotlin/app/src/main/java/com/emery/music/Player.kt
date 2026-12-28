@@ -731,6 +731,53 @@ internal fun PlayerScreen(
                 }
             }
 
+            if (lyricsOpen) {
+                // Escudo invisivel na area dos controles, por cima da
+                // letra e por baixo dos botoes: com os controles na
+                // tela, tocar nos vaos entre eles caia na linha
+                // atras e pulava para aquela parte da musica, o
+                // mesmo problema das faixas com controles ocultos,
+                // agora no classico com eles exibidos. O escudo
+                // consome na passagem principal, depois dos botoes
+                // e antes da linha: botao continua funcionando,
+                // toque no vao so mantem os controles acordados e
+                // arrasto comecando aqui nao rola a letra.
+                val shieldDensity = LocalDensity.current
+                val shieldHeight = if (controlsHeightPx > 0) {
+                    with(shieldDensity) { controlsHeightPx.toDp() }
+                } else 196.dp
+                Box(
+                    modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                        .height(shieldHeight)
+                        .pointerInput(song.id) {
+                            awaitPointerEventScope {
+                                var downPos: Offset? = null
+                                var downTime = 0L
+                                while (true) {
+                                    val event = awaitPointerEvent()
+                                    val change = event.changes.firstOrNull() ?: continue
+                                    when {
+                                        change.pressed && !change.previousPressed -> {
+                                            downPos = change.position
+                                            downTime = change.uptimeMillis
+                                        }
+                                        !change.pressed && change.previousPressed -> {
+                                            val start = downPos
+                                            downPos = null
+                                            if (start != null &&
+                                                (change.position - start).getDistance() <=
+                                                    viewConfiguration.touchSlop &&
+                                                change.uptimeMillis - downTime < 500
+                                            ) userTouched()
+                                        }
+                                        !change.pressed -> downPos = null
+                                    }
+                                    event.changes.forEach { it.consume() }
+                                }
+                            }
+                        }
+                )
+            }
             Column(
                 modifier = Modifier
                     .align(
@@ -873,18 +920,6 @@ internal fun PlayerScreen(
                 }
             }
             }
-        }
-        if (classicTheme) {
-            // Pegada do classico no topo, como na previa: some junto
-            // com os controles da letra depois dos 5 segundos.
-            Box(
-                modifier = Modifier.align(Alignment.TopCenter)
-                    .statusBarsPadding().padding(top = 10.dp)
-                    .alpha(controlsAlpha)
-                    .size(width = 38.dp, height = 5.dp)
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(Color.White.copy(alpha = 0.42f))
-            )
         }
         // Interface oculta: so a foto, artista e titulo na base.
         // Toque em qualquer lugar traz controles e album de volta.

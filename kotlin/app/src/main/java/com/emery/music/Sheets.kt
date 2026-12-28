@@ -934,6 +934,21 @@ internal fun QueueSheet(
     val liveQueue by rememberUpdatedState(queue)
     val liveCurrentIndex by rememberUpdatedState(currentIndex)
     val rowPx = with(LocalDensity.current) { rowHeight.toPx() }
+    // Degrade nas bordas da lista: a linha cortada embaixo, e a de
+    // cima quando ja rolou, desvanecem para o fundo da folha em
+    // vez de terminar em corte seco, como no print. So desvanece
+    // do lado para onde ainda da para rolar: no fim da fila a
+    // ultima linha fica inteira, e no comeco a primeira tambem.
+    val canBack by remember { derivedStateOf { listState.canScrollBackward } }
+    val canForward by remember { derivedStateOf { listState.canScrollForward } }
+    val topFade by animateFloatAsState(
+        targetValue = if (canBack) 1f else 0f,
+        animationSpec = tween(220), label = "fila-degrade-topo"
+    )
+    val bottomFade by animateFloatAsState(
+        targetValue = if (canForward) 1f else 0f,
+        animationSpec = tween(220), label = "fila-degrade-base"
+    )
 
     // Limita o deslocamento as bordas da lista: com uma musica so
     // a seguir ela nem sai do lugar, e nenhuma linha e cortada
@@ -1062,6 +1077,42 @@ internal fun QueueSheet(
             userScrollEnabled = dragId == null,
             modifier = Modifier.fillMaxWidth().heightIn(max = 434.dp)
                 .onSizeChanged { viewportHeightPx = it.height }
+                .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                .drawWithContent {
+                    drawContent()
+                    // Mascara na propria lista, sem retangulo da cor
+                    // da folha por cima: a linha some aos poucos no
+                    // fundo, capa e texto juntos.
+                    if (topFade > 0.01f) {
+                        val band = 28.dp.toPx()
+                        drawRect(
+                            brush = Brush.verticalGradient(
+                                colors = listOf(
+                                    Color.Black.copy(alpha = 1f - topFade),
+                                    Color.Black
+                                ),
+                                startY = 0f, endY = band
+                            ),
+                            size = androidx.compose.ui.geometry.Size(size.width, band),
+                            blendMode = BlendMode.DstIn
+                        )
+                    }
+                    if (bottomFade > 0.01f) {
+                        val band = 40.dp.toPx()
+                        drawRect(
+                            brush = Brush.verticalGradient(
+                                colors = listOf(
+                                    Color.Black,
+                                    Color.Black.copy(alpha = 1f - bottomFade)
+                                ),
+                                startY = size.height - band, endY = size.height
+                            ),
+                            topLeft = Offset(0f, size.height - band),
+                            size = androidx.compose.ui.geometry.Size(size.width, band),
+                            blendMode = BlendMode.DstIn
+                        )
+                    }
+                }
         ) {
             itemsIndexed(queue, key = { _, song -> song.id }) { index, song ->
                 val isCurrent = index == currentIndex
