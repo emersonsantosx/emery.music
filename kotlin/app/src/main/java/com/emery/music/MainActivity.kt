@@ -61,6 +61,7 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -732,6 +733,9 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
     var playerDrag by remember { mutableStateOf(0f) }
     var lyricsOpen by remember { mutableStateOf(false) }
     val pb = remember { PlaybackState() }
+    // Aviso em pilula: notice dispara, lastNotice guarda o texto
+    // durante a saida, quando notice ja voltou a null.
+    var notice by remember { mutableStateOf<String?>(null) }
     var lastNotice by remember { mutableStateOf("") }
     LaunchedEffect(notice) {
         if (notice != null) {
@@ -764,7 +768,6 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
     var pickerSong by remember { mutableStateOf<Song?>(null) }
     var optionsSong by remember { mutableStateOf<Song?>(null) }
     var queueOpen by remember { mutableStateOf(false) }
-    var notice by remember { mutableStateOf<String?>(null) }
     // Fila na ordem fisica que o reprodutor segue e fila de origem,
     // a ordem da lista de onde ela nasceu. O aleatorio embaralha a
     // fisica de verdade: o aleatorio do Media3 sorteia uma ordem e
@@ -3984,7 +3987,7 @@ private fun PlaylistScreen(
 /** Folha inferior do aprovado: sobe com mola sobre veu escuro, cartao
  *  arredondado so em cima, respiro interno equilibrado. */
 @Composable
-private fun BottomSheet(onDismiss: () -> Unit, content: @Composable () -> Unit) {
+private fun BottomSheet(onDismiss: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
     var shown by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { shown = true }
     val alpha by animateFloatAsState(if (shown) 1f else 0f, tween(280), label = "folha-veu")
