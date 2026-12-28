@@ -211,22 +211,22 @@ internal fun CarModeScreen(
     )
     // Capa e informacoes maiores a pedido do Emerson, mantendo a
     // mesma proporcao de diminuicao ao ocultar os controles:
-    // antes 74 com controles e 66 sem (0,892), agora 90 e 80
-    // (0,889), e os textos encolhem na mesma proporcao.
+    // 106 com controles e 94 sem (0,887, igual aos 0,889 de
+    // antes), e os textos encolhem na mesma proporcao.
     val coverSize by animateDpAsState(
-        targetValue = if (controlsVisible) 90.dp else 80.dp,
+        targetValue = if (controlsVisible) 106.dp else 94.dp,
         animationSpec = tween(450), label = "carro-capa"
     )
     val carTitleSize by animateFloatAsState(
-        targetValue = if (controlsVisible) 28f else 25f,
+        targetValue = if (controlsVisible) 33f else 29.5f,
         animationSpec = tween(450), label = "carro-titulo"
     )
     val carArtistSize by animateFloatAsState(
-        targetValue = if (controlsVisible) 21f else 19f,
+        targetValue = if (controlsVisible) 25f else 22.5f,
         animationSpec = tween(450), label = "carro-artista"
     )
     val carAlbumSize by animateFloatAsState(
-        targetValue = if (controlsVisible) 17f else 15f,
+        targetValue = if (controlsVisible) 20f else 17.5f,
         animationSpec = tween(450), label = "carro-album"
     )
 
@@ -314,9 +314,9 @@ internal fun CarModeScreen(
     val latestControlsVisible by rememberUpdatedState(controlsVisible)
     val latestSwipeAnimating by rememberUpdatedState(swipeAnimating)
 
-    // Navegar na musica segurando dois segundos e arrastando,
-    // igual ao reprodutor: arma fora dos botoes do topo e do
-    // painel de controles, as mesmas zonas excluidas do gesto do
+    // Navegar na musica segurando um segundo e arrastando,
+    // menos que os dois do reprodutor, a pedido do Emerson.
+    // Arma fora dos botoes do topo e do painel de controles, as mesmas zonas excluidas do gesto do
     // carro, e com a fila fechada. A musica continua tocando
     // durante o arrasto e so busca ao soltar, sem virar volume
     // nem troca de musica no caminho.
@@ -327,6 +327,7 @@ internal fun CarModeScreen(
         modifier = Modifier.fillMaxSize().background(Color(0xFF0A0E16))
             .longPressScrub(
                 state = scrubState,
+                holdMs = 1000L,
                 canArm = { pos, width, height ->
                     val xDp = pos.x / density.density
                     val yDp = pos.y / density.density
@@ -511,13 +512,23 @@ internal fun CarModeScreen(
                 )
             )
         )
+        // Com a letra aberta, o mesmo efeito escuro dos dois
+        // lados, a pedido do Emerson: o esquerdo espelha o
+        // direito que ja existia, para a letra ler sobre a foto
+        // sem o lado claro brigando com o texto. Entra e sai
+        // junto do desvanecer da letra, sem corte seco.
         Box(
             modifier = Modifier.fillMaxSize().background(
                 Brush.horizontalGradient(
-                    0f to Color(0xFF04060A).copy(alpha = 0.34f),
-                    0.42f to Color.Transparent,
-                    0.72f to Color(0xFF04060A).copy(alpha = if (lyricsOpen) 0.62f else 0f),
-                    1f to Color(0xFF04060A).copy(alpha = if (lyricsOpen) 0.78f else 0f)
+                    0f to Color(0xFF04060A).copy(
+                        alpha = 0.34f + 0.44f * lyricsAlpha
+                    ),
+                    0.28f to Color(0xFF04060A).copy(
+                        alpha = 0.11f + 0.51f * lyricsAlpha
+                    ),
+                    0.52f to Color.Transparent,
+                    0.72f to Color(0xFF04060A).copy(alpha = 0.62f * lyricsAlpha),
+                    1f to Color(0xFF04060A).copy(alpha = 0.78f * lyricsAlpha)
                 )
             )
         )
@@ -654,19 +665,19 @@ internal fun CarModeScreen(
                     }
                     .padding(bottom = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(19.dp)
+                horizontalArrangement = Arrangement.spacedBy(22.dp)
             ) {
                 Box(
                     modifier = Modifier.size(coverSize)
-                        .shadow(18.dp, RoundedCornerShape(17.dp), clip = false)
-                        .clip(RoundedCornerShape(17.dp))
+                        .shadow(18.dp, RoundedCornerShape(20.dp), clip = false)
+                        .clip(RoundedCornerShape(20.dp))
                         .background(TintState.deep)
-                        .border(1.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(17.dp)),
+                        .border(1.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(20.dp)),
                     contentAlignment = Alignment.Center
                 ) {
                     LineIcon(
                         LineIcons.music, Color.White.copy(alpha = 0.45f),
-                        Modifier.size(36.dp), 1.4f
+                        Modifier.size(42.dp), 1.4f
                     )
                     SizedImage(song.albumArtUri, 440, Modifier.fillMaxSize(), song.album)
                 }
@@ -834,7 +845,7 @@ internal fun CarModeScreen(
                 Text(
                     "Deslize para cima e para baixo: volume. " +
                         "Para os lados: trocar de música. " +
-                        "Segure dois segundos e arraste: navegar na música.",
+                        "Segure um segundo e arraste: navegar na música.",
                     color = Color.White, fontSize = 15.sp,
                     fontWeight = FontWeight.Bold, fontFamily = EmeryFont
                 )

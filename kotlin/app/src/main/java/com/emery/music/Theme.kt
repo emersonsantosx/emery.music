@@ -881,6 +881,10 @@ internal class LongPressScrubState {
 @Composable
 internal fun Modifier.longPressScrub(
     state: LongPressScrubState,
+    // Tempo segurando ate armar: dois segundos no reprodutor,
+    // um segundo no modo carro, a pedido do Emerson, para
+    // navegar sem tirar a atencao da estrada por tanto tempo.
+    holdMs: Long = 2000L,
     canArm: (Offset, Int, Int) -> Boolean,
     durationMs: () -> Long,
     positionMs: () -> Long,
@@ -920,7 +924,7 @@ internal fun Modifier.longPressScrub(
                 // segundos so seriam percebidos no primeiro
                 // movimento depois deles.
                 val event = if (candidate && !state.active) {
-                    val remaining = 2000L -
+                    val remaining = holdMs -
                         (System.currentTimeMillis() - downWallMs)
                     withTimeoutOrNull(remaining.coerceAtLeast(1L)) {
                         awaitPointerEvent(PointerEventPass.Initial)
@@ -993,7 +997,7 @@ internal fun Modifier.longPressScrub(
                                 // o gesto de sempre, sem consumir.
                                 candidate = false
                             } else if (
-                                System.currentTimeMillis() - downWallMs >= 2000L
+                                System.currentTimeMillis() - downWallMs >= holdMs
                             ) {
                                 activate()
                                 if (state.active) change.consume()

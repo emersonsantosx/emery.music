@@ -739,7 +739,7 @@ internal fun LyricsView(
                     end = if (carMode) 0.dp else 22.dp,
                     top = anchorDp, bottom = bottomDp
                 ),
-                verticalArrangement = Arrangement.spacedBy(if (carMode) 18.dp else 26.dp)
+                verticalArrangement = Arrangement.spacedBy(if (carMode) 22.dp else 26.dp)
             ) {
                 itemsIndexed(
                     loaded,
@@ -1113,10 +1113,11 @@ internal fun LyricLineText(
             state = state,
             positionMs = positionMs,
             contrast = contrast,
-            // No painel de paisagem do carro a linha principal e
-            // de 25, como na previa, para caber ao lado da capa.
+            // No painel de paisagem do carro a linha principal
+            // era de 25 na previa; o Emerson pediu maior para
+            // ler dirigindo, agora 30, igual ao reprodutor.
             fontSize = if (carMode) {
-                if (block.smallMain) 17 else 25
+                if (block.smallMain) 20 else 30
             } else if (block.smallMain) 20 else 30,
             backing = block.smallMain
         )
@@ -1150,7 +1151,7 @@ internal fun LyricLineText(
                     state = state,
                     positionMs = positionMs,
                     contrast = contrast,
-                    fontSize = if (carMode) 17 else 20,
+                    fontSize = 20,
                     backing = true
                 )
             }
