@@ -209,9 +209,25 @@ internal fun CarModeScreen(
         targetValue = if (lyricsOpen) 1f else 0f,
         animationSpec = tween(450), label = "carro-letra"
     )
+    // Capa e informacoes maiores a pedido do Emerson, mantendo a
+    // mesma proporcao de diminuicao ao ocultar os controles:
+    // antes 74 com controles e 66 sem (0,892), agora 90 e 80
+    // (0,889), e os textos encolhem na mesma proporcao.
     val coverSize by animateDpAsState(
-        targetValue = if (controlsVisible) 74.dp else 66.dp,
+        targetValue = if (controlsVisible) 90.dp else 80.dp,
         animationSpec = tween(450), label = "carro-capa"
+    )
+    val carTitleSize by animateFloatAsState(
+        targetValue = if (controlsVisible) 28f else 25f,
+        animationSpec = tween(450), label = "carro-titulo"
+    )
+    val carArtistSize by animateFloatAsState(
+        targetValue = if (controlsVisible) 21f else 19f,
+        animationSpec = tween(450), label = "carro-artista"
+    )
+    val carAlbumSize by animateFloatAsState(
+        targetValue = if (controlsVisible) 17f else 15f,
+        animationSpec = tween(450), label = "carro-album"
     )
 
     // Volume do aparelho, sem o indicador do sistema por cima do
@@ -521,11 +537,6 @@ internal fun CarModeScreen(
                     " music", color = Color.White, fontSize = 15.sp,
                     fontWeight = FontWeight.ExtraBold, fontFamily = EmeryFont
                 )
-                Text(
-                    " · carro", color = Color.White.copy(alpha = 0.68f),
-                    fontSize = 15.sp, fontWeight = FontWeight.Bold,
-                    fontFamily = EmeryFont
-                )
             }
             Spacer(Modifier.weight(1f))
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -601,32 +612,33 @@ internal fun CarModeScreen(
                     }
                     .padding(bottom = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(16.dp)
+                horizontalArrangement = Arrangement.spacedBy(19.dp)
             ) {
                 Box(
                     modifier = Modifier.size(coverSize)
-                        .shadow(18.dp, RoundedCornerShape(14.dp), clip = false)
-                        .clip(RoundedCornerShape(14.dp))
+                        .shadow(18.dp, RoundedCornerShape(17.dp), clip = false)
+                        .clip(RoundedCornerShape(17.dp))
                         .background(TintState.deep)
-                        .border(1.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(14.dp)),
+                        .border(1.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(17.dp)),
                     contentAlignment = Alignment.Center
                 ) {
                     LineIcon(
                         LineIcons.music, Color.White.copy(alpha = 0.45f),
-                        Modifier.size(30.dp), 1.4f
+                        Modifier.size(36.dp), 1.4f
                     )
                     SizedImage(song.albumArtUri, 440, Modifier.fillMaxSize(), song.album)
                 }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        song.title, color = Color.White, fontSize = 23.sp,
-                        lineHeight = 25.sp, fontWeight = FontWeight.ExtraBold,
+                        song.title, color = Color.White, fontSize = carTitleSize.sp,
+                        lineHeight = (carTitleSize * 1.08f).sp, fontWeight = FontWeight.ExtraBold,
                         letterSpacing = (-0.35).sp, fontFamily = EmeryFont,
                         maxLines = 1, overflow = TextOverflow.Ellipsis
                     )
                     Text(
                         song.artist, color = Color.White.copy(alpha = 0.78f),
-                        fontSize = 17.sp, lineHeight = 20.sp,
+                        fontSize = carArtistSize.sp,
+                        lineHeight = (carArtistSize * 1.15f).sp,
                         fontWeight = FontWeight.Medium, fontFamily = EmeryFont,
                         maxLines = 1, overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.padding(top = 3.dp)
@@ -635,7 +647,8 @@ internal fun CarModeScreen(
                         listOf(song.album, if (song.year > 0) song.year.toString() else "")
                             .filter { it.isNotBlank() }.joinToString(" · "),
                         color = Color.White.copy(alpha = 0.52f),
-                        fontSize = 14.sp, lineHeight = 17.sp,
+                        fontSize = carAlbumSize.sp,
+                        lineHeight = (carAlbumSize * 1.18f).sp,
                         fontWeight = FontWeight.Medium, fontFamily = EmeryFont,
                         maxLines = 1, overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.padding(top = 2.dp)
