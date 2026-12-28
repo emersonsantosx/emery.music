@@ -19,7 +19,7 @@ import java.security.MessageDigest
 private class HttpResult(val body: String?, val responded: Boolean)
 
 private fun httpGet(
-    url: String, userAgent: String = "emery-music/0.3.46 (Android)"
+    url: String, userAgent: String = "emery-music/0.3.47 (Android)"
 ): HttpResult = try {
     val conn = URL(url).openConnection() as HttpURLConnection
     conn.connectTimeout = 10000
@@ -195,7 +195,7 @@ private fun downloadPhoto(
     val conn = URL(url).openConnection() as HttpURLConnection
     conn.connectTimeout = 10000
     conn.readTimeout = 20000
-    conn.setRequestProperty("User-Agent", "emery-music/0.3.46 (Android)")
+    conn.setRequestProperty("User-Agent", "emery-music/0.3.47 (Android)")
     val tmp = File(file.parentFile, file.name + ".tmp")
     conn.inputStream.use { input -> tmp.outputStream().use { input.copyTo(it) } }
     if (tmp.length() <= 8000) { tmp.delete(); return null }
@@ -321,10 +321,15 @@ data class ArtistIdentity(
 )
 
 fun artistIdentity(artist: String, songs: List<Song>): ArtistIdentity {
-    val mine = songs.filter { normalize(it.artist) == normalize(artist) }
+    // Chaves prontas da leitura: antes normalize() com Normalizer
+    // e regex rodava duas vezes por musica da biblioteca inteira
+    // para cada artista, na thread principal, quando a secao de
+    // artistas do Inicio entrava na tela. Era a travada ao rolar.
+    val key = normalize(artist)
+    val mine = songs.filter { it.artistKey == key }
     return ArtistIdentity(
-        albums = mine.map { it.album }.distinctBy { normalize(it) }.take(48),
-        tracks = mine.map { it.title }.distinctBy { normalize(it) }.take(96),
+        albums = mine.distinctBy { it.albumTitleKey }.map { it.album }.take(48),
+        tracks = mine.distinctBy { it.titleKey }.map { it.title }.take(96),
         genres = mine.map { it.genre }.distinctBy { normalize(it) }.take(8)
     )
 }

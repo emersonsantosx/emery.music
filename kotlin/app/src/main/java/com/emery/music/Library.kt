@@ -82,6 +82,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.LazyListState
@@ -205,12 +206,194 @@ import org.json.JSONObject
 import kotlin.math.roundToInt
 
 
-@Composable
-internal fun AlbumsScreen(songs: List<Song>, onAlbum: (String) -> Unit) {
-    val albums = remember(songs) {
-        songs.groupBy { it.albumKey }.values
-            .sortedBy { it.first().albumKey }
+/** Ordenacao das secoes completas, no espirito das referencias:
+ *  Apple Music ordena por titulo, artista, data de adicao e ano;
+ *  YouTube Music por adicionadas recentemente e A a Z ou Z a A,
+ *  escolha por secao; Poweramp, Oto e Musicolet, players offline,
+ *  dao a cada categoria a sua ordem, guardada, com ano, duracao
+ *  e data de adicao onde o dado existe. Aqui so entra opcao que
+ *  a biblioteca sustenta: titulo, artista, album, ano, duracao,
+ *  contagem de faixas e albuns e data de adicao. Sem reproducoes
+ *  nem avaliacao, que o app nao guarda. A escolha de cada secao
+ *  fica guardada e o Inicio nao muda, continua recentes. */
+internal data class SortOption(val id: String, val label: String, val short: String)
+
+internal val songSortOptions = listOf(
+    SortOption("artista", "Artista de A a Z", "Artista"),
+    SortOption("recentes", "Adicionadas recentemente", "Recentes"),
+    SortOption("titulo-az", "Título de A a Z", "Título A a Z"),
+    SortOption("titulo-za", "Título de Z a A", "Título Z a A"),
+    SortOption("album", "Álbum de A a Z", "Álbum"),
+    SortOption("ano", "Ano, mais recentes", "Ano"),
+    SortOption("duracao", "Duração, mais curtas", "Duração")
+)
+internal val albumSortOptions = listOf(
+    SortOption("titulo-az", "Título de A a Z", "Título A a Z"),
+    SortOption("recentes", "Adicionados recentemente", "Recentes"),
+    SortOption("titulo-za", "Título de Z a A", "Título Z a A"),
+    SortOption("artista", "Artista de A a Z", "Artista"),
+    SortOption("ano", "Ano, mais recentes", "Ano"),
+    SortOption("faixas", "Mais faixas", "Mais faixas")
+)
+internal val artistSortOptions = listOf(
+    SortOption("nome-az", "Nome de A a Z", "Nome A a Z"),
+    SortOption("recentes", "Adicionados recentemente", "Recentes"),
+    SortOption("nome-za", "Nome de Z a A", "Nome Z a A"),
+    SortOption("faixas", "Mais faixas", "Mais faixas"),
+    SortOption("albuns", "Mais álbuns", "Mais álbuns")
+)
+
+internal fun sortSongs(songs: List<Song>, sort: String): List<Song> = when (sort) {
+    "recentes" -> songs.sortedWith(
+        compareByDescending<Song> { it.addedAt }
+            .thenBy { it.artistKey }.thenBy { it.albumTitleKey }
+            .thenBy { it.track }.thenBy { it.titleKey }
+    )
+    "titulo-az" -> songs.sortedWith(
+        compareBy<Song> { it.titleKey }.thenBy { it.artistKey }.thenBy { it.albumTitleKey }
+    )
+    "titulo-za" -> songs.sortedWith(
+        compareByDescending<Song> { it.titleKey }.thenBy { it.artistKey }.thenBy { it.albumTitleKey }
+    )
+    "album" -> songs.sortedWith(
+        compareBy<Song> { it.albumTitleKey }.thenBy { it.artistKey }
+            .thenBy { it.track }.thenBy { it.titleKey }
+    )
+    // Ano desconhecido, zero na tag, vai para o fim.
+    "ano" -> songs.sortedWith(
+        compareByDescending<Song> { if (it.year > 0) it.year else -1 }
+            .thenBy { it.artistKey }.thenBy { it.albumTitleKey }.thenBy { it.track }
+    )
+    "duracao" -> songs.sortedWith(
+        compareBy<Song> { it.durationMs }.thenBy { it.titleKey }
+    )
+    else -> songs.sortedWith(
+        compareBy<Song> { it.artistKey }.thenBy { it.albumTitleKey }
+            .thenBy { it.track }.thenBy { it.titleKey }
+    )
+}
+
+internal fun sortAlbums(songs: List<Song>, sort: String): List<List<Song>> {
+    val groups = songs.groupBy { it.albumKey }.values.toList()
+    return when (sort) {
+        "recentes" -> groups.sortedWith(
+            compareByDescending<List<Song>> { group -> group.maxOf { it.addedAt } }
+                .thenBy { it.first().artistKey }.thenBy { it.first().albumTitleKey }
+        )
+        "titulo-za" -> groups.sortedWith(
+            compareByDescending<List<Song>> { it.first().albumTitleKey }
+                .thenBy { it.first().artistKey }
+        )
+        "artista" -> groups.sortedWith(
+            compareBy<List<Song>> { it.first().artistKey }
+                .thenBy { it.first().albumTitleKey }
+        )
+        "ano" -> groups.sortedWith(
+            compareByDescending<List<Song>> { group ->
+                group.maxOf { if (it.year > 0) it.year else -1 }
+            }.thenBy { it.first().artistKey }.thenBy { it.first().albumTitleKey }
+        )
+        "faixas" -> groups.sortedWith(
+            compareByDescending<List<Song>> { it.size }
+                .thenBy { it.first().albumTitleKey }.thenBy { it.first().artistKey }
+        )
+        else -> groups.sortedWith(
+            compareBy<List<Song>> { it.first().albumTitleKey }
+                .thenBy { it.first().artistKey }
+        )
     }
+}
+
+internal fun sortArtists(songs: List<Song>, sort: String): List<Triple<String, Int, Int>> {
+    val groups = songs.groupBy { it.artist }.entries.map { (artist, list) ->
+        Triple(artist, list.size, list.distinctBy { it.albumKey }.size) to
+            list.maxOf { it.addedAt }
+    }
+    val sorted = when (sort) {
+        "recentes" -> groups.sortedWith(
+            compareByDescending<Pair<Triple<String, Int, Int>, Long>> { it.second }
+                .thenBy { normalize(it.first.first) }
+        )
+        "nome-za" -> groups.sortedWith(
+            compareByDescending<Pair<Triple<String, Int, Int>, Long>> {
+                normalize(it.first.first)
+            }
+        )
+        "faixas" -> groups.sortedWith(
+            compareByDescending<Pair<Triple<String, Int, Int>, Long>> { it.first.second }
+                .thenBy { normalize(it.first.first) }
+        )
+        "albuns" -> groups.sortedWith(
+            compareByDescending<Pair<Triple<String, Int, Int>, Long>> { it.first.third }
+                .thenBy { normalize(it.first.first) }
+        )
+        else -> groups.sortedWith(
+            compareBy<Pair<Triple<String, Int, Int>, Long>> { normalize(it.first.first) }
+        )
+    }
+    return sorted.map { it.first }
+}
+
+/** Pilula de ordenacao no topo da secao: icone de linhas, ordem
+ *  atual e seta. Discreta, no padrao das pilulas do aprovado. */
+@Composable
+internal fun SortPill(label: String, onClick: () -> Unit) {
+    Row(
+        modifier = Modifier.clip(RoundedCornerShape(999.dp))
+            .background(ThemeState.colors.surface)
+            .border(1.dp, ThemeState.colors.line, RoundedCornerShape(999.dp))
+            .tap { onClick() }
+            .padding(horizontal = 14.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        LineIcon(LineIcons.sort, ThemeState.colors.muted, Modifier.size(16.dp), 1.9f)
+        Spacer(Modifier.size(8.dp))
+        Text(label, color = ThemeState.colors.text, fontSize = 13.5.sp,
+            fontWeight = FontWeight.SemiBold, fontFamily = EmeryFont, maxLines = 1)
+        Spacer(Modifier.size(6.dp))
+        LineIcon(LineIcons.chevronDown, ThemeState.colors.muted, Modifier.size(14.dp), 2f)
+    }
+}
+
+/** Folha de ordenacao da secao, mesma folha aprovada das opcoes
+ *  da musica: titulo, opcoes com o certo na atual, tocar escolhe
+ *  e fecha, tocar fora ou arrastar fecha sem mudar nada. */
+@Composable
+internal fun SortSheet(
+    title: String,
+    options: List<SortOption>,
+    current: String,
+    onDismiss: () -> Unit,
+    onPick: (String) -> Unit
+) {
+    BottomSheet(onDismiss) {
+        SheetTitle(title)
+        Spacer(Modifier.height(8.dp))
+        options.forEach { option ->
+            Row(
+                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
+                    .tap { onPick(option.id) }
+                    .padding(horizontal = 6.dp, vertical = 13.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(option.label, color = ThemeState.colors.text, fontSize = 15.5.sp,
+                    fontWeight = if (option.id == current) FontWeight.Bold else FontWeight.SemiBold,
+                    fontFamily = EmeryFont, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f))
+                if (option.id == current) {
+                    LineIcon(LineIcons.check, TintState.accent, Modifier.size(19.dp), 2.1f)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun AlbumsScreen(
+    songs: List<Song>, onAlbum: (String) -> Unit,
+    sort: String = "titulo-az", onSort: () -> Unit = {}
+) {
+    val albums = remember(songs, sort) { sortAlbums(songs, sort) }
     // Grade em tela cheia rolando por baixo do cabecalho e do titulo
     // fixo: a primeira fileira nasce inteira com respiro abaixo da
     // contagem e derrete no veu longo ao rolar, sem corte seco e
@@ -221,10 +404,13 @@ internal fun AlbumsScreen(songs: List<Song>, onAlbum: (String) -> Unit) {
         state = gridState,
         columns = GridCells.Fixed(2),
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = LayoutState.topPad + LayoutState.fixedBlock + 22.dp, bottom = LayoutState.bottomPad + 20.dp),
+        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = LayoutState.topPad + LayoutState.fixedBlock + 14.dp, bottom = LayoutState.bottomPad + 20.dp),
         horizontalArrangement = Arrangement.spacedBy(16.dp),
         verticalArrangement = Arrangement.spacedBy(22.dp)
     ) {
+        item(span = { GridItemSpan(maxLineSpan) }) {
+            SortPill(albumSortOptions.firstOrNull { it.id == sort }?.short ?: "Título A a Z", onSort)
+        }
         items(albums, key = { it.first().albumKey }) { albumSongs ->
             val first = albumSongs.first()
             Column(modifier = Modifier.tap { onAlbum(first.albumKey) }) {
@@ -240,12 +426,11 @@ internal fun AlbumsScreen(songs: List<Song>, onAlbum: (String) -> Unit) {
 }
 
 @Composable
-internal fun ArtistsScreen(songs: List<Song>, onArtist: (String) -> Unit) {
-    val artists = remember(songs) {
-        songs.groupBy { it.artist }.entries
-            .map { (artist, list) -> Triple(artist, list.size, list.distinctBy { it.albumKey }.size) }
-            .sortedBy { normalize(it.first) }
-    }
+internal fun ArtistsScreen(
+    songs: List<Song>, onArtist: (String) -> Unit,
+    sort: String = "nome-az", onSort: () -> Unit = {}
+) {
+    val artists = remember(songs, sort) { sortArtists(songs, sort) }
     // Mesmo cuidado da aba Albuns: grade em tela cheia, titulo e
     // contagem fixos no cabecalho, primeira fileira inteira com
     // respiro e veu longo derretendo os cartoes ao rolar.
@@ -255,10 +440,13 @@ internal fun ArtistsScreen(songs: List<Song>, onArtist: (String) -> Unit) {
         state = gridState,
         columns = GridCells.Fixed(2),
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = LayoutState.topPad + LayoutState.fixedBlock + 22.dp, bottom = LayoutState.bottomPad + 20.dp),
+        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = LayoutState.topPad + LayoutState.fixedBlock + 14.dp, bottom = LayoutState.bottomPad + 20.dp),
         horizontalArrangement = Arrangement.spacedBy(16.dp),
         verticalArrangement = Arrangement.spacedBy(22.dp)
     ) {
+        item(span = { GridItemSpan(maxLineSpan) }) {
+            SortPill(artistSortOptions.firstOrNull { it.id == sort }?.short ?: "Nome A a Z", onSort)
+        }
         items(artists, key = { it.first }) { (artist, songCount, albumCount) ->
             Column(modifier = Modifier.tap { onArtist(artist) }) {
                 ArtistPhoto(

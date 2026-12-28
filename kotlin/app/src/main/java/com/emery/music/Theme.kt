@@ -548,6 +548,8 @@ internal object LineIcons {
     val folder = listOf("M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z")
     val points = listOf("F M12 3.4a1.6 1.6 0 1 0 0 3.2 1.6 1.6 0 1 0 0-3.2ZM12 10.4a1.6 1.6 0 1 0 0 3.2 1.6 1.6 0 1 0 0-3.2ZM12 17.4a1.6 1.6 0 1 0 0 3.2 1.6 1.6 0 1 0 0-3.2Z")
     val check = listOf("m4.5 12.5 5 5 10-11")
+    // Ordenar: linhas encurtando, mesmo traco dos outros icones.
+    val sort = listOf("M4 6h13M4 12h9M4 18h5")
     val plus = listOf("M12 5v14M5 12h14")
     val listPlay = listOf("M4 6h13M4 12h9M4 18h9", "m16.5 14.5 4.5 2.8-4.5 2.7Z")
     // Fila e opcoes da musica, mesmos caminhos da folha aprovada

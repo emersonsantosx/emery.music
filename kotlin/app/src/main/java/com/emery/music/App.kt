@@ -293,6 +293,13 @@ internal fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
             ?.mapNotNull { it.toLongOrNull() } ?: emptyList())
     }
     var usingFolder by remember { mutableStateOf(prefs.getString("pasta", null) != null) }
+    // Ordem de cada secao completa, guardada por secao como nas
+    // referencias. Padrao e a ordem que ja existia, nada muda
+    // sozinho na atualizacao. O Inicio fica fora, sempre recentes.
+    var songSort by remember { mutableStateOf(prefs.getString("ordem-musicas", "artista") ?: "artista") }
+    var albumSort by remember { mutableStateOf(prefs.getString("ordem-albuns", "titulo-az") ?: "titulo-az") }
+    var artistSort by remember { mutableStateOf(prefs.getString("ordem-artistas", "nome-az") ?: "nome-az") }
+    var sortSheet by remember { mutableStateOf<Tab?>(null) }
     var pickerSong by remember { mutableStateOf<Song?>(null) }
     var optionsSong by remember { mutableStateOf<Song?>(null) }
     var queueOpen by remember { mutableStateOf(false) }
@@ -326,12 +333,13 @@ internal fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
     // busca, pagina de detalhe, aba inicial. So fecha o aplicativo
     // na tela inicial sem nada aberto.
     BackHandler(
-        enabled = pickerSong != null || optionsSong != null || queueOpen ||
+        enabled = pickerSong != null || optionsSong != null || queueOpen || sortSheet != null ||
             creatingPlaylist || renameTarget != null ||
             deleteTarget != null || lyricsOpen || playerOpen || searchOpen ||
             detailStack.isNotEmpty() || tab != Tab.Inicio
     ) {
         when {
+            sortSheet != null -> sortSheet = null
             pickerSong != null -> pickerSong = null
             optionsSong != null -> optionsSong = null
             queueOpen -> queueOpen = false
@@ -917,6 +925,7 @@ internal fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
         else buildSearch(songs, query)
     }
     val totalDuration = remember(songs) { formatTotalDuration(songs.sumOf { it.durationMs }) }
+    val sortedSongs = remember(songs, songSort) { sortSongs(songs, songSort) }
     // Titulo e contagem fixos de cada aba, desenhados no cabecalho
     // acima do veu. Busca, configuracoes e detalhes com voltar
     // proprio nao tem titulo fixo: o comportamento deles nao muda.
@@ -1134,17 +1143,25 @@ internal fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                     Tab.Musicas -> SongList(
                         title = "Músicas",
                         subtitle = "${songs.size} músicas · $totalDuration",
-                        songs = songs,
+                        songs = sortedSongs,
                         currentId = highlightId,
                         favorites = favorites,
                         onFavorite = { toggleFavorite(it) },
-                        onPlay = { song -> playQueue(songs, song) },
-                        onPlayAll = { playQueue(songs, songs.first(), false) },
-                        onShuffle = { playQueue(songs, songs.random(), true) },
-                        onMore = { optionsSong = it }
+                        onPlay = { song -> playQueue(sortedSongs, song) },
+                        onPlayAll = { playQueue(sortedSongs, sortedSongs.first(), false) },
+                        onShuffle = { playQueue(sortedSongs, sortedSongs.random(), true) },
+                        onMore = { optionsSong = it },
+                        sortLabel = songSortOptions.firstOrNull { it.id == songSort }?.short ?: "Artista",
+                        onSort = { sortSheet = Tab.Musicas }
                     )
-                    Tab.Albuns -> AlbumsScreen(songs) { pushDetail(Detail.Album(it)) }
-                    Tab.Artistas -> ArtistsScreen(songs) { pushDetail(Detail.Artist(it)) }
+                    Tab.Albuns -> AlbumsScreen(
+                        songs, { pushDetail(Detail.Album(it)) },
+                        sort = albumSort, onSort = { sortSheet = Tab.Albuns }
+                    )
+                    Tab.Artistas -> ArtistsScreen(
+                        songs, { pushDetail(Detail.Artist(it)) },
+                        sort = artistSort, onSort = { sortSheet = Tab.Artistas }
+                    )
                     Tab.Generos -> GenresScreen(songs) { pushDetail(Detail.Genre(it)) }
                 }
             }
@@ -1394,6 +1411,44 @@ internal fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                 onArtist = { playerOpen = false; lyricsOpen = false; pushDetail(Detail.Artist(currentSong.artist)) },
                 onAlbum = { playerOpen = false; lyricsOpen = false; pushDetail(Detail.Album(currentSong.albumKey)) },
                 onDragChange = { playerDrag = it }
+            )
+        }
+        val sorting = sortSheet
+        if (sorting != null) {
+            SortSheet(
+                title = when (sorting) {
+                    Tab.Albuns -> "Ordenar álbuns"
+                    Tab.Artistas -> "Ordenar artistas"
+                    else -> "Ordenar músicas"
+                },
+                options = when (sorting) {
+                    Tab.Albuns -> albumSortOptions
+                    Tab.Artistas -> artistSortOptions
+                    else -> songSortOptions
+                },
+                current = when (sorting) {
+                    Tab.Albuns -> albumSort
+                    Tab.Artistas -> artistSort
+                    else -> songSort
+                },
+                onDismiss = { sortSheet = null },
+                onPick = { picked ->
+                    when (sorting) {
+                        Tab.Albuns -> {
+                            albumSort = picked
+                            prefs.edit().putString("ordem-albuns", picked).apply()
+                        }
+                        Tab.Artistas -> {
+                            artistSort = picked
+                            prefs.edit().putString("ordem-artistas", picked).apply()
+                        }
+                        else -> {
+                            songSort = picked
+                            prefs.edit().putString("ordem-musicas", picked).apply()
+                        }
+                    }
+                    sortSheet = null
+                }
             )
         }
         // Menu completo da musica e folha da fila, no desenho da

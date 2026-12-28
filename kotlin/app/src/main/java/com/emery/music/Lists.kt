@@ -345,7 +345,9 @@ internal fun SongList(
     onPlay: (Song) -> Unit,
     onPlayAll: (() -> Unit)? = null,
     onShuffle: (() -> Unit)? = null,
-    onMore: ((Song) -> Unit)? = null
+    onMore: ((Song) -> Unit)? = null,
+    sortLabel: String? = null,
+    onSort: (() -> Unit)? = null
 ) {
     val topVeilState = rememberLazyListState()
     ReportTopVeil(topVeilState)
@@ -359,6 +361,11 @@ internal fun SongList(
         item {
             if (onPlayAll != null && onShuffle != null && songs.isNotEmpty()) {
                 PlayButtons(onPlayAll, onShuffle)
+            }
+            if (sortLabel != null && onSort != null) {
+                Row(modifier = Modifier.padding(start = 20.dp, bottom = 14.dp)) {
+                    SortPill(sortLabel, onSort)
+                }
             }
         }
         items(songs, key = { it.id }) { song ->

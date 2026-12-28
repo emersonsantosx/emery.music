@@ -252,12 +252,47 @@ internal fun HomeScreen(
     // Inicio aprovado: saudacao fina, secoes de 30dp, Musicas em lista,
     // Albuns em grade de 2, Artistas em grade de 4 com foto redonda e
     // Playlists em grade de 2. Nada de fileira horizontal generica.
-    val albums = remember(songs) { songs.distinctBy { it.albumKey }.take(4) }
-    val artists = remember(songs) {
-        songs.distinctBy { it.artist }.sortedBy { it.artistKey }.map { it.artist }.take(8)
+    // As tres secoes mostram o que entrou por ultimo na biblioteca:
+    // musica pela propria data, album e artista pela musica mais
+    // recente deles. Empate de data, lote baixado junto, cai para
+    // artista, album e faixa, para o lote nascer em ordem.
+    val recentSongs = remember(songs) {
+        songs.sortedWith(
+            compareByDescending<Song> { it.addedAt }
+                .thenBy { it.artistKey }.thenBy { it.albumTitleKey }
+                .thenBy { it.track }.thenBy { it.titleKey }
+        )
     }
+    val albums = remember(songs) {
+        songs.groupBy { it.albumKey }.values
+            .sortedWith(
+                compareByDescending<List<Song>> { group -> group.maxOf { it.addedAt } }
+                    .thenBy { it.first().artistKey }.thenBy { it.first().albumTitleKey }
+            )
+            .map { it.first() }.take(4)
+    }
+    val artists = remember(songs) {
+        songs.groupBy { it.artist }.entries
+            .sortedWith(
+                compareByDescending<Map.Entry<String, List<Song>>> { it.value.maxOf { song -> song.addedAt } }
+                    .thenBy { normalize(it.key) }
+            )
+            .map { it.key }.take(8)
+    }
+    val albumRows = albums.chunked(2)
+    val artistRows = artists.chunked(4)
+    val playlistCards: List<Pair<String, () -> Unit>> =
+        listOf("favoritas" to onFavorites) +
+            playlists.map { "pl-${it.id}" to { onPlaylist(it.id) } }
+    val playlistRows = playlistCards.chunked(2)
     val topVeilState = rememberLazyListState()
     ReportTopVeil(topVeilState)
+    // Cada fileira e um item proprio da lista: antes Albuns,
+    // Artistas e Playlists moravam num item gigante so, e ao rolar
+    // ate ele o Compose compunha e media tudo de uma vez, capas,
+    // oito fotos de artista e mosaicos, bem na hora em que a secao
+    // de albuns ia aparecer. Era a travada relatada. Agora cada
+    // fileira entra sozinha, como as linhas de musica ja entravam.
     LazyColumn(
         state = topVeilState,
         modifier = Modifier.fillMaxSize(),
@@ -281,7 +316,6 @@ internal fun HomeScreen(
                             SizedImage(
                                 song.albumArtUri, 360,
                                 Modifier.fillMaxWidth().aspectRatio(1f)
-                                    
                                     .clip(RoundedCornerShape(16.dp))
                                     .background(ThemeState.colors.surface2),
                                 song.album
@@ -297,134 +331,126 @@ internal fun HomeScreen(
             SectionHead("Músicas") { onSeeAll(Tab.Musicas) }
             Spacer(Modifier.height(12.dp))
         }
-        items(songs.take(12), key = { it.id }) { song ->
-            SongRow(song, song.id == currentId, song.id in favorites, { onFavorite(song) }, { onPlay(songs, song, null) },
+        items(recentSongs.take(12), key = { it.id }) { song ->
+            SongRow(song, song.id == currentId, song.id in favorites, { onFavorite(song) }, { onPlay(recentSongs, song, null) },
                 onMore = onMore?.let { more -> { more(song) } })
         }
         item {
             Spacer(Modifier.height(14.dp))
             SectionHead("Álbuns") { onSeeAll(Tab.Albuns) }
             Spacer(Modifier.height(12.dp))
-            // .grade-albuns: 2 colunas, vao 22 x 16, capa raio 18 com sombra.
-            Column(
-                modifier = Modifier.padding(horizontal = 20.dp),
-                verticalArrangement = Arrangement.spacedBy(22.dp)
-            ) {
-                albums.chunked(2).forEach { rowAlbums ->
-                    Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                        rowAlbums.forEach { song ->
-                            Column(modifier = Modifier.weight(1f).tap { onAlbum(song.albumKey) }) {
-                                SizedImage(
-                                    song.albumArtUri, 540,
-                                    Modifier.fillMaxWidth().aspectRatio(1f)
-                                        
-                                        .clip(RoundedCornerShape(18.dp))
-                                        .background(ThemeState.colors.surface2),
-                                    song.album
-                                )
-                                Text(song.album, color = ThemeState.colors.text, fontWeight = FontWeight.Bold, fontSize = 15.sp, letterSpacing = (-0.15).sp, fontFamily = EmeryFont, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 11.dp))
-                                Text(song.artist, color = ThemeState.colors.muted, fontSize = 13.sp, fontWeight = FontWeight.Medium, fontFamily = EmeryFont, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 1.dp))
-                            }
+        }
+        // .grade-albuns: 2 colunas, vao 22 x 16, capa raio 18 com sombra.
+        itemsIndexed(albumRows, key = { _, row -> row.first().albumKey }) { index, rowAlbums ->
+            Column(modifier = Modifier.padding(horizontal = 20.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                    rowAlbums.forEach { song ->
+                        Column(modifier = Modifier.weight(1f).tap { onAlbum(song.albumKey) }) {
+                            SizedImage(
+                                song.albumArtUri, 540,
+                                Modifier.fillMaxWidth().aspectRatio(1f)
+                                    .clip(RoundedCornerShape(18.dp))
+                                    .background(ThemeState.colors.surface2),
+                                song.album
+                            )
+                            Text(song.album, color = ThemeState.colors.text, fontWeight = FontWeight.Bold, fontSize = 15.sp, letterSpacing = (-0.15).sp, fontFamily = EmeryFont, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 11.dp))
+                            Text(song.artist, color = ThemeState.colors.muted, fontSize = 13.sp, fontWeight = FontWeight.Medium, fontFamily = EmeryFont, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 1.dp))
                         }
-                        if (rowAlbums.size == 1) Spacer(Modifier.weight(1f))
                     }
+                    if (rowAlbums.size == 1) Spacer(Modifier.weight(1f))
                 }
+                if (index < albumRows.lastIndex) Spacer(Modifier.height(22.dp))
             }
+        }
+        item {
             Spacer(Modifier.height(30.dp))
             SectionHead("Artistas") { onSeeAll(Tab.Artistas) }
             Spacer(Modifier.height(12.dp))
-            // .grade-artistas: 4 colunas, foto redonda, nome 12.5sp centrado.
-            Column(
-                modifier = Modifier.padding(horizontal = 20.dp),
-                verticalArrangement = Arrangement.spacedBy(22.dp)
-            ) {
-                artists.chunked(4).forEach { rowArtists ->
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        rowArtists.forEach { artist ->
-                            Column(
-                                modifier = Modifier.weight(1f).tap { onArtist(artist) },
-                                horizontalAlignment = Alignment.CenterHorizontally
-                            ) {
-                                ArtistPhoto(
-                                    artist,
-                                    songs,
-                                    Modifier.fillMaxWidth().aspectRatio(1f)
-                                        .clip(CircleShape)
-                                )
-                                Text(artist, color = ThemeState.colors.text, fontWeight = FontWeight.SemiBold, fontSize = 12.5.sp, lineHeight = 16.sp, fontFamily = EmeryFont, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 9.dp))
-                            }
+        }
+        // .grade-artistas: 4 colunas, foto redonda, nome 12.5sp centrado.
+        itemsIndexed(artistRows, key = { _, row -> row.first() }) { index, rowArtists ->
+            Column(modifier = Modifier.padding(horizontal = 20.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    rowArtists.forEach { artist ->
+                        Column(
+                            modifier = Modifier.weight(1f).tap { onArtist(artist) },
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            ArtistPhoto(
+                                artist,
+                                songs,
+                                Modifier.fillMaxWidth().aspectRatio(1f)
+                                    .clip(CircleShape)
+                            )
+                            Text(artist, color = ThemeState.colors.text, fontWeight = FontWeight.SemiBold, fontSize = 12.5.sp, lineHeight = 16.sp, fontFamily = EmeryFont, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 9.dp))
                         }
-                        repeat(4 - rowArtists.size) { Spacer(Modifier.weight(1f)) }
                     }
+                    repeat(4 - rowArtists.size) { Spacer(Modifier.weight(1f)) }
                 }
+                if (index < artistRows.lastIndex) Spacer(Modifier.height(22.dp))
             }
+        }
+        item {
             Spacer(Modifier.height(30.dp))
             SectionHead("Playlists", actionLabel = "Nova playlist") { onNewPlaylist() }
             Spacer(Modifier.height(12.dp))
-            // .grade-playlists do aprovado: Favoritas e as playlists
-            // proprias em grade de 2, capa em mosaico das primeiras
-            // musicas, vao de 16 entre cartoes e 22 entre linhas.
-            val playlistCards: List<Pair<String, () -> Unit>> =
-                listOf("favoritas" to onFavorites) +
-                    playlists.map { "pl-${it.id}" to { onPlaylist(it.id) } }
-            Column(
-                modifier = Modifier.padding(horizontal = 20.dp),
-                verticalArrangement = Arrangement.spacedBy(22.dp)
-            ) {
-                playlistCards.chunked(2).forEach { rowCards ->
-                    Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                        rowCards.forEach { (key, open) ->
-                            val pl = playlists.firstOrNull { "pl-${it.id}" == key }
-                            Column(modifier = Modifier.weight(1f).tap { open() }) {
-                                if (pl == null) {
-                                    Box(
-                                        modifier = Modifier.fillMaxWidth().aspectRatio(1.55f)
-                                            
-                                            .clip(RoundedCornerShape(18.dp))
-                                            .background(Brush.linearGradient(listOf(EmeryDeep, Blue, EmeryLight))),
-                                        contentAlignment = Alignment.Center
-                                    ) { LineIcon(LineIcons.heartFill, Color.White, Modifier.size(44.dp)) }
-                                    Text("Favoritas", color = ThemeState.colors.text, fontWeight = FontWeight.Bold, fontSize = 15.sp, letterSpacing = (-0.15).sp, fontFamily = EmeryFont, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 10.dp))
-                                    Text(if (favorites.size == 1) "1 música" else "${favorites.size} músicas", color = ThemeState.colors.muted, fontSize = 13.sp, fontWeight = FontWeight.Medium, fontFamily = EmeryFont, modifier = Modifier.padding(top = 1.dp))
-                                } else {
-                                    val covers = pl.songIds.mapNotNull { id -> songsById[id] }
-                                        .distinctBy { it.albumKey }.take(4)
-                                    Box(
-                                        modifier = Modifier.fillMaxWidth().aspectRatio(1.55f)
-                                            
-                                            .clip(RoundedCornerShape(18.dp))
-                                            .background(ThemeState.colors.surface2),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        when {
-                                            covers.isEmpty() ->
-                                                LineIcon(LineIcons.listPlay, ThemeState.colors.faint, Modifier.size(40.dp), 1.7f)
-                                            covers.size == 1 ->
-                                                SizedImage(covers[0].albumArtUri, 540, Modifier.fillMaxSize(), pl.name)
-                                            else -> Column(modifier = Modifier.fillMaxSize()) {
-                                                covers.chunked(2).forEach { rowCovers ->
-                                                    Row(modifier = Modifier.weight(1f)) {
-                                                        rowCovers.forEach { cover ->
-                                                            SizedImage(cover.albumArtUri, 360, Modifier.weight(1f).fillMaxSize(), pl.name)
-                                                        }
-                                                        if (rowCovers.size == 1) Box(modifier = Modifier.weight(1f).fillMaxSize().background(ThemeState.colors.surface2))
+        }
+        // .grade-playlists do aprovado: Favoritas e as playlists
+        // proprias em grade de 2, capa em mosaico das primeiras
+        // musicas, vao de 16 entre cartoes e 22 entre linhas.
+        itemsIndexed(playlistRows, key = { _, row -> row.first().first }) { index, rowCards ->
+            Column(modifier = Modifier.padding(horizontal = 20.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                    rowCards.forEach { (key, open) ->
+                        val pl = playlists.firstOrNull { "pl-${it.id}" == key }
+                        Column(modifier = Modifier.weight(1f).tap { open() }) {
+                            if (pl == null) {
+                                Box(
+                                    modifier = Modifier.fillMaxWidth().aspectRatio(1.55f)
+                                        .clip(RoundedCornerShape(18.dp))
+                                        .background(Brush.linearGradient(listOf(EmeryDeep, Blue, EmeryLight))),
+                                    contentAlignment = Alignment.Center
+                                ) { LineIcon(LineIcons.heartFill, Color.White, Modifier.size(44.dp)) }
+                                Text("Favoritas", color = ThemeState.colors.text, fontWeight = FontWeight.Bold, fontSize = 15.sp, letterSpacing = (-0.15).sp, fontFamily = EmeryFont, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 10.dp))
+                                Text(if (favorites.size == 1) "1 música" else "${favorites.size} músicas", color = ThemeState.colors.muted, fontSize = 13.sp, fontWeight = FontWeight.Medium, fontFamily = EmeryFont, modifier = Modifier.padding(top = 1.dp))
+                            } else {
+                                val covers = pl.songIds.mapNotNull { id -> songsById[id] }
+                                    .distinctBy { it.albumKey }.take(4)
+                                Box(
+                                    modifier = Modifier.fillMaxWidth().aspectRatio(1.55f)
+                                        .clip(RoundedCornerShape(18.dp))
+                                        .background(ThemeState.colors.surface2),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    when {
+                                        covers.isEmpty() ->
+                                            LineIcon(LineIcons.listPlay, ThemeState.colors.faint, Modifier.size(40.dp), 1.7f)
+                                        covers.size == 1 ->
+                                            SizedImage(covers[0].albumArtUri, 540, Modifier.fillMaxSize(), pl.name)
+                                        else -> Column(modifier = Modifier.fillMaxSize()) {
+                                            covers.chunked(2).forEach { rowCovers ->
+                                                Row(modifier = Modifier.weight(1f)) {
+                                                    rowCovers.forEach { cover ->
+                                                        SizedImage(cover.albumArtUri, 360, Modifier.weight(1f).fillMaxSize(), pl.name)
                                                     }
+                                                    if (rowCovers.size == 1) Box(modifier = Modifier.weight(1f).fillMaxSize().background(ThemeState.colors.surface2))
                                                 }
-                                                if (covers.size <= 2) Box(modifier = Modifier.weight(1f).fillMaxWidth().background(ThemeState.colors.surface2))
                                             }
+                                            if (covers.size <= 2) Box(modifier = Modifier.weight(1f).fillMaxWidth().background(ThemeState.colors.surface2))
                                         }
                                     }
-                                    Text(pl.name, color = ThemeState.colors.text, fontWeight = FontWeight.Bold, fontSize = 15.sp, letterSpacing = (-0.15).sp, fontFamily = EmeryFont, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 10.dp))
-                                    Text(if (pl.songIds.size == 1) "1 música" else "${pl.songIds.size} músicas", color = ThemeState.colors.muted, fontSize = 13.sp, fontWeight = FontWeight.Medium, fontFamily = EmeryFont, modifier = Modifier.padding(top = 1.dp))
                                 }
+                                Text(pl.name, color = ThemeState.colors.text, fontWeight = FontWeight.Bold, fontSize = 15.sp, letterSpacing = (-0.15).sp, fontFamily = EmeryFont, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 10.dp))
+                                Text(if (pl.songIds.size == 1) "1 música" else "${pl.songIds.size} músicas", color = ThemeState.colors.muted, fontSize = 13.sp, fontWeight = FontWeight.Medium, fontFamily = EmeryFont, modifier = Modifier.padding(top = 1.dp))
                             }
                         }
-                        if (rowCards.size == 1) Spacer(Modifier.weight(1f))
                     }
+                    if (rowCards.size == 1) Spacer(Modifier.weight(1f))
                 }
+                if (index < playlistRows.lastIndex) Spacer(Modifier.height(22.dp))
             }
-            Spacer(Modifier.height(10.dp))
         }
+        item { Spacer(Modifier.height(10.dp)) }
     }
 }
 @Composable

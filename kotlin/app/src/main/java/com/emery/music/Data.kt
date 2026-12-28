@@ -29,6 +29,10 @@ data class Song(
     // Capa embutida extraida no modo pasta, guardada em arquivo.
     // No modo aparelho a capa vem do MediaStore pelo albumId.
     val artworkUri: Uri? = null,
+    // Quando entrou na biblioteca, em segundos: DATE_ADDED do
+    // MediaStore, ou a data do arquivo no modo pasta. Sustenta
+    // as secoes de adicionadas recentemente e a ordenacao.
+    val addedAt: Long = 0,
 ) {
     // Chaves prontas, calculadas uma vez na leitura (thread de IO).
     // Antes normalize() com regex rodava em cada linha, busca e agrupamento.
@@ -147,6 +151,7 @@ object Library {
             MediaStore.Audio.Media.YEAR,
             MediaStore.Audio.Media.TRACK,
             MediaStore.Audio.Media.DURATION,
+            MediaStore.Audio.Media.DATE_ADDED,
         )
         if (Build.VERSION.SDK_INT >= 30) projection += MediaStore.Audio.Media.GENRE
         val selection = "${MediaStore.Audio.Media.IS_MUSIC} != 0 AND ${MediaStore.Audio.Media.DURATION} > 10000"
@@ -164,6 +169,7 @@ object Library {
                 val trackCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.TRACK)
                 val durationCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DURATION)
                 val genreCol = cursor.getColumnIndex(MediaStore.Audio.Media.GENRE)
+                val addedCol = cursor.getColumnIndex(MediaStore.Audio.Media.DATE_ADDED)
                 while (cursor.moveToNext()) {
                     val id = cursor.getLong(idCol)
                     val artist = cursor.getString(artistCol)?.takeIf { it.isNotBlank() && it != "<unknown>" } ?: "Artista desconhecido"
@@ -180,6 +186,7 @@ object Library {
                         track = cursor.getInt(trackCol) % 1000,
                         durationMs = cursor.getLong(durationCol),
                         uri = ContentUris.withAppendedId(collection, id),
+                        addedAt = if (addedCol >= 0) cursor.getLong(addedCol) else 0,
                     )
                 }
             }
@@ -243,6 +250,7 @@ object Library {
                     uri = file.uri,
                     artworkUri = coverFile?.takeIf { it.exists() && it.length() > 0 }
                         ?.let { CacheStore.touch(it); Uri.fromFile(it) },
+                    addedAt = file.lastModified() / 1000,
                 )
                 continue
             }
@@ -291,6 +299,7 @@ object Library {
                         ?.toLongOrNull() ?: 0,
                     uri = file.uri,
                     artworkUri = artworkUri,
+                    addedAt = file.lastModified() / 1000,
                 )
                 songs += song
                 tagsCache.put(cacheKey, JSONObject().apply {
