@@ -1,0 +1,736 @@
+package com.emery.music
+
+import android.Manifest
+import android.app.Activity
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.provider.Settings
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.media.MediaMetadataRetriever
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.InfiniteTransition
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredSize
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.LazyGridState
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Typography
+import androidx.compose.material3.lightColorScheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.key
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.blur
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.BlurEffect
+import androidx.compose.ui.graphics.TileMode
+import androidx.compose.ui.graphics.drawscope.Stroke as DrawStroke
+import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.graphics.vector.PathParser
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.zIndex
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.input.pointer.changedToUp
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.TextStyle
+import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
+import androidx.media3.common.Player
+import androidx.media3.session.MediaController
+import androidx.media3.session.SessionToken
+import androidx.compose.ui.text.googlefonts.Font
+import androidx.compose.ui.text.googlefonts.GoogleFont
+import coil.Coil
+import coil.ImageLoader
+import coil.compose.AsyncImage
+import coil.disk.DiskCache
+import coil.request.ImageRequest
+import com.google.common.util.concurrent.ListenableFuture
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.util.Calendar
+import org.json.JSONArray
+import org.json.JSONObject
+import kotlin.math.roundToInt
+
+
+@Composable
+internal fun SettingsScreen(
+    config: AppConfig,
+    onChanged: () -> Unit,
+    onBack: () -> Unit,
+    onFolder: () -> Unit,
+    usingFolder: Boolean = false,
+    onUseAll: () -> Unit = {},
+    songCount: Int,
+    onLyricSources: () -> Unit = {}
+) {
+    var eqOpen by remember { mutableStateOf(false) }
+    var timerOpen by remember { mutableStateOf(false) }
+    val c = ThemeState.colors
+    val topVeilState = rememberLazyListState()
+    ReportTopVeil(topVeilState)
+    LazyColumn(
+        state = topVeilState,
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = LayoutState.topPad + 12.dp, bottom = LayoutState.bottomPad + 36.dp)
+    ) {
+        item {
+            Row(
+                modifier = Modifier.tap { onBack() }.padding(vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                LineIcon(LineIcons.chevronLeft, c.muted, Modifier.size(19.dp), 2f)
+                Text("Voltar", color = c.muted, fontSize = 14.5.sp, fontWeight = FontWeight.Bold, fontFamily = EmeryFont)
+            }
+            Text(
+                "Configurações", color = c.text, fontSize = 38.sp, lineHeight = 46.sp,
+                letterSpacing = (-1.1).sp, fontWeight = FontWeight.ExtraLight, fontFamily = EmeryFont,
+                modifier = Modifier.padding(top = 8.dp)
+            )
+
+            SettingsGroup("Aparência") {
+                Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        SettingsIcon(Color(0xFF3A3F4A), LineIcons.sun)
+                        Text("Tema", color = c.text, fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.16).sp, fontFamily = EmeryFont)
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(start = 52.dp)
+                            .clip(RoundedCornerShape(999.dp)).background(c.surface2)
+                            .border(1.dp, c.line, RoundedCornerShape(999.dp)).padding(3.dp)
+                    ) {
+                        listOf("claro" to "Claro", "escuro" to "Escuro", "sistema" to "Sistema").forEach { (value, label) ->
+                            val active = config.theme == value
+                            val segBg by animateColorAsState(
+                                if (active) c.text else Color.Transparent,
+                                spring(dampingRatio = 0.9f, stiffness = 340f), label = "tema-fundo"
+                            )
+                            val segText by animateColorAsState(
+                                if (active) c.bg else c.muted,
+                                spring(dampingRatio = 0.9f, stiffness = 340f), label = "tema-texto"
+                            )
+                            Box(
+                                modifier = Modifier.weight(1f).clip(RoundedCornerShape(999.dp))
+                                    .background(segBg)
+                                    .tap { config.theme = value; onChanged() }
+                                    .padding(horizontal = 6.dp, vertical = 7.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    label,
+                                    color = segText,
+                                    fontSize = 13.sp, fontWeight = FontWeight.Bold, fontFamily = EmeryFont
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            SettingsGroup("Reprodução") {
+                SettingsSwitch(Color(0xFF7A3A20), LineIcons.photo, "Fotos do artista", config.photos) {
+                    config.photos = it; onChanged()
+                }
+                SettingsDivider()
+                SettingsRow(Color(0xFF8A3B54), LineIcons.equalizer, "Equalizador", config.eqPreset) { eqOpen = !eqOpen }
+                AnimatedVisibility(
+                    visible = eqOpen,
+                    enter = fadeIn(spring(dampingRatio = 0.9f, stiffness = 320f)) +
+                        expandVertically(spring(dampingRatio = 0.88f, stiffness = 320f)),
+                    exit = fadeOut(tween(200)) + shrinkVertically(tween(200))
+                ) { EqualizerPanel(config, onChanged) }
+                SettingsDivider()
+                val timerLabel = when {
+                    config.timerEndOfSong -> "Fim da música"
+                    config.timerMinutes > 0 -> {
+                        val left = ((config.timerEndsAt - System.currentTimeMillis()) / 60000L).coerceAtLeast(1)
+                        "Pausa em $left min"
+                    }
+                    else -> "Desligado"
+                }
+                SettingsRow(Color(0xFF5B4A8A), LineIcons.timer, "Timer de sono", timerLabel) { timerOpen = !timerOpen }
+                AnimatedVisibility(
+                    visible = timerOpen,
+                    enter = fadeIn(spring(dampingRatio = 0.9f, stiffness = 320f)) +
+                        expandVertically(spring(dampingRatio = 0.88f, stiffness = 320f)),
+                    exit = fadeOut(tween(200)) + shrinkVertically(tween(200))
+                ) {
+                    Column {
+                    val options = listOf(
+                        0 to "Desligado", -1 to "No fim desta música",
+                        15 to "15 minutos", 30 to "30 minutos", 45 to "45 minutos", 60 to "1 hora"
+                    )
+                    options.forEach { (value, label) ->
+                        val chosen = if (config.timerEndOfSong) value == -1 else config.timerMinutes == value
+                        Row(
+                            modifier = Modifier.fillMaxWidth().tap {
+                                when (value) {
+                                    0 -> { config.timerMinutes = 0; config.timerEndOfSong = false; config.timerEndsAt = 0 }
+                                    -1 -> { config.timerEndOfSong = true; config.timerMinutes = 0; config.timerEndsAt = 0 }
+                                    else -> {
+                                        config.timerEndOfSong = false
+                                        config.timerMinutes = value
+                                        config.timerEndsAt = System.currentTimeMillis() + value * 60000L
+                                    }
+                                }
+                                onChanged()
+                                timerOpen = false
+                            }.padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(label, color = c.text, fontSize = 15.5.sp, fontWeight = FontWeight.Medium, fontFamily = EmeryFont, modifier = Modifier.weight(1f))
+                            if (chosen) LineIcon(LineIcons.check, TintState.accent, Modifier.size(18.dp), 2.2f)
+                        }
+                    }
+                    }
+                }
+            }
+
+            SettingsGroup("Letras") {
+                SettingsSwitch(TintState.accent, LineIcons.book, "Letras", config.lyrics) {
+                    config.lyrics = it; onChanged()
+                }
+                SettingsDivider()
+                SettingsSwitch(Color(0xFF3A3F4A), LineIcons.contrast, "Contraste da letra", config.contrast) {
+                    config.contrast = it; onChanged()
+                }
+                SettingsDivider()
+                val firstSource = config.lyricSources.firstOrNull { it.enabled }?.source?.name
+                SettingsRow(
+                    Color(0xFF2E6E5E), LineIcons.listPlay, "Fontes de letras",
+                    firstSource ?: "Desligadas"
+                ) { onLyricSources() }
+            }
+
+            SettingsGroup("Biblioteca") {
+                SettingsRow(TintState.accent, LineIcons.folder, "Pasta das músicas", "$songCount músicas") { onFolder() }
+                if (usingFolder) {
+                    SettingsDivider()
+                    SettingsRow(Color(0xFF3A3F4A), LineIcons.music, "Usar todas as músicas do aparelho", "") { onUseAll() }
+                }
+            }
+
+            SettingsGroup("Sobre") {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 30.dp, bottom = 26.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Text(
+                        buildAnnotatedString {
+                            // Sobre mostra so a marca: emery. no
+                            // desenho aprovado, eme leve, ry azul e
+                            // o ponto preto no claro, branco no escuro.
+                            withStyle(SpanStyle(color = c.text, fontWeight = FontWeight.Light)) { append("eme") }
+                            withStyle(SpanStyle(color = Blue, fontWeight = FontWeight.Medium)) { append("ry") }
+                            withStyle(SpanStyle(color = if (ThemeState.light) Color.Black else Color.White, fontWeight = FontWeight.Medium)) { append(".") }
+                        },
+                        fontSize = 34.sp, letterSpacing = (-1.19).sp, fontFamily = EmeryFont
+                    )
+                    Text("Versão " + BuildConfig.VERSION_NAME, color = c.muted, fontSize = 13.5.sp, fontWeight = FontWeight.Medium, fontFamily = EmeryFont, modifier = Modifier.padding(top = 10.dp))
+                }
+            }
+        }
+    }
+}
+
+
+/** Interruptor azul emery. com mola, o mesmo das Configuracoes. */
+@Composable
+internal fun EmerySwitch(checked: Boolean, onChange: (Boolean) -> Unit) {
+    val c = ThemeState.colors
+    val trackColor by animateColorAsState(
+        if (checked) TintState.accent else c.surface2,
+        spring(dampingRatio = 0.9f, stiffness = 380f), label = "interruptor-trilha"
+    )
+    val thumbX by animateDpAsState(
+        if (checked) 21.dp else 0.dp,
+        spring(dampingRatio = 0.68f, stiffness = 460f), label = "interruptor-bolinha"
+    )
+    Box(
+        modifier = Modifier.size(width = 52.dp, height = 31.dp).clip(RoundedCornerShape(999.dp))
+            .background(trackColor)
+            .border(1.dp, if (checked) TintState.accent else c.line, RoundedCornerShape(999.dp))
+            .tap { onChange(!checked) }
+            .padding(2.dp),
+        contentAlignment = Alignment.CenterStart
+    ) {
+        Box(
+            modifier = Modifier.offset(x = thumbX).size(25.dp)
+                .shadow(4.dp, CircleShape).clip(CircleShape).background(Color.White)
+        )
+    }
+}
+
+/**
+ * Fontes de letras em cascata, como na previa aprovada: arrastar
+ * pelo icone reordena, o interruptor liga e desliga, e o emery.
+ * tenta de cima para baixo parando na primeira que entrega. Ordem
+ * e interruptores ficam guardados nas preferencias.
+ */
+@Composable
+internal fun LyricSourcesScreen(
+    config: AppConfig,
+    onChanged: () -> Unit,
+    onBack: () -> Unit
+) {
+    val c = ThemeState.colors
+    val topVeilState = rememberLazyListState()
+    ReportTopVeil(topVeilState)
+    var dragId by remember { mutableStateOf<String?>(null) }
+    var dragOffset by remember { mutableFloatStateOf(0f) }
+    val rowHeight = 80.dp
+    fun swap(from: Int, to: Int) {
+        val list = config.lyricSources.toMutableList()
+        if (from !in list.indices || to !in list.indices) return
+        val item = list.removeAt(from)
+        list.add(to, item)
+        config.lyricSources = list
+        onChanged()
+    }
+    LazyColumn(
+        state = topVeilState,
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(
+            start = 20.dp, end = 20.dp,
+            top = LayoutState.topPad + 12.dp, bottom = LayoutState.bottomPad + 36.dp
+        )
+    ) {
+        item {
+            Row(
+                modifier = Modifier.tap { onBack() }.padding(vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                LineIcon(LineIcons.chevronLeft, c.muted, Modifier.size(19.dp), 2f)
+                Text(
+                    "Voltar", color = c.muted, fontSize = 14.5.sp,
+                    fontWeight = FontWeight.Bold, fontFamily = EmeryFont
+                )
+            }
+            Text(
+                "Fontes de letras", color = c.text, fontSize = 38.sp, lineHeight = 46.sp,
+                letterSpacing = (-1.1).sp, fontWeight = FontWeight.ExtraLight,
+                fontFamily = EmeryFont, modifier = Modifier.padding(top = 8.dp)
+            )
+            Text(
+                "Arraste pelo ícone ao lado do nome para reordenar. " +
+                    "O emery. tenta de cima para baixo e para na primeira fonte que entregar.",
+                color = c.muted, fontSize = 14.5.sp, lineHeight = 21.sp,
+                fontFamily = EmeryFont, modifier = Modifier.padding(top = 10.dp, bottom = 22.dp)
+            )
+            Column(
+                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp))
+                    .background(c.surface).border(1.dp, c.line, RoundedCornerShape(20.dp))
+            ) {
+                config.lyricSources.forEachIndexed { index, state ->
+                    androidx.compose.runtime.key(state.source.id) {
+                        val dragging = dragId == state.source.id
+                        Row(
+                            modifier = Modifier.fillMaxWidth().height(rowHeight)
+                                .graphicsLayer {
+                                    translationY = if (dragging) dragOffset else 0f
+                                    shadowElevation = if (dragging) 18f else 0f
+                                    shape = RoundedCornerShape(16.dp)
+                                    clip = dragging
+                                }
+                                .background(if (dragging) c.surface2 else Color.Transparent)
+                                .padding(start = 6.dp, end = 16.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                modifier = Modifier.size(40.dp)
+                                    .pointerInput(state.source.id) {
+                                        detectVerticalDragGestures(
+                                            onDragStart = {
+                                                dragId = state.source.id
+                                                dragOffset = 0f
+                                            },
+                                            onDragEnd = { dragId = null; dragOffset = 0f },
+                                            onDragCancel = { dragId = null; dragOffset = 0f }
+                                        ) { change, dragAmount ->
+                                            change.consume()
+                                            dragOffset += dragAmount
+                                            val rowPx = rowHeight.toPx()
+                                            // Passou da metade da linha
+                                            // vizinha, troca de lugar e o
+                                            // dedo continua de onde esta.
+                                            while (dragOffset > rowPx / 2) {
+                                                val current = config.lyricSources
+                                                    .indexOfFirst { it.source.id == state.source.id }
+                                                if (current >= config.lyricSources.lastIndex) break
+                                                swap(current, current + 1)
+                                                dragOffset -= rowPx
+                                            }
+                                            while (dragOffset < -rowPx / 2) {
+                                                val current = config.lyricSources
+                                                    .indexOfFirst { it.source.id == state.source.id }
+                                                if (current <= 0) break
+                                                swap(current, current - 1)
+                                                dragOffset += rowPx
+                                            }
+                                        }
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                LineIcon(
+                                    LineIcons.grip,
+                                    if (state.enabled) c.faint else c.faint.copy(alpha = 0.45f),
+                                    Modifier.size(20.dp), 1.8f
+                                )
+                            }
+                            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                                Text(
+                                    state.source.name,
+                                    color = if (state.enabled) c.text else c.muted,
+                                    fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold,
+                                    letterSpacing = (-0.16).sp, fontFamily = EmeryFont
+                                )
+                                Text(
+                                    state.source.description,
+                                    color = c.muted.copy(alpha = if (state.enabled) 1f else 0.6f),
+                                    fontSize = 13.sp, lineHeight = 17.sp,
+                                    fontFamily = EmeryFont,
+                                    modifier = Modifier.padding(top = 2.dp)
+                                )
+                            }
+                            EmerySwitch(state.enabled) { enabled ->
+                                config.lyricSources = config.lyricSources.map {
+                                    if (it.source.id == state.source.id) {
+                                        it.copy(enabled = enabled)
+                                    } else it
+                                }
+                                onChanged()
+                            }
+                        }
+                        if (index < config.lyricSources.lastIndex) SettingsDivider()
+                    }
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(top = 18.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .tap {
+                        val enabledById = config.lyricSources
+                            .associate { it.source.id to it.enabled }
+                        config.lyricSources = Lyrics.defaultConfig().map {
+                            it.copy(enabled = enabledById[it.source.id] ?: true)
+                        }
+                        onChanged()
+                    }
+                    .padding(vertical = 12.dp),
+                horizontalArrangement = Arrangement.Center
+            ) {
+                Text(
+                    "Restaurar ordem sugerida", color = TintState.accent,
+                    fontSize = 15.sp, fontWeight = FontWeight.Bold, fontFamily = EmeryFont
+                )
+            }
+            Text(
+                "A letra fica guardada no aparelho depois da primeira busca, " +
+                    "com a fonte que entregou.",
+                color = c.faint, fontSize = 13.sp, lineHeight = 18.sp,
+                fontFamily = EmeryFont, modifier = Modifier.padding(top = 6.dp)
+            )
+        }
+    }
+}
+
+@Composable
+internal fun SettingsGroup(title: String, content: @Composable () -> Unit) {
+    // .config-grupo do aprovado: rotulo 12.5sp extra bold espacado, apagado.
+    val c = ThemeState.colors
+    Text(
+        title.uppercase(), color = c.faint, fontSize = 12.5.sp, fontWeight = FontWeight.ExtraBold,
+        letterSpacing = 1.75.sp, fontFamily = EmeryFont,
+        modifier = Modifier.padding(start = 4.dp, top = 30.dp, bottom = 10.dp)
+    )
+    Column(
+        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp))
+            .background(c.surface).border(1.dp, c.line, RoundedCornerShape(20.dp))
+    ) { content() }
+}
+@Composable
+internal fun SettingsIcon(color: Color, paths: List<String>) {
+    // .config-icone do aprovado: 38dp, raio 11, desenho de linha branco 19dp.
+    Box(
+        modifier = Modifier.size(38.dp).clip(RoundedCornerShape(11.dp)).background(color),
+        contentAlignment = Alignment.Center
+    ) {
+        LineIcon(paths, Color.White, Modifier.size(19.dp), 1.9f)
+    }
+    Spacer(Modifier.size(14.dp))
+}
+@Composable
+internal fun SettingsDivider() {
+    Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(ThemeState.colors.line))
+}
+@Composable
+internal fun SettingsSwitch(color: Color, paths: List<String>, name: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    // .config-linha + .interruptor do aprovado: min 64dp, interruptor
+    // 52x31 azul emery quando ligado, bolinha branca de 25dp. Sem o
+    // interruptor verde do Material.
+    val c = ThemeState.colors
+    Row(
+        modifier = Modifier.fillMaxWidth().tap { onChange(!checked) }
+            .padding(horizontal = 16.dp, vertical = 12.dp).height(40.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        SettingsIcon(color, paths)
+        Text(name, color = c.text, fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.16).sp, fontFamily = EmeryFont, modifier = Modifier.weight(1f))
+        // Interruptor com mola: bolinha desliza e a trilha muda de cor
+        // junto, sem o corte seco de antes.
+        val trackColor by animateColorAsState(
+            if (checked) TintState.accent else c.surface2,
+            spring(dampingRatio = 0.9f, stiffness = 380f), label = "interruptor-trilha"
+        )
+        val thumbX by animateDpAsState(
+            if (checked) 21.dp else 0.dp,
+            spring(dampingRatio = 0.68f, stiffness = 460f), label = "interruptor-bolinha"
+        )
+        Box(
+            modifier = Modifier.size(width = 52.dp, height = 31.dp).clip(RoundedCornerShape(999.dp))
+                .background(trackColor)
+                .border(1.dp, if (checked) TintState.accent else c.line, RoundedCornerShape(999.dp))
+                .padding(2.dp),
+            contentAlignment = Alignment.CenterStart
+        ) {
+            Box(
+                modifier = Modifier.offset(x = thumbX).size(25.dp)
+                    .shadow(4.dp, CircleShape).clip(CircleShape).background(Color.White)
+            )
+        }
+    }
+}
+@Composable
+internal fun SettingsRow(color: Color, paths: List<String>, name: String, value: String, onClick: () -> Unit) {
+    val c = ThemeState.colors
+    Row(
+        modifier = Modifier.fillMaxWidth().tap { onClick() }
+            .padding(horizontal = 16.dp, vertical = 12.dp).height(40.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        SettingsIcon(color, paths)
+        Text(name, color = c.text, fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.16).sp, fontFamily = EmeryFont, modifier = Modifier.weight(1f))
+        Text(value, color = c.muted, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, fontFamily = EmeryFont)
+        Spacer(Modifier.size(6.dp))
+        LineIcon(LineIcons.chevronRight, c.faint, Modifier.size(17.dp), 2f)
+    }
+}
+@Composable
+internal fun EqualizerPanel(config: AppConfig, onChanged: () -> Unit) {
+    val c = ThemeState.colors
+    val presets = listOf(
+        "Plano" to listOf(0, 0, 0, 0, 0),
+        "Graves" to listOf(7, 5, 1, 0, 1),
+        "Voz" to listOf(-2, 1, 5, 4, 1),
+        "Brilho" to listOf(1, 0, 1, 4, 7),
+        "Personalizado" to null
+    )
+    val labels = listOf("60 Hz", "230 Hz", "910 Hz", "3.6 kHz", "14 kHz")
+    Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+        Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            presets.forEach { (name, bands) ->
+                val active = config.eqPreset == name
+                Box(
+                    modifier = Modifier.clip(RoundedCornerShape(999.dp))
+                        .background(if (active) c.text else c.surface2)
+                        .tap {
+                            config.eqPreset = name
+                            if (bands != null) {
+                                config.eqBands = bands
+                                Eq.apply(bands)
+                            }
+                            onChanged()
+                        }
+                        .padding(horizontal = 13.dp, vertical = 8.dp)
+                ) {
+                    Text(name, color = if (active) c.bg else c.text, fontSize = 13.5.sp, fontWeight = FontWeight.Bold, fontFamily = EmeryFont)
+                }
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+        labels.forEachIndexed { index, label ->
+            val value = config.eqBands.getOrElse(index) { 0 }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(label, color = c.muted, fontSize = 12.sp, fontWeight = FontWeight.Bold, fontFamily = EmeryFont, modifier = Modifier.size(width = 62.dp, height = 20.dp))
+                Slider(
+                    value = value.toFloat(),
+                    onValueChange = { v ->
+                        val bands = config.eqBands.toMutableList()
+                        bands[index] = v.roundToInt()
+                        config.eqBands = bands
+                        config.eqPreset = "Personalizado"
+                        Eq.apply(bands)
+                    },
+                    onValueChangeFinished = { onChanged() },
+                    valueRange = -12f..12f,
+                    steps = 23,
+                    colors = SliderDefaults.colors(
+                        thumbColor = TintState.accent,
+                        activeTrackColor = TintState.accent,
+                        inactiveTrackColor = c.surface2
+                    ),
+                    modifier = Modifier.weight(1f)
+                )
+                Text(
+                    (if (value > 0) "+$value" else "$value") + " dB",
+                    color = c.muted, fontSize = 12.5.sp, fontWeight = FontWeight.Bold, fontFamily = EmeryFont,
+                    modifier = Modifier.size(width = 52.dp, height = 20.dp)
+                )
+            }
+        }
+    }
+}
+

@@ -1,0 +1,623 @@
+package com.emery.music
+
+import android.Manifest
+import android.app.Activity
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.provider.Settings
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.media.MediaMetadataRetriever
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.InfiniteTransition
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredSize
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.LazyGridState
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Typography
+import androidx.compose.material3.lightColorScheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.key
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.blur
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.BlurEffect
+import androidx.compose.ui.graphics.TileMode
+import androidx.compose.ui.graphics.drawscope.Stroke as DrawStroke
+import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.graphics.vector.PathParser
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.zIndex
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.input.pointer.changedToUp
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.TextStyle
+import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
+import androidx.media3.common.Player
+import androidx.media3.session.MediaController
+import androidx.media3.session.SessionToken
+import androidx.compose.ui.text.googlefonts.Font
+import androidx.compose.ui.text.googlefonts.GoogleFont
+import coil.Coil
+import coil.ImageLoader
+import coil.compose.AsyncImage
+import coil.disk.DiskCache
+import coil.request.ImageRequest
+import com.google.common.util.concurrent.ListenableFuture
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.util.Calendar
+import org.json.JSONArray
+import org.json.JSONObject
+import kotlin.math.roundToInt
+
+
+internal val Blue = Color(0xFF0066FF)
+
+/** Paleta aprovada, escura e clara, trocavel nas configuracoes. */
+@androidx.compose.runtime.Immutable
+internal data class EmeryColors(
+    val bg: Color, val bg2: Color, val card: Color,
+    val surface: Color, val surface2: Color,
+    val text: Color, val muted: Color, val faint: Color,
+    val line: Color, val glass: Color
+)
+internal val DarkColors = EmeryColors(
+    bg = Color(0xFF08090B), bg2 = Color(0xFF101216), card = Color(0xFF14161B),
+    surface = Color.White.copy(alpha = 0.055f), surface2 = Color.White.copy(alpha = 0.10f),
+    text = Color(0xFFF5F6F8), muted = Color(0xFFF5F6F8).copy(alpha = 0.62f),
+    faint = Color.White.copy(alpha = 0.42f), line = Color.White.copy(alpha = 0.09f),
+    glass = Color(0xFF0E1014).copy(alpha = 0.82f)
+)
+internal val LightColors = EmeryColors(
+    bg = Color(0xFFF4F5F7), bg2 = Color(0xFFFFFFFF), card = Color(0xFFFFFFFF),
+    surface = Color(0xFF0A0E16).copy(alpha = 0.05f), surface2 = Color(0xFF0A0E16).copy(alpha = 0.09f),
+    text = Color(0xFF101318), muted = Color(0xFF101318).copy(alpha = 0.62f),
+    faint = Color(0xFF101318).copy(alpha = 0.42f), line = Color(0xFF0A0E16).copy(alpha = 0.09f),
+    glass = Color(0xFFF8F9FB).copy(alpha = 0.86f)
+)
+internal fun lerpColors(a: EmeryColors, b: EmeryColors, t: Float) = EmeryColors(
+    bg = lerp(a.bg, b.bg, t), bg2 = lerp(a.bg2, b.bg2, t), card = lerp(a.card, b.card, t),
+    surface = lerp(a.surface, b.surface, t), surface2 = lerp(a.surface2, b.surface2, t),
+    text = lerp(a.text, b.text, t), muted = lerp(a.muted, b.muted, t),
+    faint = lerp(a.faint, b.faint, t), line = lerp(a.line, b.line, t),
+    glass = lerp(a.glass, b.glass, t)
+)
+/**
+ * Respiros do conteudo que rola por baixo do cabecalho e da barra:
+ * as listas usam como contentPadding, sem recorte seco na borda.
+ */
+internal object LayoutState {
+    var topPad by mutableStateOf(104.dp)
+    var bottomPad by mutableStateOf(92.dp)
+    // Altura reservada para o titulo fixo da aba. Com a busca
+    // aberta o titulo some, entao a reserva some junto: sem isso
+    // as listas guardavam 92dp de um titulo invisivel e abria um
+    // vao enorme entre a barra de pesquisa e o conteudo.
+    var fixedBlock by mutableStateOf(92.dp)
+    // Forca do veu longo do topo, guiada pela rolagem da tela atual:
+    // zero em repouso, para a primeira fileira nascer inteira e o
+    // titulo legivel, e cheia ao rolar, para os cartoes derreterem
+    // por baixo do cabecalho sem corte seco, como na previa aprovada.
+    var topVeil by mutableFloatStateOf(0f)
+}
+
+/** A tela que rola avisa o veu do topo: materializa nos primeiros
+ *  44dp de rolagem, a mesma curva da previa aprovada. */
+@Composable
+internal fun ReportTopVeil(state: LazyListState) {
+    val density = LocalDensity.current
+    val fade by remember(state, density) {
+        derivedStateOf {
+            if (state.firstVisibleItemIndex > 0) 1f
+            else with(density) {
+                (state.firstVisibleItemScrollOffset.toDp().value / 44f).coerceIn(0f, 1f)
+            }
+        }
+    }
+    LaunchedEffect(fade) { LayoutState.topVeil = fade }
+    DisposableEffect(Unit) { onDispose { LayoutState.topVeil = 0f } }
+}
+
+@Composable
+internal fun ReportTopVeil(state: LazyGridState) {
+    val density = LocalDensity.current
+    val fade by remember(state, density) {
+        derivedStateOf {
+            if (state.firstVisibleItemIndex > 0) 1f
+            else with(density) {
+                (state.firstVisibleItemScrollOffset.toDp().value / 44f).coerceIn(0f, 1f)
+            }
+        }
+    }
+    LaunchedEffect(fade) { LayoutState.topVeil = fade }
+    DisposableEffect(Unit) { onDispose { LayoutState.topVeil = 0f } }
+}
+
+/** Titulo da aba e contagem fixos no cabecalho, acima do veu: ao
+ *  rolar eles ficam legiveis e os cartoes derretem por baixo deles,
+ *  sem sumir como na 0.3.26, em que moravam dentro da rolagem.
+ *  A altura do bloco e o respiro reservado no topo de cada lista,
+ *  para a primeira fileira nascer inteira, como na previa aprovada. */
+internal val FixedTitleBlock = 92.dp
+internal val FixedGreetingBlock = 49.dp
+internal data class FixedTabTitle(val title: String, val subtitle: String?, val greeting: Boolean = false)
+
+internal object ThemeState {
+    var colors by mutableStateOf(DarkColors)
+    var light by mutableStateOf(false)
+}
+// Padrao da identidade emery.: azul, nao o laranja de antes.
+internal val EmeryDeep = Color(0xFF0047B3)
+internal val EmeryLight = Color(0xFF4D94FF)
+
+/**
+ * Cor predominante do album tocando, estilo Samsung Music: o app inteiro
+ * e tingido por ela, fundo, destaques, barra de baixo, mini player e
+ * opcoes de destaque, com transicao suave ao trocar de musica. Sem
+ * musica, com capa cinza ou preta, ou ao fechar o mini player, o
+ * padrao e o azul emery nos dois temas.
+ * A marca ry continua azul: identidade nao muda com o album.
+ */
+internal object TintState {
+    var accent by mutableStateOf(EmeryLight)
+    var deep by mutableStateOf(EmeryDeep)
+    var active by mutableStateOf(false)
+}
+
+internal val albumTintCache = mutableMapOf<String, Color?>()
+
+/** Extrai a cor predominante da capa amostrando pixels saturados. */
+internal fun extractAlbumColor(context: Context, song: Song): Color? {
+    synchronized(albumTintCache) {
+        if (albumTintCache.containsKey(song.albumKey)) return albumTintCache[song.albumKey]
+    }
+    var result: Color? = null
+    try {
+        val bytes: ByteArray? = song.albumArtUri?.let { uri ->
+            context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+        } ?: run {
+            val retriever = MediaMetadataRetriever()
+            try {
+                retriever.setDataSource(context, song.uri)
+                retriever.embeddedPicture
+            } catch (_: Exception) { null } finally {
+                try { retriever.release() } catch (_: Exception) {}
+            }
+        }
+        if (bytes != null) {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+            var sample = 1
+            while (bounds.outWidth / (sample * 2) >= 96 && bounds.outHeight / (sample * 2) >= 96) sample *= 2
+            val bitmap = BitmapFactory.decodeByteArray(
+                bytes, 0, bytes.size,
+                BitmapFactory.Options().apply { inSampleSize = sample }
+            )
+            if (bitmap != null) {
+                var rSum = 0.0; var gSum = 0.0; var bSum = 0.0; var wSum = 0.0
+                val hsv = FloatArray(3)
+                var y = 0
+                while (y < bitmap.height) {
+                    var x = 0
+                    while (x < bitmap.width) {
+                        val pixel = bitmap.getPixel(x, y)
+                        val r = android.graphics.Color.red(pixel)
+                        val g = android.graphics.Color.green(pixel)
+                        val b = android.graphics.Color.blue(pixel)
+                        android.graphics.Color.RGBToHSV(r, g, b, hsv)
+                        if (hsv[1] > 0.18f && hsv[2] in 0.12f..0.97f) {
+                            val w = hsv[1] * hsv[1] * (1f - kotlin.math.abs(hsv[2] - 0.55f))
+                            rSum += r * w; gSum += g * w; bSum += b * w; wSum += w
+                        }
+                        x += 2
+                    }
+                    y += 2
+                }
+                bitmap.recycle()
+                if (wSum > 1.0) {
+                    result = Color(
+                        (rSum / wSum).toInt().coerceIn(0, 255),
+                        (gSum / wSum).toInt().coerceIn(0, 255),
+                        (bSum / wSum).toInt().coerceIn(0, 255)
+                    )
+                }
+            }
+        }
+    } catch (_: Exception) {
+        result = null
+    }
+    synchronized(albumTintCache) { albumTintCache[song.albumKey] = result }
+    return result
+}
+
+internal fun adjustedTint(raw: Color?, light: Boolean, deep: Boolean): Color {
+    if (raw == null) {
+        return if (deep) EmeryDeep else if (light) Blue else EmeryLight
+    }
+    val hsv = FloatArray(3)
+    android.graphics.Color.RGBToHSV(
+        (raw.red * 255).toInt(), (raw.green * 255).toInt(), (raw.blue * 255).toInt(), hsv
+    )
+    if (hsv[1] < 0.14f) return if (deep) EmeryDeep else if (light) Blue else EmeryLight
+    hsv[1] = if (deep) hsv[1].coerceIn(0.45f, 0.80f) else hsv[1].coerceIn(0.50f, 0.85f)
+    hsv[2] = when {
+        deep && light -> hsv[2].coerceIn(0.62f, 0.86f)
+        deep -> hsv[2].coerceIn(0.30f, 0.52f)
+        light -> hsv[2].coerceIn(0.48f, 0.70f)
+        else -> hsv[2].coerceIn(0.78f, 0.96f)
+    }
+    return Color(android.graphics.Color.HSVToColor(hsv))
+}
+// Manrope, a mesma fonte da versao aprovada, baixada uma vez pelo Google Fonts.
+internal val ManropeProvider = GoogleFont.Provider(
+    providerAuthority = "com.google.android.gms.fonts",
+    providerPackage = "com.google.android.gms",
+    certificates = R.array.com_google_android_gms_fonts_certs
+)
+internal val Manrope = GoogleFont("Manrope")
+internal val EmeryFont = FontFamily(
+    Font(googleFont = Manrope, fontProvider = ManropeProvider, weight = FontWeight.ExtraLight),
+    Font(googleFont = Manrope, fontProvider = ManropeProvider, weight = FontWeight.Light),
+    Font(googleFont = Manrope, fontProvider = ManropeProvider, weight = FontWeight.Normal),
+    Font(googleFont = Manrope, fontProvider = ManropeProvider, weight = FontWeight.Medium),
+    Font(googleFont = Manrope, fontProvider = ManropeProvider, weight = FontWeight.SemiBold),
+    Font(googleFont = Manrope, fontProvider = ManropeProvider, weight = FontWeight.Bold),
+    Font(googleFont = Manrope, fontProvider = ManropeProvider, weight = FontWeight.ExtraBold)
+)
+
+/**
+ * Estado de reproducao isolado: quem le a posicao e so a barra de progresso,
+ * o mini player e a linha cantada. Antes a posicao morava na raiz e cada
+ * atualizacao redesenhava a tela inteira, lista incluida, 2 a 10 vezes por segundo.
+ */
+internal class PlaybackState {
+    var currentId by mutableLongStateOf(Long.MIN_VALUE)
+    var playing by mutableStateOf(false)
+    var positionMs by mutableLongStateOf(0L)
+    var durationMs by mutableLongStateOf(0L)
+    var shuffle by mutableStateOf(false)
+    var repeat by mutableIntStateOf(Player.REPEAT_MODE_OFF)
+}
+
+/** Imagem sempre com tamanho alvo: capa de 3000px nao e decodificada
+ *  inteira para uma linha de 52dp. */
+@Composable
+internal fun SizedImage(
+    model: Any?, sizePx: Int, modifier: Modifier = Modifier, description: String? = null,
+    contentScale: ContentScale = ContentScale.Crop,
+    alignment: Alignment = Alignment.Center
+) {
+    val context = LocalContext.current
+    val request = remember(model, sizePx) {
+        ImageRequest.Builder(context)
+            .data(model)
+            .size(sizePx, sizePx)
+            .crossfade(false)
+            .memoryCacheKey("$model@$sizePx")
+            .diskCacheKey("$model@$sizePx")
+            .build()
+    }
+    AsyncImage(
+        model = request,
+        contentDescription = description,
+        contentScale = contentScale,
+        alignment = alignment,
+        modifier = modifier
+    )
+}
+
+
+internal val photoAspectCache = mutableMapOf<String, Float>()
+
+internal fun photoAspect(file: File): Float {
+    val cacheKey = file.absolutePath + "@" + file.length()
+    synchronized(photoAspectCache) { photoAspectCache[cacheKey]?.let { return it } }
+    val aspect = try {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.absolutePath, bounds)
+        if (bounds.outHeight > 0) bounds.outWidth.toFloat() / bounds.outHeight else 1f
+    } catch (_: Exception) { 1f }
+    synchronized(photoAspectCache) { photoAspectCache[cacheKey] = aspect }
+    return aspect
+}
+
+/** Galeria do reprodutor: fotos horizontais e quadradas nas duas
+ *  orientacoes, sem separar por retrato e paisagem. Foto em pe so
+ *  entra se nao houver nenhuma horizontal ou quadrada, para o
+ *  reprodutor nao ficar sem foto do artista. */
+internal fun photosForRotation(photos: List<File>): List<File> {
+    if (photos.isEmpty()) return photos
+    val eligible = photos.filter { photoAspect(it) >= 0.62f }
+    val base = eligible.ifEmpty { photos }
+    // Mesma imagem em arquivos diferentes nao gira duas vezes:
+    // galeria guardada antes da deduplicacao das fontes tambem
+    // entra limpa na rotacao. Sobrando uma foto de verdade, o
+    // movimento de ida e volta suave continua, sem fade dela
+    // para ela mesma.
+    return base.fold(mutableListOf<File>()) { acc, file ->
+        val repeated = acc.any { kept ->
+            kept.absolutePath == file.absolutePath ||
+                samePhotoFingerprint(photoFingerprint(kept), photoFingerprint(file))
+        }
+        if (!repeated) acc += file
+        acc
+    }
+}
+
+
+
+/** Toque instantaneo sem o ripple cinzento do Material, que vazava como
+ *  circulo generico em cima de cada botao e linha. */
+@Composable
+internal fun Modifier.tap(enabled: Boolean = true, onClick: () -> Unit): Modifier =
+    this.clickable(
+        interactionSource = remember { MutableInteractionSource() },
+        indication = null,
+        enabled = enabled,
+        onClick = onClick
+    )
+
+/**
+ * Icones de linha portados dos SVG aprovados do WebView, mesmo viewBox 24,
+ * mesmo traco. Nada de icone Material preenchido nem glifo de texto:
+ * era isso que deixava a barra de baixo e as configuracoes genericas.
+ * Prefixos: C = circulo cx cy r, R = retangulo x y w h raio, F = caminho preenchido.
+ */
+internal object LineIcons {
+    val home = listOf("M4 10.8 12 3.6l8 7.2", "M6 9.4V20a1 1 0 0 0 1 1h3.4v-6h3.2v6H17a1 1 0 0 0 1-1V9.4")
+    val music = listOf("M9 18.2V6l10-2v11.6", "C 6.4 18.2 2.6", "C 16.4 15.6 2.6")
+    val album = listOf("R 3.5 3.5 17 17 3.5", "C 12 12 3.4", "F M12 11.4a.6.6 0 1 0 0 1.2.6.6 0 1 0 0-1.2Z")
+    val person = listOf("C 12 8 3.8", "M4.8 20.2c1.4-3.4 4-5 7.2-5s5.8 1.6 7.2 5")
+    // Generos: quatro cartoes de categorias em grade, mesmo traco e
+    // cantos arredondados do icone de album. A etiqueta antiga lia
+    // como etiqueta de roupa na barra.
+    val genres = listOf(
+        "R 3.8 3.8 7 7 2.2", "R 13.2 3.8 7 7 2.2",
+        "R 3.8 13.2 7 7 2.2", "R 13.2 13.2 7 7 2.2"
+    )
+    val search = listOf("C 11 11 7", "m20.5 20.5-4.6-4.6")
+    val settings = listOf("C 12 12 3.2", "M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06A1.7 1.7 0 0 0 15 19.4a1.7 1.7 0 0 0-1 1.55V21a2 2 0 1 1-4 0v-.09A1.7 1.7 0 0 0 9 19.4a1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.7 1.7 0 0 0 4.6 15a1.7 1.7 0 0 0-1.55-1H3a2 2 0 1 1 0-4h.09A1.7 1.7 0 0 0 4.6 9a1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.7 1.7 0 0 0 9 4.6a1.7 1.7 0 0 0 1-1.55V3a2 2 0 1 1 4 0v.09c.24.72.84 1.32 1.55 1.51.62.16 1.29.02 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.7 1.7 0 0 0 19.4 9c.24.72.84 1.32 1.51 1.49H21a2 2 0 1 1 0 4h-.09c-.72.24-1.32.84-1.51 1.49Z")
+    val chevronDown = listOf("m5 9 7 7 7-7")
+    val chevronRight = listOf("m9 5 7 7-7 7")
+    val chevronLeft = listOf("m15 5-7 7 7 7")
+    val book = listOf("M5 5.5C6.8 5.1 8.6 5.6 10 7v11.6c-1.4-1.4-3.2-1.9-5-1.5Z", "M19 5.5c-1.8-.4-3.6.1-5 1.5v11.6c1.4-1.4 3.2-1.9 5-1.5Z", "M10 7c.6-.6 1.4-.6 2 0M10 18.6c.6-.6 1.4-.6 2 0")
+    val heart = listOf("M19.5 12.6 12 20l-7.5-7.4A5 5 0 1 1 12 6.2a5 5 0 1 1 7.5 6.4Z")
+    val heartFill = listOf("F M19.5 12.6 12 20l-7.5-7.4A5 5 0 1 1 12 6.2a5 5 0 1 1 7.5 6.4Z")
+    val shuffle = listOf("M3 6.5h3.6L17 17.5h4", "m18.2 14.8 2.8 2.7-2.8 2.7", "M3 17.5h3.6l2.4-2.6", "M14.4 9.1 17 6.5h4", "m18.2 3.8 2.8 2.7-2.8 2.7")
+    val repeat = listOf("m16.8 3.2 3.4 3.3-3.4 3.3", "M4 12.8v-.8A4.6 4.6 0 0 1 8.6 7.4h11.6", "m7.2 20.8-3.4-3.3 3.4-3.3", "M20 11.2v.8a4.6 4.6 0 0 1-4.6 4.6H3.8")
+    val playFill = listOf("F M8 5.2v13.6c0 .8.9 1.3 1.6.9l10.2-6.8a1.05 1.05 0 0 0 0-1.8L9.6 4.3C8.9 3.9 8 4.4 8 5.2Z")
+    val sun = listOf("C 12 12 4", "M12 2.5v2.4M12 19.1v2.4M2.5 12h2.4M19.1 12h2.4M5 5l1.7 1.7M17.3 17.3 19 19M19 5l-1.7 1.7M6.7 17.3 5 19")
+    val photo = listOf("R 3.5 5 17 14 3", "C 9 10 1.6", "m4.5 17.5 4.8-4.3 3.4 3 3-2.6 4.3 3.9")
+    val contrast = listOf("C 12 12 8.5", "F M12 3.5a8.5 8.5 0 0 1 0 17Z")
+    val equalizer = listOf("M5 6v12M12 4v16M19 9v6", "C 5 10 1.8", "C 12 15 1.8", "C 19 7 1.8")
+    val timer = listOf("C 12 13 7.5", "M12 9.5V13l2.6 1.8M9.5 3h5")
+    val folder = listOf("M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z")
+    val points = listOf("F M12 3.4a1.6 1.6 0 1 0 0 3.2 1.6 1.6 0 1 0 0-3.2ZM12 10.4a1.6 1.6 0 1 0 0 3.2 1.6 1.6 0 1 0 0-3.2ZM12 17.4a1.6 1.6 0 1 0 0 3.2 1.6 1.6 0 1 0 0-3.2Z")
+    val check = listOf("m4.5 12.5 5 5 10-11")
+    val plus = listOf("M12 5v14M5 12h14")
+    val listPlay = listOf("M4 6h13M4 12h9M4 18h9", "m16.5 14.5 4.5 2.8-4.5 2.7Z")
+    // Fila e opcoes da musica, mesmos caminhos da folha aprovada
+    // na WebView: adicionar a fila, compartilhar e tocar agora.
+    val queueAdd = listOf("M4 6h13M4 12h9M4 18h7", "M18 15v6M15 18h6")
+    val share = listOf("C 6 12 2.6", "C 17.5 5.5 2.6", "C 17.5 18.5 2.6", "m8.4 10.8 6.7-3.9M8.4 13.2l6.7 3.9")
+    val playNow = listOf("M8 5.4v13.2L18.6 12Z")
+    val close = listOf("M6 6l12 12M18 6L6 18")
+    // Pegada de arrastar: seis pontinhos em duas colunas.
+    val grip = listOf(
+        "F M8.6 5.2a1.5 1.5 0 1 0 0 3 1.5 1.5 0 1 0 0-3ZM15.4 5.2a1.5 1.5 0 1 0 0 3 1.5 1.5 0 1 0 0-3Z" +
+            "M8.6 10.5a1.5 1.5 0 1 0 0 3 1.5 1.5 0 1 0 0-3ZM15.4 10.5a1.5 1.5 0 1 0 0 3 1.5 1.5 0 1 0 0-3Z" +
+            "M8.6 15.8a1.5 1.5 0 1 0 0 3 1.5 1.5 0 1 0 0-3ZM15.4 15.8a1.5 1.5 0 1 0 0 3 1.5 1.5 0 1 0 0-3Z"
+    )
+}
+
+@Composable
+internal fun LineIcon(
+    paths: List<String>,
+    color: Color,
+    modifier: Modifier = Modifier,
+    strokeWidth: Float = 1.8f
+) {
+    val parsed = remember(paths) {
+        paths.map { spec ->
+            when {
+                spec.startsWith("C ") || spec.startsWith("R ") -> null
+                spec.startsWith("F ") -> PathParser().parsePathString(spec.drop(2)).toPath()
+                else -> PathParser().parsePathString(spec).toPath()
+            }
+        }
+    }
+    Canvas(modifier = modifier) {
+        val scale = size.minDimension / 24f
+        val dx = (size.width - size.minDimension) / 2f
+        val dy = (size.height - size.minDimension) / 2f
+        // O traco ja vive no viewBox 24: dentro do transform ele e
+        // strokeWidth puro, porque o transform escala o desenho inteiro.
+        // Antes era strokeWidth * scale dentro do transform, escalado de
+        // novo: em 23dp no Samsung o traco saia 2,5x mais grosso e todo
+        // icone virava borrao, enquanto circulo e retangulo, desenhados
+        // fora do transform, ficavam finos. Era o icone bugado da 0.3.3.
+        val pathStroke = DrawStroke(width = strokeWidth, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        val shapeStroke = DrawStroke(width = strokeWidth * scale, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        paths.forEachIndexed { index, spec ->
+            when {
+                spec.startsWith("C ") -> {
+                    val v = spec.drop(2).split(" ").map { it.toFloat() }
+                    drawCircle(color, radius = v[2] * scale, center = Offset(dx + v[0] * scale, dy + v[1] * scale), style = shapeStroke)
+                }
+                spec.startsWith("R ") -> {
+                    val v = spec.drop(2).split(" ").map { it.toFloat() }
+                    drawRoundRect(
+                        color,
+                        topLeft = Offset(dx + v[0] * scale, dy + v[1] * scale),
+                        size = androidx.compose.ui.geometry.Size(v[2] * scale, v[3] * scale),
+                        cornerRadius = androidx.compose.ui.geometry.CornerRadius(v[4] * scale, v[4] * scale),
+                        style = shapeStroke
+                    )
+                }
+                spec.startsWith("F ") -> {
+                    val path = parsed[index] ?: return@forEachIndexed
+                    withTransform({ translate(dx, dy); scale(scale, scale, pivot = Offset.Zero) }) { drawPath(path, color) }
+                }
+                else -> {
+                    val path = parsed[index] ?: return@forEachIndexed
+                    withTransform({ translate(dx, dy); scale(scale, scale, pivot = Offset.Zero) }) { drawPath(path, color, style = pathStroke) }
+                }
+            }
+        }
+    }
+}
+

@@ -1,0 +1,1140 @@
+package com.emery.music
+
+import android.Manifest
+import android.app.Activity
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.provider.Settings
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.media.MediaMetadataRetriever
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.InfiniteTransition
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredSize
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.LazyGridState
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Typography
+import androidx.compose.material3.lightColorScheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.key
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.blur
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.BlurEffect
+import androidx.compose.ui.graphics.TileMode
+import androidx.compose.ui.graphics.drawscope.Stroke as DrawStroke
+import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.graphics.vector.PathParser
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.zIndex
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.input.pointer.changedToUp
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.TextStyle
+import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
+import androidx.media3.common.Player
+import androidx.media3.session.MediaController
+import androidx.media3.session.SessionToken
+import androidx.compose.ui.text.googlefonts.Font
+import androidx.compose.ui.text.googlefonts.GoogleFont
+import coil.Coil
+import coil.ImageLoader
+import coil.compose.AsyncImage
+import coil.disk.DiskCache
+import coil.request.ImageRequest
+import com.google.common.util.concurrent.ListenableFuture
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.util.Calendar
+import org.json.JSONArray
+import org.json.JSONObject
+import kotlin.math.roundToInt
+
+
+@Composable
+internal fun PlayerScreen(
+    song: Song,
+    identity: ArtistIdentity,
+    pb: PlaybackState,
+    showPhotos: Boolean,
+    lyricsEnabled: Boolean,
+    contrast: Boolean,
+    favorite: Boolean,
+    lyricsOpen: Boolean,
+    grooveState: GrooveGalleryState,
+    onClose: () -> Unit,
+    onToggle: () -> Unit,
+    onNext: () -> Unit,
+    onPrevious: () -> Unit,
+    onSeek: (Long) -> Unit,
+    onShuffle: () -> Unit,
+    onRepeat: () -> Unit,
+    onFavorite: () -> Unit,
+    onLyrics: () -> Unit,
+    onQueue: () -> Unit = {},
+    onArtist: () -> Unit,
+    onAlbum: () -> Unit,
+    onDragChange: (Float) -> Unit = {}
+) {
+    val context = LocalContext.current
+    // Imersivo: a barra de status some ao abrir o reprodutor e volta
+    // ao sair, letra incluida. Deslizar do topo mostra por um instante,
+    // sem quebrar o gesto de minimizar nem o retorno.
+    DisposableEffect(context) {
+        val window = (context as? Activity)?.window
+        val controller = window?.let { WindowCompat.getInsetsController(it, it.decorView) }
+        controller?.systemBarsBehavior =
+            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        controller?.hide(WindowInsetsCompat.Type.statusBars())
+        onDispose { controller?.show(WindowInsetsCompat.Type.statusBars()) }
+    }
+    // A lista vem marcada com o artista dono dela. produceState nao
+    // limpa o valor quando a chave muda: na troca de faixa, a primeira
+    // composicao ainda enxergava a galeria do artista anterior, a
+    // galeria nova nascia com a foto velha e ela so saia ao encostar
+    // no limite do percurso, vazando para a musica seguinte. Com a
+    // marca, lista de outro artista nunca entra: vale o cache do
+    // artista novo, ou vazio com a capa desfocada, e a foto nova
+    // entra junto com a musica nova.
+    // Cache lido uma vez por artista: o valor inicial do produceState
+    // e avaliado a cada recomposicao, e cachedPhotos mexe em arquivo
+    // na thread principal.
+    val cachedPhotos = remember(song.artist, showPhotos) {
+        if (showPhotos) ArtistArt.cachedPhotos(context, song.artist) else emptyList()
+    }
+    val photoState by produceState<Pair<String, List<File>>>(
+        song.artist to cachedPhotos,
+        song.artist, showPhotos, identity
+    ) {
+        value = song.artist to cachedPhotos
+        value = song.artist to if (showPhotos) withContext(Dispatchers.IO) { ArtistArt.photos(context, song.artist, identity) }
+        else emptyList()
+    }
+    val photos = if (photoState.first == song.artist) photoState.second
+        else cachedPhotos
+    var interfaceVisible by remember(song.id) { mutableStateOf(true) }
+    // Controles da letra: somem depois de 3s sem toque, voltam com
+    // qualquer toque, e o primeiro toque com eles ocultos so mostra,
+    // nao pula de linha nem aciona botao escondido. Igual ao aprovado.
+    var controlsVisible by remember(song.id) { mutableStateOf(true) }
+    var lastTouchMs by remember(song.id) { mutableLongStateOf(System.currentTimeMillis()) }
+    fun userTouched() {
+        val now = System.currentTimeMillis()
+        if (!controlsVisible || now - lastTouchMs > 400) lastTouchMs = now
+        controlsVisible = true
+    }
+    // Antes cada rolagem automatica da letra contava como toque e os
+    // controles reapareciam do nada a cada linha. Agora so toque de
+    // verdade traz os controles de volta, e eles somem apos 3s parados.
+    LaunchedEffect(lyricsOpen, song.id) {
+        controlsVisible = true
+        lastTouchMs = System.currentTimeMillis()
+        if (lyricsOpen) {
+            while (true) {
+                delay(200)
+                if (controlsVisible && System.currentTimeMillis() - lastTouchMs > 3000) {
+                    controlsVisible = false
+                }
+            }
+        }
+    }
+    val controlsAlpha by animateFloatAsState(
+        targetValue = if (controlsVisible) 1f else 0f,
+        animationSpec = tween(420), label = "controles-letra"
+    )
+    // Ocultar e mostrar a interface do reprodutor com fade e leve
+    // deslize, sem o corte seco de antes.
+    val interfaceAlpha by animateFloatAsState(
+        targetValue = if (interfaceVisible || lyricsOpen) 1f else 0f,
+        animationSpec = tween(480), label = "interface-reprodutor"
+    )
+    // Oculto: artista e titulo descem juntos ate a base, na mesma
+    // forma do exibido, so controles e album somem. Ao exibir sobem
+    // juntos e o album volta com eles, mesma mola nos dois sentidos.
+    val playerLandscape = LocalConfiguration.current.screenWidthDp >
+        LocalConfiguration.current.screenHeightDp
+    val infoBottom by animateDpAsState(
+        // Oculto um pouco mais baixo, perto da margem sem colar nela,
+        // no retrato e no paisagem.
+        targetValue = if (interfaceVisible || lyricsOpen) 158.dp
+            else if (playerLandscape) 12.dp else 16.dp,
+        animationSpec = spring(dampingRatio = 0.86f, stiffness = 210f),
+        label = "info-reprodutor"
+    )
+    val lyricsBgAlpha by animateFloatAsState(
+        targetValue = if (lyricsOpen) 1f else 0f,
+        animationSpec = tween(650), label = "fundo-letra"
+    )
+    // Minimizar arrastando para baixo, do topo ou da foto: o cartao
+    // segue o dedo com a velocidade do gesto, encolhe, arredonda e
+    // ganha sombra enquanto mini player e barra reaparecem atras com
+    // alfa e deslize proporcionais. Soltar com forca ou passar de um
+    // quarto da tela fecha deslizando ate sair; arrasto curto volta
+    // por mola com a velocidade que o dedo tinha. Antes era limiar
+    // fixo em pixel, encolhimento timido e o fundo vazando seco dos
+    // lados, a animacao tosca do print.
+    val screenHeightPx = with(LocalDensity.current) {
+        LocalConfiguration.current.screenHeightDp.dp.toPx()
+    }
+    val dragY = remember { Animatable(0f) }
+    val enterY = remember { Animatable(screenHeightPx) }
+    LaunchedEffect(Unit) {
+        enterY.animateTo(0f, spring(dampingRatio = 0.86f, stiffness = 240f))
+    }
+    val scope = rememberCoroutineScope()
+    var dragVelocity by remember { mutableStateOf(0f) }
+    var lastDragTime by remember { mutableLongStateOf(0L) }
+    fun settleDrag() {
+        val velocity = dragVelocity
+        dragVelocity = 0f
+        scope.launch {
+            if (dragY.value > screenHeightPx * 0.24f || velocity > 1500f) {
+                val job = launch {
+                    dragY.animateTo(
+                        screenHeightPx,
+                        spring(dampingRatio = 0.94f, stiffness = 260f),
+                        initialVelocity = velocity.coerceAtLeast(0f)
+                    )
+                }
+                while (job.isActive) { onDragChange(dragY.value); delay(16) }
+                onDragChange(0f)
+                // Minimizar fecha o reprodutor inteiro, com letra
+                // aberta ou nao. Fechar so a letra e outro gesto: o
+                // arrasto alem do topo dentro da propria letra.
+                onClose()
+                dragY.snapTo(0f)
+            } else {
+                val job = launch {
+                    dragY.animateTo(
+                        0f,
+                        spring(dampingRatio = 0.78f, stiffness = 340f),
+                        initialVelocity = velocity
+                    )
+                }
+                while (job.isActive) { onDragChange(dragY.value); delay(16) }
+                onDragChange(0f)
+            }
+        }
+    }
+    fun Modifier.playerDrag(): Modifier = this.pointerInput(lyricsOpen, screenHeightPx) {
+        detectVerticalDragGestures(
+            onDragStart = {
+                dragVelocity = 0f
+                lastDragTime = 0L
+            },
+            onVerticalDrag = { change, amount ->
+                change.consume()
+                val now = change.uptimeMillis
+                if (lastDragTime > 0L && now > lastDragTime) {
+                    val instant = amount / (now - lastDragTime).toFloat() * 1000f
+                    dragVelocity = dragVelocity * 0.65f + instant * 0.35f
+                }
+                lastDragTime = now
+                scope.launch {
+                    // Resistencia suave perto do topo: puxar para cima
+                    // nao descola o cartao da tela.
+                    val next = (dragY.value + amount).coerceAtLeast(0f)
+                    dragY.snapTo(next)
+                    onDragChange(next)
+                }
+            },
+            onDragEnd = { settleDrag() },
+            onDragCancel = { settleDrag() }
+        )
+    }
+
+    Box(
+        modifier = Modifier.fillMaxSize()
+            .graphicsLayer {
+                val offset = dragY.value + enterY.value
+                translationY = offset
+                val progress = (offset / screenHeightPx).coerceIn(0f, 1f)
+                val shrink = 1f - progress * 0.10f
+                scaleX = shrink; scaleY = shrink
+                transformOrigin = TransformOrigin(0.5f, 0f)
+                shape = RoundedCornerShape((progress * 38f).dp)
+                clip = progress > 0.001f
+                shadowElevation = progress * 36f
+            }
+            .background(TintState.deep)
+    ) {
+        // Foto do artista sangrando a tela inteira, estilo Groove Music:
+        // serie de imagens do artista rodando em tela cheia, cruzamento
+        // longo em que a imagem que sai desfoca e some enquanto a que
+        // entra vem do desfoque, com zoom lento e deriva continua.
+        // Com a letra aberta a foto sai de cena: fundo e a capa do
+        // album bem desfocada, sem a foto competindo com o texto.
+        Box(modifier = Modifier.fillMaxSize().alpha(1f - lyricsBgAlpha)) {
+            GrooveArtistPhoto(allPhotos = photos, song = song, state = grooveState, active = pb.playing && !lyricsOpen)
+        }
+        if (lyricsBgAlpha > 0.01f) {
+            Box(modifier = Modifier.fillMaxSize().alpha(lyricsBgAlpha)) {
+                LyricsCoverBackground(song = song, contrast = contrast)
+            }
+        } else {
+            // Veu da previa aprovada, sem faixa escura seca: a foto
+            // preenche a tela inteira por tras de artista, titulo e
+            // controles e derrete aos poucos na base. O veu antigo
+            // chegava a 0,88 de preto no fim e transformava a parte
+            // de baixo numa faixa separada, com o encontro seco do
+            // print entre a foto e o texto. Agora sao os valores da
+            // previa: 0,38 no topo sumindo ate 22%, transparente no
+            // meio, 0,18 a 66% e 0,62 na base.
+            Box(
+                modifier = Modifier.fillMaxSize().background(
+                    Brush.verticalGradient(
+                        0f to Color.Black.copy(alpha = 0.38f),
+                        0.22f to Color.Transparent,
+                        0.55f to Color.Transparent,
+                        0.66f to Color.Black.copy(alpha = 0.18f),
+                        1f to Color.Black.copy(alpha = 0.62f)
+                    )
+                )
+            )
+        }
+
+        Column(
+            modifier = Modifier.fillMaxSize().statusBarsPadding()
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth().alpha(controlsAlpha * interfaceAlpha)
+                    .then(if (!controlsVisible) Modifier.tap { userTouched() } else Modifier)
+                    .playerDrag()
+                    .padding(start = 12.dp, end = 12.dp, top = 14.dp, bottom = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (!lyricsOpen) {
+                    Box(
+                        modifier = Modifier.size(44.dp).clip(CircleShape).tap { userTouched(); onClose() },
+                        contentAlignment = Alignment.Center
+                    ) { LineIcon(LineIcons.chevronDown, Color.White, Modifier.size(23.dp)) }
+                } else {
+                    Row(
+                        modifier = Modifier.weight(1f).clip(RoundedCornerShape(16.dp))
+                            .tap(enabled = controlsVisible) { userTouched(); onArtist() }.padding(start = 2.dp, end = 10.dp, top = 4.dp, bottom = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        SizedImage(song.albumArtUri, 150, Modifier.size(40.dp).clip(RoundedCornerShape(10.dp)).background(ThemeState.colors.surface2))
+                        Column(modifier = Modifier.padding(start = 12.dp)) {
+                            Text(song.title, color = Color.White, fontSize = 14.5.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.15).sp, fontFamily = EmeryFont, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(song.artist, color = Color.White.copy(alpha = 0.66f), fontSize = 13.sp, fontWeight = FontWeight.Medium, fontFamily = EmeryFont, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+                if (!lyricsOpen) Spacer(Modifier.weight(1f))
+                if (lyricsEnabled) {
+                    Box(
+                        modifier = Modifier.size(44.dp).clip(CircleShape)
+                            .background(if (lyricsOpen) Color.White.copy(alpha = 0.13f) else Color.Transparent)
+                            .tap(enabled = controlsVisible) { userTouched(); onLyrics() },
+                        contentAlignment = Alignment.Center
+                    ) { LineIcon(LineIcons.book, Color.White, Modifier.size(23.dp), 1.7f) }
+                }
+                Box(
+                    modifier = Modifier.size(44.dp).clip(CircleShape).tap(enabled = controlsVisible) { userTouched(); onQueue() },
+                    contentAlignment = Alignment.Center
+                ) { LineIcon(LineIcons.listPlay, Color.White, Modifier.size(23.dp), 1.7f) }
+                Box(
+                    modifier = Modifier.size(44.dp).clip(CircleShape).tap(enabled = controlsVisible) { userTouched(); onFavorite() },
+                    contentAlignment = Alignment.Center
+                ) {
+                    LineIcon(
+                        if (favorite) LineIcons.heartFill else LineIcons.heart,
+                        Color.White, Modifier.size(23.dp), 1.7f
+                    )
+                }
+            }
+
+            // Letra em tela cheia por baixo dos controles, como no
+            // Apple Music: antes a letra morava numa caixa acima dos
+            // controles e a linha era cortada seca na borda dessa
+            // caixa, com uma faixa vazia embaixo quando os controles
+            // sumiam. Agora ela rola por tras, desvanecendo nas
+            // bordas, e os controles flutuam sobre ela.
+            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            if (lyricsOpen || lyricsBgAlpha > 0.01f) {
+                Box(
+                    modifier = Modifier.fillMaxSize()
+                        .alpha(lyricsBgAlpha)
+                        .graphicsLayer {
+                            translationY = (1f - lyricsBgAlpha) * 42f
+                            // Mascara do topo na propria letra: o texto
+                            // desvanece sem retangulo preto sobre o fundo.
+                            // O veu antigo comecava de repente logo abaixo
+                            // do cabecalho e desenhava a linha de corte do
+                            // print, com controles visiveis e ocultos.
+                            compositingStrategy = CompositingStrategy.Offscreen
+                        }
+                        .drawWithContent {
+                            drawContent()
+                            // Mascara curta, so para a linha nao
+                            // cortar seca na borda da caixa: com
+                            // 92dp ela comia a segunda linha
+                            // anterior inteira, ja apagada pelo
+                            // desfoque, como no print.
+                            drawRect(
+                                brush = Brush.verticalGradient(
+                                    colors = listOf(Color.Transparent, Color.Black),
+                                    startY = 0f,
+                                    endY = 56.dp.toPx()
+                                ),
+                                blendMode = BlendMode.DstIn
+                            )
+                        }
+                ) {
+                    LyricsView(
+                        song = song, pb = pb, contrast = contrast,
+                        controlsVisible = controlsVisible,
+                        onSeek = { userTouched(); onSeek(it) },
+                        onUserTouch = { userTouched() },
+                        onCloseLyrics = { userTouched(); onLyrics() },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+            }
+            if (lyricsOpen) {
+                // Embaixo o veu comeca transparente, sem emenda. Em
+                // cima nao ha veu: quem desvanece e a propria letra,
+                // pela mascara acima, para nao nascer linha nenhuma
+                // entre o cabecalho e a lista.
+                Box(
+                    modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(196.dp)
+                        .background(
+                            Brush.verticalGradient(
+                                0f to Color.Transparent,
+                                0.55f to Color.Black.copy(alpha = 0.28f),
+                                1f to Color.Black.copy(alpha = 0.58f)
+                            )
+                        )
+                )
+            }
+            if (!lyricsOpen) {
+                Box(
+                    modifier = Modifier.fillMaxSize()
+                        .playerDrag()
+                        .tap { interfaceVisible = !interfaceVisible }
+                        .padding(start = 22.dp, end = 22.dp, top = 6.dp, bottom = infoBottom),
+                    contentAlignment = Alignment.BottomStart
+                ) {
+                    // Artista e titulo ancorados no canto inferior
+                    // esquerdo: a base do titulo e sempre infoBottom,
+                    // 158dp exibido e 16dp oculto no retrato, 12dp no
+                    // paisagem, com a margem esquerda de 22dp. O
+                    // album mora em camada propria embaixo do titulo
+                    // e a reserva dele encolhe junto com o fade ao
+                    // ocultar, entao subtitulo de duas linhas nao
+                    // empurra artista e titulo para cima no modo
+                    // oculto, nem titulo de varias linhas muda a
+                    // base. Antes o album invisivel continuava
+                    // ocupando altura na coluna e o bloco oculto
+                    // ficava mais alto justamente nas musicas com
+                    // subtitulo de duas linhas.
+                    var albumHeight by remember { mutableStateOf(36.dp) }
+                    val infoDensity = LocalDensity.current
+                    Box(modifier = Modifier.fillMaxWidth()) {
+                        Column(modifier = Modifier.padding(bottom = albumHeight * interfaceAlpha)) {
+                            Text(
+                                song.artist.uppercase(),
+                                color = Color.White.copy(alpha = 0.88f),
+                                fontSize = 13.sp, fontWeight = FontWeight.Bold,
+                                letterSpacing = 4.4.sp,
+                                modifier = Modifier.tap { onArtist() }.padding(vertical = 3.dp)
+                            )
+                            Text(
+                                song.title,
+                                color = Color.White,
+                                fontSize = 54.sp,
+                                lineHeight = 62.sp,
+                                letterSpacing = (-1.7).sp,
+                                fontWeight = FontWeight.ExtraLight,
+                                fontFamily = EmeryFont,
+                                maxLines = 3,
+                                overflow = TextOverflow.Ellipsis,
+                                // Alinha a primeira letra com artista e
+                                // album: o respiro lateral da fonte grande
+                                // empurrava o titulo para a direita.
+                                modifier = Modifier.offset(x = (-3).dp)
+                            )
+                        }
+                        Text(
+                            listOf(song.album, if (song.year > 0) song.year.toString() else "")
+                                .filter { it.isNotBlank() }.joinToString(" · "),
+                            color = Color.White.copy(alpha = 0.78f),
+                            fontSize = 15.sp, fontWeight = FontWeight.Medium,
+                            modifier = Modifier.align(Alignment.BottomStart)
+                                .alpha(interfaceAlpha)
+                                .onSizeChanged { albumHeight = with(infoDensity) { it.height.toDp() } }
+                                .tap { if (interfaceVisible) onAlbum() }
+                                .padding(top = 10.dp, bottom = 4.dp)
+                        )
+                    }
+                }
+            }
+
+            Column(
+                modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().alpha(controlsAlpha * interfaceAlpha)
+                    .then(if (!controlsVisible) Modifier.tap { userTouched() } else Modifier)
+                    .navigationBarsPadding()
+                    .padding(start = 22.dp, end = 22.dp, top = 28.dp, bottom = 18.dp)
+            ) {
+                var seeking by remember(song.id) { mutableStateOf<Float?>(null) }
+                var showTotal by remember(song.id) { mutableStateOf(false) }
+                val durationMs = if (pb.durationMs > 0) pb.durationMs else song.durationMs
+                val progress = seeking ?: if (durationMs > 0) {
+                    (pb.positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+                } else 0f
+                // Barra do Groove: o preenchido pega a cor dominante da
+                // capa, translucido sobre a foto, bolinha da mesma cor
+                // com anel branco fino, crescendo ao arrastar. Um gesto
+                // so para toque e arrasto.
+                Box(
+                    modifier = Modifier.fillMaxWidth().height(26.dp)
+                        .pointerInput(durationMs, controlsVisible) {
+                            if (!controlsVisible) {
+                                detectTapGestures { userTouched() }
+                            } else {
+                                awaitPointerEventScope {
+                                    while (true) {
+                                        val down = awaitPointerEvent().changes
+                                            .firstOrNull { it.pressed } ?: continue
+                                        userTouched()
+                                        seeking = (down.position.x / size.width).coerceIn(0f, 1f)
+                                        var change = down
+                                        while (change.pressed) {
+                                            val event = awaitPointerEvent()
+                                            change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                            seeking = (change.position.x / size.width).coerceIn(0f, 1f)
+                                            change.consume()
+                                        }
+                                        if (durationMs > 0) {
+                                            seeking?.let { onSeek((it * durationMs).toLong()) }
+                                        }
+                                        seeking = null
+                                    }
+                                }
+                            }
+                        },
+                    contentAlignment = Alignment.CenterStart
+                ) {
+                    Box(modifier = Modifier.fillMaxWidth().height(3.dp).clip(RoundedCornerShape(999.dp)).background(Color.White.copy(alpha = 0.28f)))
+                    Box(modifier = Modifier.fillMaxWidth(progress).height(3.dp).clip(RoundedCornerShape(999.dp)).background(TintState.accent.copy(alpha = 0.92f)))
+                    Box(
+                        modifier = Modifier.fillMaxWidth(progress).height(16.dp),
+                        contentAlignment = Alignment.CenterEnd
+                    ) {
+                        val thumb by animateDpAsState(
+                            if (seeking != null) 16.dp else 12.dp,
+                            spring(dampingRatio = 0.8f, stiffness = 420f), label = "bolinha-groove"
+                        )
+                        Box(
+                            modifier = Modifier.size(thumb).clip(CircleShape)
+                                .background(TintState.accent)
+                                .border(2.dp, Color.White.copy(alpha = 0.92f), CircleShape)
+                        )
+                    }
+                }
+                Row(modifier = Modifier.fillMaxWidth()) {
+                    Text(formatDuration((progress * durationMs).toLong()), color = Color.White.copy(alpha = 0.78f), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.weight(1f))
+                    // Toque alterna restante e total, como no YouTube,
+                    // sem ocultar controles: o toque fica na minutagem.
+                    Text(
+                        if (showTotal) formatDuration(durationMs)
+                        else "-" + formatDuration((durationMs - progress * durationMs).toLong().coerceAtLeast(0)),
+                        color = Color.White.copy(alpha = 0.78f), fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.tap(enabled = controlsVisible && interfaceVisible) {
+                            userTouched(); showTotal = !showTotal
+                        }.padding(start = 12.dp, top = 4.dp, bottom = 4.dp)
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Box(contentAlignment = Alignment.BottomCenter) {
+                        Box(modifier = Modifier.size(54.dp).clip(CircleShape).tap(enabled = controlsVisible) { userTouched(); onShuffle() }, contentAlignment = Alignment.Center) {
+                            LineIcon(LineIcons.shuffle, Color.White.copy(alpha = if (pb.shuffle) 1f else 0.72f), Modifier.size(20.dp), 1.5f)
+                        }
+                        if (pb.shuffle) Box(modifier = Modifier.size(4.dp).offset(y = (-6).dp).clip(CircleShape).background(TintState.accent))
+                    }
+                    Box(modifier = Modifier.size(54.dp).clip(CircleShape).tap(enabled = controlsVisible) { userTouched(); onPrevious() }, contentAlignment = Alignment.Center) {
+                        OutlineSkip(next = false, modifier = Modifier.size(25.dp))
+                    }
+                    Box(modifier = Modifier.size(68.dp).clip(CircleShape).tap(enabled = controlsVisible) { userTouched(); onToggle() }, contentAlignment = Alignment.Center) {
+                        OutlinePlayPause(pb.playing, Modifier.size(38.dp))
+                    }
+                    Box(modifier = Modifier.size(54.dp).clip(CircleShape).tap(enabled = controlsVisible) { userTouched(); onNext() }, contentAlignment = Alignment.Center) {
+                        OutlineSkip(next = true, modifier = Modifier.size(25.dp))
+                    }
+                    Box(contentAlignment = Alignment.BottomCenter) {
+                        Box(modifier = Modifier.size(54.dp).clip(CircleShape).tap(enabled = controlsVisible) { userTouched(); onRepeat() }, contentAlignment = Alignment.Center) {
+                            LineIcon(LineIcons.repeat, Color.White.copy(alpha = if (pb.repeat != Player.REPEAT_MODE_OFF) 1f else 0.72f), Modifier.size(20.dp), 1.5f)
+                        }
+                        if (pb.repeat == Player.REPEAT_MODE_ONE) {
+                            Text("1", color = TintState.accent, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold,
+                                modifier = Modifier.align(Alignment.TopEnd).offset(x = (-8).dp, y = 7.dp))
+                        }
+                        if (pb.repeat != Player.REPEAT_MODE_OFF) Box(modifier = Modifier.size(4.dp).offset(y = (-6).dp).clip(CircleShape).background(TintState.accent))
+                    }
+                }
+            }
+            }
+        }
+        // Interface oculta: so a foto, artista e titulo na base.
+        // Toque em qualquer lugar traz controles e album de volta.
+        if (!interfaceVisible && !lyricsOpen) {
+            Box(modifier = Modifier.fillMaxSize().tap { interfaceVisible = true })
+        }
+    }
+}
+
+/**
+ * Transicao do Groove Music reproduzindo a previa aprovada pelo
+ * Emerson na velocidade Calma nas duas orientacoes, linha a linha:
+ * foto preenchendo a tela inteira, tamanho fixo durante toda a
+ * vida da camada (a previa nao tem zoom animado nem deslocamento
+ * por rosto, so o zoom leve fixo da horizontal que garante corte
+ * vertical de pelo menos 52% da altura), movimento calmo e
+ * constante ate o limite do percurso e, ao encostar no limite, a
+ * proxima entra em fade suave de 1,8s, independente dos segundos,
+ * sem parada e sem retorno, sentido alternando a cada foto.
+ *
+ * Valores exatos da previa (escala 390x844, foto 1280x720):
+ * velocidade Calma de 16 px/s, fator 3 no percurso lateral da
+ * vertical e 0,62 no percurso vertical da horizontal, escalados
+ * pelo lado maior da tela sobre 844. Percurso e a parte cortada
+ * menos a distancia do fade nas duas pontas, entao a foto que
+ * entra nasce encostada no limite dela (s negativo) e a que sai
+ * passa de 1 na mesma velocidade durante o fade. Alfa da que
+ * entra em smootherstep e blur de 7dp sumindo com o fade; a que
+ * sai fica opaca e sem blur por baixo. Primeira foto nasce em
+ * s = 0,1 sem fade. Girar mantem a foto e o ponto do percurso,
+ * so muda o eixo, e um fade em andamento e cancelado como na
+ * previa. Na vertical o percurso completo leva cerca de 19,5s e
+ * na horizontal cerca de 16,8s para foto 16:9.
+ *
+ * Um relogio so, como o requestAnimationFrame da previa: cada
+ * quadro soma dt (limitado a 0,05s, igual a previa) em todas as
+ * camadas e no fade. A 0.3.20 tinha tres relogios separados
+ * (Animatable do percurso, delay do limite e Animatable do fade)
+ * mais zoom de 1,0 a 1,12 e centro deslocado pelos rostos, que a
+ * previa nao tem: a velocidade aparente variava ao longo da foto
+ * e quadros atrasados faziam a posicao saltar para compensar.
+ */
+internal class GrooveLayer(
+    val file: File,
+    val index: Int,
+    val bornAt: Long,
+    val initial: Boolean,
+    startS: Float
+) {
+    // s = fracao do percurso: 0 no inicio, 1 ao encostar no limite.
+    // Lido so dentro da camada grafica, entao escrever a cada quadro
+    // nao recompoe a tela.
+    var s by mutableFloatStateOf(startS)
+    // Sentido do percurso: foto unica vai e volta na mesma camada,
+    // sem fade para si mesma. O fade da mesma imagem em sentidos
+    // opostos separava as duas copias e borrava a transicao.
+    var directionSign by mutableFloatStateOf(1f)
+    // Tempo do fade de entrada; a primeira foto ja nasce visivel.
+    var fadeT by mutableFloatStateOf(if (initial) 1.8f else 0f)
+    // Impressao da imagem que esta na tela, guardada no nascimento
+    // da camada: se a lista atualizar e reordenar os arquivos, a
+    // proxima foto continua sendo outra imagem de verdade, nunca
+    // a mesma repetida na transicao.
+    val fingerprint: LongArray? = photoFingerprint(file)
+}
+
+/** Galeria guardada fora do reprodutor: minimizar e voltar pelo
+ *  mini na mesma musica restaura foto atual, ciclo, fade e ponto
+ *  do movimento. Troca de musica, mesmo minimizado, comeca limpa
+ *  com o artista novo. */
+internal class GrooveGalleryState {
+    var artist: String = ""
+    var layers by mutableStateOf<List<GrooveLayer>>(emptyList())
+    var cycle by mutableStateOf(0)
+    var fading by mutableStateOf(false)
+}
+
+internal data class GrooveGeometry(
+    val displayW: Float,
+    val displayH: Float,
+    val axisX: Boolean,
+    val baseScale: Float,
+    val overflow: Float,
+    val speed: Float,
+    val fadeDist: Float,
+    val travel: Float
+)
+
+internal fun grooveGeometry(widthPx: Float, heightPx: Float, aspect: Float): GrooveGeometry {
+    val axisX = heightPx >= widthPx
+    val displayW = maxOf(widthPx, heightPx * aspect)
+    val displayH = maxOf(heightPx, widthPx / aspect)
+    val frameAxis = if (axisX) widthPx else heightPx
+    val displayAxis = if (axisX) displayW else displayH
+    val minOverflow = 0.52f * frameAxis
+    val baseScale = maxOf(1f, (frameAxis + minOverflow) / displayAxis)
+    val overflow = displayAxis * baseScale - frameAxis
+    val speed = 16f * (if (axisX) 3f else 0.62f) * (maxOf(widthPx, heightPx) / 844f)
+    val fadeDist = speed * 1.8f
+    val travel = maxOf(10f, overflow - 2f * fadeDist)
+    return GrooveGeometry(displayW, displayH, axisX, baseScale, overflow, speed, fadeDist, travel)
+}
+
+@Composable
+internal fun GrooveArtistPhoto(allPhotos: List<File>, song: Song, state: GrooveGalleryState, active: Boolean) {
+    val context = LocalContext.current
+    val photos = remember(allPhotos.map { "${it.absolutePath}|${it.length()}|${it.lastModified()}" }) {
+        photosForRotation(allPhotos)
+    }
+    // Estado guardado fora do reprodutor: minimizar e voltar pelo
+    // mini na mesma musica restaura foto atual, ciclo, fade e o
+    // ponto exato do movimento, sem voltar a primeira imagem.
+    // Troca de musica comeca limpa, com a primeira camada ja na
+    // composicao e a foto do artista novo, sem vazar a anterior.
+    remember(song.artist) {
+        // Mesmo artista, mesma galeria continua, inclusive troca de
+        // faixa dele e reabertura pelo mini. Artista novo comeca
+        // limpo, sem vazar a foto anterior.
+        val restored = state.artist == song.artist &&
+            state.layers.isNotEmpty() && state.layers.all { it.file.exists() }
+        if (!restored) {
+            state.artist = song.artist
+            state.cycle = 0
+            state.fading = false
+            state.layers = if (photos.isEmpty()) emptyList()
+                else listOf(GrooveLayer(photos[0], 0, System.currentTimeMillis(), initial = true, startS = 0.1f))
+        }
+        true
+    }
+    // Proxima foto de verdade diferente da que esta na tela:
+    // varre a lista a partir da atual, inclusive na virada do
+    // ciclo, pulando arquivo igual e imagem igual de outra fonte.
+    // Lista atualizada e reordenada no meio da musica nao faz a
+    // transicao voltar para a mesma imagem.
+    fun nextPhotoIndex(list: List<File>, current: GrooveLayer): Int? {
+        if (list.isEmpty()) return null
+        val currentIndex = list.indexOfFirst { it.absolutePath == current.file.absolutePath }
+        for (offset in 1..list.size) {
+            val index = (currentIndex + offset).mod(list.size)
+            val candidate = list[index]
+            if (candidate.absolutePath != current.file.absolutePath &&
+                !samePhotoFingerprint(photoFingerprint(candidate), current.fingerprint)
+            ) return index
+        }
+        return null
+    }
+    // A lista pode crescer quando a busca termina (cache parcial
+    // virando galeria completa) sem reiniciar a foto atual: a lista
+    // nova entra na proxima troca, lida pelo estado atualizado.
+    val latestPhotos by rememberUpdatedState(photos)
+    fun prefetch(file: File) {
+        try {
+            Coil.imageLoader(context).enqueue(
+                ImageRequest.Builder(context)
+                    .data(file)
+                    .size(2560, 2560)
+                    .memoryCacheKey("$file@2560")
+                    .diskCacheKey("$file@2560")
+                    .build()
+            )
+        } catch (_: Exception) {}
+    }
+    // Proxima diferente calculada so quando lista ou camada muda,
+    // nunca a cada quadro do movimento.
+    val currentLayer = state.layers.lastOrNull()
+    val nextIndex = remember(
+        photos.map { "${it.absolutePath}|${it.length()}|${it.lastModified()}" },
+        currentLayer?.file?.absolutePath,
+        currentLayer?.fingerprint
+    ) { currentLayer?.let { nextPhotoIndex(photos, it) } }
+    val latestNextIndex by rememberUpdatedState(nextIndex)
+    LaunchedEffect(song.artist, photos.isEmpty()) {
+        if (photos.isEmpty()) {
+            state.layers = emptyList()
+            state.fading = false
+            return@LaunchedEffect
+        }
+        if (state.layers.isEmpty()) {
+            // Primeira foto ja no inicio do percurso, sem fade,
+            // como na previa (s = 0,1, sentido -1).
+            state.cycle = 0
+            state.fading = false
+            state.layers = listOf(
+                GrooveLayer(photos[0], 0, System.currentTimeMillis(), initial = true, startS = 0.1f)
+            )
+        }
+        // Proxima foto diferente decodificada antes da troca,
+        // inclusive quando a primeira camada ja nasceu na composicao
+        // ou foi restaurada ao reabrir pelo mini.
+        nextIndex?.let { prefetch(photos[it]) }
+    }
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val widthPx = with(LocalDensity.current) { maxWidth.toPx() }
+        val heightPx = with(LocalDensity.current) { maxHeight.toPx() }
+        val latestWidth by rememberUpdatedState(widthPx)
+        val latestHeight by rememberUpdatedState(heightPx)
+        // O tick da previa: um relogio so avanca todas as camadas e
+        // o fade com o mesmo dt, limitado a 0,05s. Quadro atrasado
+        // nao faz a foto saltar para compensar o tempo perdido.
+        // Relogio so com a musica tocando e a foto em cena: pausado
+        // ou com a letra aberta, nenhum quadro e pedido e a foto
+        // congela no ponto exato, continuando de onde estava ao
+        // voltar, sem salto de tempo (dt recomeca em zero).
+        LaunchedEffect(song.artist, active) {
+            if (!active) return@LaunchedEffect
+            var lastNow = -1L
+            var lastAxisX: Boolean? = null
+            while (true) {
+                withFrameNanos { now ->
+                    val dt = if (lastNow < 0L) 0f
+                        else minOf(0.05f, (now - lastNow) / 1_000_000_000f)
+                    lastNow = now
+                    val w = latestWidth
+                    val h = latestHeight
+                    if (w <= 0f || h <= 0f || state.layers.isEmpty()) return@withFrameNanos
+                    val axisX = h >= w
+                    if (lastAxisX != null && lastAxisX != axisX && state.fading) {
+                        // Girar no meio do fade cancela a troca, como
+                        // na previa: sai a que estava saindo e a que
+                        // entrava segue do ponto em que esta.
+                        val incoming = state.layers.last()
+                        incoming.s = maxOf(0f, incoming.s)
+                        incoming.fadeT = 1.8f
+                        state.layers = listOf(incoming)
+                        state.fading = false
+                    }
+                    lastAxisX = axisX
+                    // Uma foto de verdade so, ou nenhuma outra
+                    // diferente na lista atualizada: ida e volta
+                    // suave na mesma camada, sem fade dela para ela.
+                    val single = state.layers.size == 1 && latestNextIndex == null
+                    for (layer in state.layers) {
+                        val g = grooveGeometry(
+                            w, h, photoAspect(layer.file).coerceAtLeast(0.2f)
+                        )
+                        if (single) {
+                            // Uma foto so: vai e volta desacelerando
+                            // so perto dos limites, sem parada seca,
+                            // sem fade fantasma e sem retorno estranho.
+                            // No meio do percurso a velocidade e a
+                            // Calma aprovada, constante.
+                            val edge = minOf(layer.s, 1f - layer.s)
+                            val ease = (edge / 0.08f).coerceIn(0f, 1f)
+                            val factor = ease * ease * (3f - 2f * ease)
+                            layer.s += layer.directionSign * factor *
+                                g.speed * dt / g.travel
+                            if (layer.s >= 0.995f) {
+                                layer.s = 0.995f
+                                layer.directionSign = -1f
+                            } else if (layer.s <= 0.005f && layer.directionSign < 0f) {
+                                layer.s = 0.005f
+                                layer.directionSign = 1f
+                            }
+                        } else {
+                            layer.directionSign = 1f
+                            layer.s += g.speed * dt / g.travel
+                        }
+                        if (layer.fadeT < 1.8f) layer.fadeT += dt
+                    }
+                    if (state.fading) {
+                        if (state.layers.last().fadeT >= 1.8f) {
+                            state.layers = listOf(state.layers.last())
+                            state.fading = false
+                        }
+                    } else if (state.layers.last().s >= 1f) {
+                        // Encostou no limite: a proxima diferente
+                        // entra na hora, independente dos segundos
+                        // que o percurso levou, inclusive virando o
+                        // ciclo e com a lista atualizada no meio.
+                        val current = state.layers.last()
+                        val list = latestPhotos
+                        val nextIndex = latestNextIndex
+                        if (nextIndex != null && nextIndex in list.indices) {
+                            state.cycle += 1
+                            val nextFile = list[nextIndex]
+                            val g = grooveGeometry(
+                                w, h, photoAspect(nextFile).coerceAtLeast(0.2f)
+                            )
+                            val incoming = GrooveLayer(
+                                nextFile, state.cycle, System.currentTimeMillis(),
+                                initial = false, startS = -g.fadeDist / g.travel
+                            )
+                            state.layers = listOf(current, incoming)
+                            state.fading = true
+                            nextPhotoIndex(list, incoming)?.let { prefetch(list[it]) }
+                        }
+                    }
+                }
+            }
+        }
+        if (state.layers.isEmpty()) {
+            // Ultimo recurso enquanto a foto oficial nao chega, ou
+            // quando o artista nao tem nenhuma: capa desfocada e
+            // apagada como fundo, nunca a capa nitida em tela cheia
+            // como se fosse a foto.
+            if (Build.VERSION.SDK_INT >= 31) {
+                SizedImage(
+                    song.albumArtUri, 720,
+                    Modifier.fillMaxSize().graphicsLayer { scaleX = 1.24f; scaleY = 1.24f }
+                        .blur(52.dp).alpha(0.85f),
+                    song.album
+                )
+            } else {
+                // Abaixo do Android 12 o Modifier.blur nao existe e a
+                // capa apareceria nitida em tela cheia. A versao
+                // desfocada gerada uma vez, a mesma do fundo da
+                // letra, preenche a tela sem arte legivel.
+                val cover by produceState<ImageBitmap?>(
+                    synchronized(lyricsCoverCache) { lyricsCoverCache[song.albumKey] },
+                    song.albumKey
+                ) {
+                    value = withContext(Dispatchers.IO) { blurredLyricsCover(context, song) }
+                }
+                val bmp = cover
+                if (bmp != null) {
+                    Image(
+                        bitmap = bmp,
+                        contentDescription = song.album,
+                        contentScale = ContentScale.Crop,
+                        filterQuality = FilterQuality.High,
+                        modifier = Modifier.fillMaxSize().alpha(0.85f)
+                    )
+                }
+            }
+            return@BoxWithConstraints
+        }
+        for (layer in state.layers) {
+            // Identidade pela camada, nao pela posicao na lista: quando
+            // a que sai some, a que entrou nao renasce do zero.
+            key(song.artist, layer.index, layer.file.absolutePath) {
+                GrooveLayerPhoto(
+                    layer = layer,
+                    widthPx = widthPx,
+                    heightPx = heightPx,
+                    description = song.artist
+                )
+            }
+        }
+    }
+}
+
+@Composable
+internal fun androidx.compose.foundation.layout.BoxScope.GrooveLayerPhoto(
+    layer: GrooveLayer,
+    widthPx: Float,
+    heightPx: Float,
+    description: String
+) {
+    val aspect = remember(layer.file) { photoAspect(layer.file).coerceAtLeast(0.2f) }
+    val geometry = grooveGeometry(widthPx, heightPx, aspect)
+    val direction = if (layer.index % 2 == 0) -1f else 1f
+    val density = LocalDensity.current
+    val blurPxPerDp = with(density) { 1.dp.toPx() }
+    val initial = layer.initial
+
+    Box(
+        modifier = Modifier.fillMaxSize().graphicsLayer {
+            // Fade da previa: alfa em smootherstep e blur de 7dp
+            // sumindo junto. A que sai fica opaca por baixo, sem
+            // mergulho de opacidade no meio. A primeira imagem
+            // nasce visivel, sem fade.
+            val enterRaw = (layer.fadeT / 1.8f).coerceIn(0f, 1f)
+            val f = enterRaw * enterRaw * enterRaw *
+                (enterRaw * (enterRaw * 6f - 15f) + 10f)
+            alpha = if (initial) 1f else f
+            val blurDp = if (initial) 0f else (1f - f) * 7f
+            renderEffect = if (blurDp > 0.15f && Build.VERSION.SDK_INT >= 31) {
+                val radius = blurDp * blurPxPerDp
+                BlurEffect(radius, radius, TileMode.Clamp)
+            } else null
+        }
+    ) {
+        SizedImage(
+            layer.file, 2560,
+            Modifier
+                // Sangria de 4px nos dois eixos: a geometria ja
+                // cobre a tela inteira, mas arredondamento de dp
+                // nunca pode abrir uma linha da borda, nem em pe
+                // nem deitada. O percurso e a velocidade Calma
+                // aprovados nao mudam.
+                .requiredSize(
+                    with(density) { (geometry.displayW + 4f).toDp() },
+                    with(density) { (geometry.displayH + 4f).toDp() }
+                )
+                .align(Alignment.Center)
+                .graphicsLayer {
+                    // Tamanho fixo, como a imagem da previa: so a
+                    // translacao anda, em velocidade constante, do
+                    // limite de um lado ao limite do outro. O eixo
+                    // sem corte fica centrado.
+                    val traveled = geometry.fadeDist + layer.s * geometry.travel
+                    val offset = direction * (traveled - geometry.overflow / 2f)
+                    scaleX = geometry.baseScale
+                    scaleY = geometry.baseScale
+                    translationX = if (geometry.axisX) offset else 0f
+                    translationY = if (geometry.axisX) 0f else offset
+                },
+            description,
+            contentScale = ContentScale.Crop,
+            alignment = Alignment.Center
+        )
+    }
+}
+
