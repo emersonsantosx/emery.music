@@ -391,7 +391,8 @@ internal fun SortSheet(
 @Composable
 internal fun AlbumsScreen(
     songs: List<Song>, onAlbum: (String) -> Unit,
-    sort: String = "titulo-az", onSort: () -> Unit = {}
+    sort: String = "titulo-az", onSort: () -> Unit = {},
+    onAlbumOptions: (String) -> Unit = {}
 ) {
     val albums = remember(songs, sort) { sortAlbums(songs, sort) }
     // Grade em tela cheia rolando por baixo do cabecalho e do titulo
@@ -413,7 +414,7 @@ internal fun AlbumsScreen(
         }
         items(albums, key = { it.first().albumKey }) { albumSongs ->
             val first = albumSongs.first()
-            Column(modifier = Modifier.tap { onAlbum(first.albumKey) }) {
+            Column(modifier = Modifier.clip(RoundedCornerShape(18.dp)).press(onClick = { onAlbum(first.albumKey) }, onLongPress = { onAlbumOptions(first.albumKey) })) {
                 SizedImage(first.albumArtUri, 540, Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(18.dp)).background(ThemeState.colors.surface2), first.album)
                 Text(first.album, color = ThemeState.colors.text, fontWeight = FontWeight.Bold, fontSize = 15.sp, letterSpacing = (-0.15).sp, fontFamily = EmeryFont, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 11.dp))
                 Text(
@@ -428,7 +429,8 @@ internal fun AlbumsScreen(
 @Composable
 internal fun ArtistsScreen(
     songs: List<Song>, onArtist: (String) -> Unit,
-    sort: String = "nome-az", onSort: () -> Unit = {}
+    sort: String = "nome-az", onSort: () -> Unit = {},
+    onArtistOptions: (String) -> Unit = {}
 ) {
     val artists = remember(songs, sort) { sortArtists(songs, sort) }
     // Mesmo cuidado da aba Albuns: grade em tela cheia, titulo e
@@ -448,7 +450,7 @@ internal fun ArtistsScreen(
             SortPill(artistSortOptions.firstOrNull { it.id == sort }?.short ?: "Nome A a Z", onSort)
         }
         items(artists, key = { it.first }) { (artist, songCount, albumCount) ->
-            Column(modifier = Modifier.tap { onArtist(artist) }) {
+            Column(modifier = Modifier.clip(RoundedCornerShape(18.dp)).press(onClick = { onArtist(artist) }, onLongPress = { onArtistOptions(artist) })) {
                 ArtistPhoto(
                     artist,
                     songs,
@@ -465,7 +467,7 @@ internal fun ArtistsScreen(
 }
 
 @Composable
-internal fun GenresScreen(songs: List<Song>, onGenre: (String) -> Unit) {
+internal fun GenresScreen(songs: List<Song>, onGenre: (String) -> Unit, onGenreOptions: (String) -> Unit = {}) {
     val genres = remember(songs) {
         songs.groupBy { it.genre }.entries.sortedByDescending { it.value.size }
     }
@@ -479,8 +481,10 @@ internal fun GenresScreen(songs: List<Song>, onGenre: (String) -> Unit) {
     ) {
         items(genres, key = { it.key }) { (genre, genreSongs) ->
             Row(
-                modifier = Modifier.fillMaxWidth().tap { onGenre(genre) }
-                    .padding(start = 22.dp, end = 24.dp, top = 8.dp, bottom = 8.dp).height(40.dp),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .press(onClick = { onGenre(genre) }, onLongPress = { onGenreOptions(genre) })
+                    .padding(start = 10.dp, end = 12.dp, top = 8.dp, bottom = 8.dp).height(40.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(genre, color = ThemeState.colors.text, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))

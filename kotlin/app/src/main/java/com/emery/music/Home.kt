@@ -246,7 +246,11 @@ internal fun HomeScreen(
     playlists: List<UserPlaylist> = emptyList(),
     onPlaylist: (Long) -> Unit = {},
     onNewPlaylist: () -> Unit = {},
-    onMore: ((Song) -> Unit)? = null
+    onMore: ((Song) -> Unit)? = null,
+    onAlbumOptions: (String) -> Unit = {},
+    onArtistOptions: (String) -> Unit = {},
+    // Segurar playlist do Inicio: id da playlist, nulo e Favoritas.
+    onPlaylistOptions: (Long?) -> Unit = {}
 ) {
     val songsById = remember(songs) { songs.associateBy { it.id } }
     // Inicio aprovado: saudacao fina, secoes de 30dp, Musicas em lista,
@@ -305,7 +309,7 @@ internal fun HomeScreen(
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     recents.take(4).forEach { song ->
-                        Column(modifier = Modifier.weight(1f).tap { onPlay(recents, song, null) }) {
+                        Column(modifier = Modifier.weight(1f).clip(RoundedCornerShape(16.dp)).press(onClick = { onPlay(recents, song, null) }, onLongPress = { onMore?.invoke(song) })) {
                             SizedImage(
                                 song.albumArtUri, 360,
                                 Modifier.fillMaxWidth().aspectRatio(1f)
@@ -338,7 +342,7 @@ internal fun HomeScreen(
             Column(modifier = Modifier.padding(horizontal = 20.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                     rowAlbums.forEach { song ->
-                        Column(modifier = Modifier.weight(1f).tap { onAlbum(song.albumKey) }) {
+                        Column(modifier = Modifier.weight(1f).clip(RoundedCornerShape(18.dp)).press(onClick = { onAlbum(song.albumKey) }, onLongPress = { onAlbumOptions(song.albumKey) })) {
                             SizedImage(
                                 song.albumArtUri, 540,
                                 Modifier.fillMaxWidth().aspectRatio(1f)
@@ -366,7 +370,7 @@ internal fun HomeScreen(
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     rowArtists.forEach { artist ->
                         Column(
-                            modifier = Modifier.weight(1f).tap { onArtist(artist) },
+                            modifier = Modifier.weight(1f).clip(RoundedCornerShape(18.dp)).press(onClick = { onArtist(artist) }, onLongPress = { onArtistOptions(artist) }),
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
                             ArtistPhoto(
@@ -396,7 +400,7 @@ internal fun HomeScreen(
                 Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                     rowCards.forEach { (key, open) ->
                         val pl = playlists.firstOrNull { "pl-${it.id}" == key }
-                        Column(modifier = Modifier.weight(1f).tap { open() }) {
+                        Column(modifier = Modifier.weight(1f).clip(RoundedCornerShape(18.dp)).press(onClick = open, onLongPress = { onPlaylistOptions(pl?.id) })) {
                             if (pl == null) {
                                 Box(
                                     modifier = Modifier.fillMaxWidth().aspectRatio(1.55f)

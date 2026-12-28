@@ -371,7 +371,7 @@ internal fun LyricsView(
     song: Song,
     pb: PlaybackState,
     contrast: Boolean,
-    controlsVisible: Boolean,
+    carMode: Boolean = false,
     onSeek: (Long) -> Unit,
     onUserTouch: () -> Unit,
     onCloseLyrics: () -> Unit,
@@ -435,8 +435,13 @@ internal fun LyricsView(
     // Ancora a 32% da altura da TELA, como na previa, nao da caixa
     // abaixo do cabecalho: a caixa comeca 64dp abaixo do topo, entao
     // dentro dela a ancora fica 44dp mais alta que 32% da caixa.
-    fun anchorPx(): Float =
+    fun anchorPx(): Float = if (carMode) {
+        // Painel do modo carro ja nasce com respiro de cima e de
+        // baixo: a linha atual ancora a 34% dele, como na previa.
+        viewportHeightPx * 0.34f
+    } else {
         (viewportHeightPx * 0.32f - 44f * density).coerceAtLeast(72f * density)
+    }
 
     // Posicao interpolada quadro a quadro: a posicao do reprodutor
     // so chega a cada 100ms e a luz letra por letra ficaria em
@@ -702,6 +707,11 @@ internal fun LyricsView(
             } else (screenHeightDp * 0.68f).dp
             LazyColumn(
                 state = listState,
+                // No modo carro quem manda no deslize e o gesto:
+                // cima e baixo volume, lados trocam de musica.
+                // Rolar a letra na mao fica fora, como na previa,
+                // e tocar numa linha continua pulando para ela.
+                userScrollEnabled = !carMode,
                 modifier = modifier.fillMaxWidth()
                     .onSizeChanged { viewportHeightPx = it.height }
                     .nestedScroll(closeConnection)
@@ -714,16 +724,21 @@ internal fun LyricsView(
                                 val event = awaitPointerEvent(
                                     androidx.compose.ui.input.pointer.PointerEventPass.Initial
                                 )
-                                if (event.changes.any { it.pressed && !it.previousPressed }) {
+                                if (!carMode && event.changes.any {
+                                        it.pressed && !it.previousPressed
+                                    }
+                                ) {
                                     onUserTouch()
                                 }
                             }
                         }
                     },
                 contentPadding = PaddingValues(
-                    start = 22.dp, end = 22.dp, top = anchorDp, bottom = bottomDp
+                    start = if (carMode) 0.dp else 22.dp,
+                    end = if (carMode) 0.dp else 22.dp,
+                    top = anchorDp, bottom = bottomDp
                 ),
-                verticalArrangement = Arrangement.spacedBy(26.dp)
+                verticalArrangement = Arrangement.spacedBy(if (carMode) 18.dp else 26.dp)
             ) {
                 itemsIndexed(
                     loaded,
@@ -788,25 +803,26 @@ internal fun LyricsView(
                     Box(
                         modifier = Modifier.fillMaxWidth()
                             .tap {
-                                // Tocar numa linha pula pra aquele
-                                // ponto, como no Apple Music. Com
-                                // controles ocultos, o primeiro toque
-                                // so traz os controles de volta.
-                                if (!controlsVisible) {
-                                    onUserTouch()
-                                } else {
-                                    manual = true
-                                    manualToken++
-                                    // Pula para onde a linha vira a
-                                    // atual: pelo tempo cru da fonte,
-                                    // linha sobreposta a anterior
-                                    // ainda nao seria a atual depois
-                                    // do toque.
-                                    onSeek(
-                                        activationMs.getOrElse(index) { line.timeMs } + 10
-                                    )
-                                    launchScroll(index, force = true)
-                                }
+                                // Tocar numa linha do meio pula pra
+                                // aquele ponto, como no Apple Music,
+                                // com os controles na tela ou ocultos:
+                                // o observador da lista traz os
+                                // controles de volta no mesmo toque.
+                                // Quem so mostra os controles e o
+                                // toque nas faixas de cima e de baixo,
+                                // interceptado no reprodutor antes de
+                                // chegar aqui.
+                                manual = true
+                                manualToken++
+                                // Pula para onde a linha vira a
+                                // atual: pelo tempo cru da fonte,
+                                // linha sobreposta a anterior
+                                // ainda nao seria a atual depois
+                                // do toque.
+                                onSeek(
+                                    activationMs.getOrElse(index) { line.timeMs } + 10
+                                )
+                                launchScroll(index, force = true)
                             }
                             .padding(horizontal = 8.dp, vertical = 4.dp)
                             .graphicsLayer {
@@ -842,7 +858,8 @@ internal fun LyricsView(
                             positionState = if (index == currentIndex) framePosition else null,
                             startMs = line.timeMs,
                             endMs = nextTime,
-                            contrast = contrast
+                            contrast = contrast,
+                            carMode = carMode
                         )
                     }
                 }
@@ -1053,7 +1070,8 @@ internal fun LyricLineText(
     positionState: State<Long>?,
     startMs: Long,
     endMs: Long,
-    contrast: Boolean
+    contrast: Boolean,
+    carMode: Boolean = false
 ) {
     val isCurrent = state == 1
     // Unica linha que le a posicao: as vizinhas nao redesenham por
@@ -1094,7 +1112,11 @@ internal fun LyricLineText(
             state = state,
             positionMs = positionMs,
             contrast = contrast,
-            fontSize = if (block.smallMain) 20 else 30,
+            // No painel de paisagem do carro a linha principal e
+            // de 25, como na previa, para caber ao lado da capa.
+            fontSize = if (carMode) {
+                if (block.smallMain) 17 else 25
+            } else if (block.smallMain) 20 else 30,
             backing = block.smallMain
         )
         if (block.backing.isNotEmpty()) {
@@ -1127,7 +1149,7 @@ internal fun LyricLineText(
                     state = state,
                     positionMs = positionMs,
                     contrast = contrast,
-                    fontSize = 20,
+                    fontSize = if (carMode) 17 else 20,
                     backing = true
                 )
             }

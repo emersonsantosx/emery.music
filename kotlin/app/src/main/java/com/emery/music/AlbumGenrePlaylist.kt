@@ -213,7 +213,8 @@ internal fun AlbumScreen(
     onBack: () -> Unit,
     onPlay: (List<Song>, Song, Boolean?) -> Unit,
     onArtist: (String) -> Unit,
-    onMore: ((Song) -> Unit)? = null
+    onMore: ((Song) -> Unit)? = null,
+    onArtistOptions: (String) -> Unit = {}
 ) {
     val albumSongs = remember(songs, albumKey) {
         songs.filter { it.albumKey == albumKey }.sortedBy { it.track }
@@ -279,7 +280,7 @@ internal fun AlbumScreen(
                     modifier = Modifier.padding(top = 14.dp).clip(RoundedCornerShape(999.dp))
                         .background(ThemeState.colors.surface)
                         .border(1.dp, ThemeState.colors.line, RoundedCornerShape(999.dp))
-                        .tap { onArtist(first.artist) }
+                        .press(onClick = { onArtist(first.artist) }, onLongPress = { onArtistOptions(first.artist) })
                         .padding(start = 5.dp, end = 13.dp, top = 5.dp, bottom = 5.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -310,8 +311,10 @@ internal fun AlbumScreen(
         }
         itemsIndexed(albumSongs, key = { _, song -> song.id }) { index, song ->
             Row(
-                modifier = Modifier.fillMaxWidth().tap { onPlay(albumSongs, song, null) }
-                    .padding(start = 20.dp, end = 12.dp, top = 7.dp, bottom = 7.dp).height(46.dp),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .press(onClick = { onPlay(albumSongs, song, null) }, onLongPress = { onMore?.invoke(song) })
+                    .padding(start = 8.dp, end = 0.dp, top = 7.dp, bottom = 7.dp).height(46.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text("${index + 1}", color = ThemeState.colors.faint, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, fontFamily = EmeryFont, modifier = Modifier.size(width = 28.dp, height = 20.dp))
@@ -331,7 +334,7 @@ internal fun AlbumScreen(
                 )
                 Spacer(Modifier.width(4.dp))
                 if (onMore != null) Box(
-                    modifier = Modifier.size(width = 36.dp, height = 44.dp).clip(CircleShape).tap { onMore(song) },
+                    modifier = Modifier.size(width = 36.dp, height = 44.dp).clip(CircleShape).press(haptic = false, onClick = { onMore(song) }, onLongPress = {}),
                     contentAlignment = Alignment.Center
                 ) { LineIcon(LineIcons.points, ThemeState.colors.muted, Modifier.size(19.dp)) }
             }

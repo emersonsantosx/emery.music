@@ -45,6 +45,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.border
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -144,6 +145,7 @@ import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
@@ -155,12 +157,20 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.input.pointer.changedToUp
+import androidx.compose.ui.input.pointer.PointerId
+import androidx.compose.ui.input.pointer.changedToUpOrCanceled
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.onLongClick
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.SpanStyle
@@ -197,6 +207,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Calendar
@@ -512,6 +523,284 @@ internal fun Modifier.tap(enabled: Boolean = true, onClick: () -> Unit): Modifie
     )
 
 /**
+ * Estado do gesto que abre a previa flutuante estilo Apple: o item
+ * pressionado guarda onde esta na janela e para onde o dedo vai
+ * depois que o cartao aparece. E esse dedo, ainda encostado, que
+ * arrasta ate uma opcao e solta sobre ela para executar. Soltar
+ * sem apontar para opcao nenhuma mantem o menu aberto para tocar.
+ * Os tres pontinhos nao passam por aqui: eles continuam abrindo a
+ * folha aprovada, sem previa flutuante.
+ */
+internal object FloatingPressState {
+    var requested by mutableStateOf(false)
+    var anchor by mutableStateOf<Rect?>(null)
+    var pointer by mutableStateOf<Offset?>(null)
+    var gestureActive by mutableStateOf(false)
+    var pointerId by mutableStateOf<PointerId?>(null)
+    private var lastPointerId: PointerId? = null
+    var releaseSerial by mutableLongStateOf(0L)
+    var releaseBaseSerial by mutableLongStateOf(0L)
+    var consumedReleaseSerial by mutableLongStateOf(0L)
+
+    // Nenhuma opcao nasce destacada: o menu pode aparecer bem
+    // debaixo do dedo parado que segurou o item, e isso nao e
+    // apontar para opcao nenhuma. O destaque so arma depois que
+    // o dedo arrasta de verdade, alem do limiar de arrasto, a
+    // partir de onde estava quando o cartao abriu. Uma vez
+    // armado, quem manda e a posicao: entrar numa opcao destaca,
+    // voltar para fora apaga. Soltar sem arrastar nao executa
+    // nada e mantem o menu aberto para tocar.
+    var dragArmed by mutableStateOf(false)
+        private set
+    private var dragOrigin: Offset? = null
+    private var dragThresholdPx: Float = Float.MAX_VALUE
+
+    // Posicao do dedo nas coordenadas da raiz, observada na
+    // passagem inicial antes de qualquer escala ou desfoque do
+    // fundo: o destaque cai exatamente debaixo do dedo.
+    fun observePointer(id: PointerId, position: Offset) {
+        if (gestureActive) {
+            if (id == pointerId) {
+                pointer = position
+                if (!dragArmed) {
+                    val origin = dragOrigin
+                    if (origin == null) {
+                        dragOrigin = position
+                    } else if ((position - origin).getDistance() >
+                        dragThresholdPx
+                    ) {
+                        dragArmed = true
+                    }
+                }
+            }
+        } else {
+            lastPointerId = id
+            pointer = position
+        }
+    }
+
+    fun begin(anchor: Rect?, id: PointerId, dragThresholdPx: Float) {
+        this.anchor = anchor
+        pointerId = id
+        if (lastPointerId != id) pointer = null
+        dragOrigin = pointer
+        this.dragThresholdPx = dragThresholdPx
+        dragArmed = false
+        gestureActive = true
+        requested = true
+        releaseBaseSerial = releaseSerial
+        consumedReleaseSerial = releaseSerial
+    }
+
+    fun beginAccessibility(anchor: Rect?) {
+        this.anchor = anchor
+        pointer = null
+        pointerId = null
+        dragOrigin = null
+        dragArmed = false
+        gestureActive = false
+        requested = true
+        releaseBaseSerial = releaseSerial
+        consumedReleaseSerial = releaseSerial
+    }
+
+    fun release() {
+        gestureActive = false
+        releaseSerial += 1
+    }
+
+    fun cancel() {
+        gestureActive = false
+    }
+
+    fun markReleaseConsumed(serial: Long) {
+        consumedReleaseSerial = serial
+    }
+
+    fun clearRequest() {
+        requested = false
+        anchor = null
+        pointer = null
+        pointerId = null
+        dragOrigin = null
+        dragArmed = false
+        gestureActive = false
+    }
+}
+
+private enum class PressOutcome { Up, Cancelled }
+
+/**
+ * Toque e pressionar e segurar de item de biblioteca, no padrao do
+ * Apple Music e do YouTube Music: com o dedo no item ele encolhe de
+ * leve e escurece um pouco, sem ripple generico; ao atingir o tempo
+ * de segurar vibra curto, igual a pegar a pegada da fila, e abre a
+ * previa flutuante. O gesto nao morre ai: o dedo continua sendo
+ * acompanhado, arrastar ate uma opcao destaca ela e soltar sobre
+ * ela executa, como o Emerson pediu depois de aprovar a previa.
+ * Soltar sem apontar para opcao nenhuma mantem o menu aberto.
+ * Comecar a rolar cancela o gesto, sem menu no meio da rolagem, e
+ * soltar depois de segurar nao toca nem abre a pagina. Coracao,
+ * tres pontinhos e xis usam haptic = false e segurar vazio:
+ * continuam so no toque, consomem o segurar antes do item de baixo
+ * e nao disparam o menu da linha.
+ */
+@Composable
+internal fun Modifier.press(
+    enabled: Boolean = true,
+    haptic: Boolean = true,
+    onClick: () -> Unit,
+    onLongPress: () -> Unit
+): Modifier {
+    var pressed by remember { mutableStateOf(false) }
+    var coordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    val feedback = LocalHapticFeedback.current
+    val currentOnClick by rememberUpdatedState(onClick)
+    val currentOnLongPress by rememberUpdatedState(onLongPress)
+    val scale by animateFloatAsState(
+        if (pressed) 0.97f else 1f,
+        spring(dampingRatio = 0.86f, stiffness = 520f),
+        label = "segurar-escala"
+    )
+    val shade by animateFloatAsState(
+        if (pressed) 0.10f else 0f,
+        tween(140),
+        label = "segurar-sombra"
+    )
+    return this
+        .graphicsLayer {
+            scaleX = scale
+            scaleY = scale
+        }
+        .drawWithContent {
+            drawContent()
+            if (shade > 0f) drawRect(Color.Black.copy(alpha = shade))
+        }
+        .onGloballyPositioned { coordinates = it }
+        // Mantem as acoes que o combinedClickable dava ao TalkBack,
+        // sem mudar o gesto de toque.
+        .semantics {
+            onClick {
+                if (!enabled) {
+                    false
+                } else {
+                    FloatingPressState.clearRequest()
+                    currentOnClick()
+                    true
+                }
+            }
+            if (haptic) {
+                onLongClick(label = "Abrir opções") {
+                    if (!enabled) {
+                        false
+                    } else {
+                        feedback.performHapticFeedback(
+                            HapticFeedbackType.LongPress
+                        )
+                        FloatingPressState.beginAccessibility(
+                            coordinates?.boundsInWindow()
+                        )
+                        currentOnLongPress()
+                        true
+                    }
+                }
+            }
+        }
+        .pointerInput(enabled, haptic) {
+            if (!enabled) return@pointerInput
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = true)
+                pressed = true
+                var outcome: PressOutcome? = null
+                // Botao pequeno consome o segurar mais cedo, para o
+                // item de baixo nunca abrir o menu por cima dele.
+                val finished = withTimeoutOrNull(if (haptic) 430L else 250L) {
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val change = event.changes.firstOrNull { it.id == down.id }
+                        when {
+                            change == null -> {
+                                outcome = PressOutcome.Cancelled
+                                break
+                            }
+                            change.changedToUp() -> {
+                                outcome = if (change.isConsumed) {
+                                    PressOutcome.Cancelled
+                                } else {
+                                    change.consume()
+                                    PressOutcome.Up
+                                }
+                                break
+                            }
+                            !change.pressed || change.isConsumed -> {
+                                outcome = PressOutcome.Cancelled
+                                break
+                            }
+                            (change.position - down.position).getDistance() >
+                                viewConfiguration.touchSlop -> {
+                                // Rolagem: nao consome, a lista
+                                // assume o gesto sem menu no meio.
+                                outcome = PressOutcome.Cancelled
+                                break
+                            }
+                        }
+                    }
+                    true
+                }
+                if (finished != null) {
+                    pressed = false
+                    if (outcome == PressOutcome.Up) {
+                        // Toque comum e tres pontinhos abrem a folha
+                        // aprovada, nunca a previa flutuante.
+                        FloatingPressState.clearRequest()
+                        currentOnClick()
+                    }
+                    return@awaitEachGesture
+                }
+                if (down.isConsumed) {
+                    // Um botao de dentro ja pegou o segurar.
+                    pressed = false
+                    return@awaitEachGesture
+                }
+                if (!haptic) {
+                    down.consume()
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val change = event.changes.firstOrNull { it.id == down.id }
+                            ?: break
+                        change.consume()
+                        if (change.changedToUpOrCanceled()) break
+                    }
+                    pressed = false
+                    return@awaitEachGesture
+                }
+                feedback.performHapticFeedback(HapticFeedbackType.LongPress)
+                FloatingPressState.begin(
+                    anchor = coordinates?.boundsInWindow(),
+                    id = down.id,
+                    dragThresholdPx = viewConfiguration.touchSlop
+                )
+                currentOnLongPress()
+                var released = false
+                while (true) {
+                    val event = awaitPointerEvent()
+                    val change = event.changes.firstOrNull { it.id == down.id }
+                        ?: break
+                    change.consume()
+                    if (change.changedToUp()) {
+                        released = true
+                        FloatingPressState.release()
+                        break
+                    }
+                    if (!change.pressed) break
+                }
+                if (!released) FloatingPressState.cancel()
+                pressed = false
+            }
+        }
+}
+
+/**
  * Icones de linha portados dos SVG aprovados do WebView, mesmo viewBox 24,
  * mesmo traco. Nada de icone Material preenchido nem glifo de texto:
  * era isso que deixava a barra de baixo e as configuracoes genericas.
@@ -534,7 +823,13 @@ internal object LineIcons {
     val chevronDown = listOf("m5 9 7 7 7-7")
     val chevronRight = listOf("m9 5 7 7-7 7")
     val chevronLeft = listOf("m15 5-7 7 7 7")
-    val book = listOf("M5 5.5C6.8 5.1 8.6 5.6 10 7v11.6c-1.4-1.4-3.2-1.9-5-1.5Z", "M19 5.5c-1.8-.4-3.6.1-5 1.5v11.6c1.4-1.4 3.2-1.9 5-1.5Z", "M10 7c.6-.6 1.4-.6 2 0M10 18.6c.6-.6 1.4-.6 2 0")
+    // Letras: aspas grandes preenchidas, alternativa 4 da previa
+    // escolhida pelo Emerson, sem anel nenhum em volta. Desenho
+    // exato da previa, ja transformado para o viewBox 24.
+    val quotes = listOf(
+        "F M4.32 15.02c0 -4.18 1.9 -7.41 5.32 -9.12l1.33 2.28c-1.71 .95 -2.66 2.09 -3.04 3.61 1.52 .19 2.66 1.33 2.66 3.04 0 1.71 -1.33 3.04 -3.04 3.04 -1.71 0 -3.23 -1.33 -3.23 -2.85Z",
+        "F M13.06 15.02c0 -4.18 1.9 -7.41 5.32 -9.12l1.33 2.28c-1.71 .95 -2.66 2.09 -3.04 3.61 1.52 .19 2.66 1.33 2.66 3.04 0 1.71 -1.33 3.04 -3.04 3.04 -1.71 0 -3.23 -1.33 -3.23 -2.85Z"
+    )
     val heart = listOf("M19.5 12.6 12 20l-7.5-7.4A5 5 0 1 1 12 6.2a5 5 0 1 1 7.5 6.4Z")
     val heartFill = listOf("F M19.5 12.6 12 20l-7.5-7.4A5 5 0 1 1 12 6.2a5 5 0 1 1 7.5 6.4Z")
     val shuffle = listOf("M3 6.5h3.6L17 17.5h4", "m18.2 14.8 2.8 2.7-2.8 2.7", "M3 17.5h3.6l2.4-2.6", "M14.4 9.1 17 6.5h4", "m18.2 3.8 2.8 2.7-2.8 2.7")
@@ -545,8 +840,14 @@ internal object LineIcons {
     val contrast = listOf("C 12 12 8.5", "F M12 3.5a8.5 8.5 0 0 1 0 17Z")
     val equalizer = listOf("M5 6v12M12 4v16M19 9v6", "C 5 10 1.8", "C 12 15 1.8", "C 19 7 1.8")
     val timer = listOf("C 12 13 7.5", "M12 9.5V13l2.6 1.8M9.5 3h5")
+    // Crossfade: duas curvas se cruzando, uma descendo e a outra
+    // subindo, no mesmo traco dos outros icones.
+    val crossfade = listOf("M3 6.5c4.5 0 6 11 10.5 11H21", "M3 17.5c4.5 0 6-11 10.5-11H21")
     val folder = listOf("M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z")
     val points = listOf("F M12 3.4a1.6 1.6 0 1 0 0 3.2 1.6 1.6 0 1 0 0-3.2ZM12 10.4a1.6 1.6 0 1 0 0 3.2 1.6 1.6 0 1 0 0-3.2ZM12 17.4a1.6 1.6 0 1 0 0 3.2 1.6 1.6 0 1 0 0-3.2Z")
+    // Mais opcoes do reprodutor classico: tres pontinhos deitados,
+    // como no Apple Music, dentro do circulo de vidro.
+    val pointsH = listOf("F M5 10.4a1.6 1.6 0 1 0 0 3.2 1.6 1.6 0 1 0 0-3.2ZM12 10.4a1.6 1.6 0 1 0 0 3.2 1.6 1.6 0 1 0 0-3.2ZM19 10.4a1.6 1.6 0 1 0 0 3.2 1.6 1.6 0 1 0 0-3.2Z")
     val check = listOf("m4.5 12.5 5 5 10-11")
     // Ordenar: linhas encurtando, mesmo traco dos outros icones.
     val sort = listOf("M4 6h13M4 12h9M4 18h5")
@@ -558,6 +859,32 @@ internal object LineIcons {
     val share = listOf("C 6 12 2.6", "C 17.5 5.5 2.6", "C 17.5 18.5 2.6", "m8.4 10.8 6.7-3.9M8.4 13.2l6.7 3.9")
     val playNow = listOf("M8 5.4v13.2L18.6 12Z")
     val close = listOf("M6 6l12 12M18 6L6 18")
+    // Modo carro, Bluetooth e sair, mesmo traco dos outros icones.
+    val car = listOf(
+        "M5.2 16.5 6.7 9.8A2 2 0 0 1 8.65 8.2h6.7a2 2 0 0 1 1.95 1.6l1.5 6.7",
+        "M4 16.5h16v3h-2.2M4 19.5v-3M6.2 19.5H4M17.8 19.5h-11.6",
+        "C 7.2 16.8 1.15", "C 16.8 16.8 1.15", "M9.2 12.4h5.6"
+    )
+    val bluetooth = listOf("m7 7.5 10 9-5 4.5v-18l5 4.5-10 9")
+    val exit = listOf(
+        "M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3",
+        "m10 8-4 4 4 4", "M6 12h11"
+    )
+    // Volume do indicador do modo carro: alto-falante preenchido e
+    // ondas conforme o nivel, como na previa aprovada.
+    val volumeMute = listOf(
+        "F M11 5 6.5 9H3v6h3.5L11 19Z",
+        "m15.5 9.5 5 5M20.5 9.5l-5 5"
+    )
+    val volumeLow = listOf(
+        "F M11 5 6.5 9H3v6h3.5L11 19Z",
+        "M15 9.5a4 4 0 0 1 0 5"
+    )
+    val volumeHigh = listOf(
+        "F M11 5 6.5 9H3v6h3.5L11 19Z",
+        "M15 9.5a4 4 0 0 1 0 5",
+        "M17.8 6.8a8 8 0 0 1 0 10.4"
+    )
     // Pegada de arrastar: seis pontinhos em duas colunas.
     val grip = listOf(
         "F M8.6 5.2a1.5 1.5 0 1 0 0 3 1.5 1.5 0 1 0 0-3ZM15.4 5.2a1.5 1.5 0 1 0 0 3 1.5 1.5 0 1 0 0-3Z" +

@@ -273,7 +273,11 @@ internal fun SongRow(
     // a 20 da direita. Antes cada elemento tinha um respiro proprio
     // e o conjunto ficava proximo e afastado sem sentido.
     Row(
-        modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 12.dp).clip(RoundedCornerShape(16.dp)).tap { onPlay() }.padding(vertical = 7.dp).height(52.dp),
+        // Segurar abre a mesma folha dos tres pontinhos, como no
+        // Apple Music e no YouTube Music, em toda tela com a linha.
+        modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 12.dp).clip(RoundedCornerShape(16.dp))
+            .press(onClick = onPlay, onLongPress = { onMore?.invoke() })
+            .padding(vertical = 7.dp).height(52.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         SizedImage(song.albumArtUri, 156, Modifier.size(52.dp).clip(RoundedCornerShape(12.dp)).background(ThemeState.colors.surface2))
@@ -308,7 +312,7 @@ internal fun SongRow(
         // sem dizer nada, toque que parecia nao fazer o que prometia.
         if (showFavorite) Box(
             modifier = Modifier.size(width = 36.dp, height = 44.dp).clip(CircleShape)
-                .tap { onFavorite() },
+                .press(haptic = false, onClick = onFavorite, onLongPress = {}),
             contentAlignment = Alignment.Center
         ) {
             LineIcon(
@@ -319,14 +323,14 @@ internal fun SongRow(
         }
         if (onMore != null) Box(
             modifier = Modifier.size(width = 36.dp, height = 44.dp).clip(CircleShape)
-                .tap { onMore() },
+                .press(haptic = false, onClick = onMore, onLongPress = {}),
             contentAlignment = Alignment.Center
         ) {
             LineIcon(LineIcons.points, ThemeState.colors.muted, Modifier.size(19.dp))
         }
         if (onRemove != null) Box(
             modifier = Modifier.size(width = 36.dp, height = 44.dp).clip(CircleShape)
-                .tap { onRemove() },
+                .press(haptic = false, onClick = onRemove, onLongPress = {}),
             contentAlignment = Alignment.Center
         ) {
             LineIcon(LineIcons.close, ThemeState.colors.muted, Modifier.size(16.dp), 2f)

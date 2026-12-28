@@ -2,9 +2,14 @@ package com.emery.music
 
 import android.Manifest
 import android.app.Activity
+import android.bluetooth.BluetoothClass
+import android.bluetooth.BluetoothDevice
+import android.content.BroadcastReceiver
+import android.content.ClipData
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
@@ -149,6 +154,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.zIndex
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -222,17 +228,41 @@ internal sealed interface Detail {
 
 internal data class UserPlaylist(val id: Long, val name: String, val songIds: List<Long>)
 
+/** Bloco pressionado e segurado: album, artista, genero ou playlist
+ *  inteiros, na ordem da pagina ou da lista de onde nasceu. */
+internal data class BlockTarget(
+    val title: String,
+    val subtitle: String,
+    val previewSubtitle: String,
+    val previewMeta: String,
+    val circular: Boolean,
+    val songs: List<Song>,
+    val coverSong: Song?,
+    val artistPhoto: String?,
+    val showPlaylist: Boolean,
+    val artistName: String?
+)
+
 internal class AppConfig {
     var theme by mutableStateOf("escuro")
+    // Tema do reprodutor: "moderno" e o atual, foto do artista em
+    // tela cheia, e o padrao. "classico" e o estilo Apple Music,
+    // capa grande sobre fundo nas cores do album.
+    var playerTheme by mutableStateOf("moderno")
     var photos by mutableStateOf(true)
     var lyrics by mutableStateOf(true)
     var contrast by mutableStateOf(false)
     var eqPreset by mutableStateOf("Plano")
     var eqBands by mutableStateOf(listOf(0, 0, 0, 0, 0))
+    var crossfadeSeconds by mutableIntStateOf(5)
     var timerMinutes by mutableIntStateOf(0)
     var timerEndOfSong by mutableStateOf(false)
     var timerEndsAt by mutableLongStateOf(0L)
     var lyricSources by mutableStateOf(Lyrics.defaultConfig())
+    // Modo carro: tela sempre acesa por padrao e entrada
+    // automatica pelo Bluetooth do carro desligada ate ele ligar.
+    var carKeepAwake by mutableStateOf(true)
+    var carBluetoothAuto by mutableStateOf(false)
 }
 
 @Composable
@@ -253,6 +283,7 @@ internal fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
     var searchOpen by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
     var playerOpen by remember { mutableStateOf(false) }
+    var carOpen by remember { mutableStateOf(false) }
     // Estado da galeria do reprodutor mora fora dele: minimizar e
     // voltar pelo mini na mesma musica continua a foto que estava
     // rolando, no mesmo ponto do movimento, sem voltar a primeira.
@@ -302,7 +333,18 @@ internal fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
     var sortSheet by remember { mutableStateOf<Tab?>(null) }
     var pickerSong by remember { mutableStateOf<Song?>(null) }
     var optionsSong by remember { mutableStateOf<Song?>(null) }
+    var blockOptions by remember { mutableStateOf<BlockTarget?>(null) }
+    var pickerBlock by remember { mutableStateOf<BlockTarget?>(null) }
     var queueOpen by remember { mutableStateOf(false) }
+    // Segurar um bloco vazio, Favoritas ou playlist sem musica,
+    // avisa na pilula e nao abre menu: ao soltar o dedo o pedido
+    // flutuante limpa, para o proximo toque nos tres pontinhos
+    // abrir a folha aprovada e nao a previa.
+    LaunchedEffect(FloatingPressState.releaseSerial) {
+        if (optionsSong == null && blockOptions == null) {
+            FloatingPressState.clearRequest()
+        }
+    }
     // Fila na ordem fisica que o reprodutor segue e fila de origem,
     // a ordem da lista de onde ela nasceu. O aleatorio embaralha a
     // fisica de verdade: o aleatorio do Media3 sorteia uma ordem e
@@ -312,6 +354,7 @@ internal fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
     var queueSongs by remember { mutableStateOf<List<Song>>(emptyList()) }
     var queueSource by remember { mutableStateOf<List<Song>>(emptyList()) }
     var createForSong by remember { mutableStateOf<Song?>(null) }
+    var createForSongs by remember { mutableStateOf<List<Song>>(emptyList()) }
     var creatingPlaylist by remember { mutableStateOf(false) }
     var renameTarget by remember { mutableStateOf<UserPlaylist?>(null) }
     var deleteTarget by remember { mutableStateOf<UserPlaylist?>(null) }
@@ -328,25 +371,45 @@ internal fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
         playlists = playlists.map { if (it.id == pl.id) it.copy(songIds = it.songIds + song.id) else it }
         savePlaylists()
     }
+    // Bloco inteiro na playlist: entram so as que faltam, na ordem
+    // do bloco, e o retorno diz quantas entraram para o aviso.
+    fun addManyToPlaylist(pl: UserPlaylist, block: List<Song>): Int {
+        val missing = block.distinctBy { it.id }.filter { it.id !in pl.songIds }
+        if (missing.isEmpty()) return 0
+        playlists = playlists.map {
+            if (it.id == pl.id) it.copy(songIds = it.songIds + missing.map { song -> song.id }) else it
+        }
+        savePlaylists()
+        return missing.size
+    }
 
     // Voltar do Android na ordem certa: folha, letra, reprodutor,
     // busca, pagina de detalhe, aba inicial. So fecha o aplicativo
     // na tela inicial sem nada aberto.
     BackHandler(
-        enabled = pickerSong != null || optionsSong != null || queueOpen || sortSheet != null ||
+        enabled = pickerSong != null || pickerBlock != null || optionsSong != null || blockOptions != null || queueOpen || sortSheet != null ||
             creatingPlaylist || renameTarget != null ||
-            deleteTarget != null || lyricsOpen || playerOpen || searchOpen ||
+            deleteTarget != null || lyricsOpen || playerOpen || carOpen || searchOpen ||
             detailStack.isNotEmpty() || tab != Tab.Inicio
     ) {
         when {
             sortSheet != null -> sortSheet = null
             pickerSong != null -> pickerSong = null
-            optionsSong != null -> optionsSong = null
+            pickerBlock != null -> pickerBlock = null
+            optionsSong != null -> {
+                optionsSong = null
+                FloatingPressState.clearRequest()
+            }
+            blockOptions != null -> {
+                blockOptions = null
+                FloatingPressState.clearRequest()
+            }
             queueOpen -> queueOpen = false
-            creatingPlaylist -> { creatingPlaylist = false; createForSong = null }
+            creatingPlaylist -> { creatingPlaylist = false; createForSong = null; createForSongs = emptyList() }
             renameTarget != null -> renameTarget = null
             deleteTarget != null -> deleteTarget = null
             lyricsOpen -> lyricsOpen = false
+            carOpen -> carOpen = false
             playerOpen -> { playerOpen = false; playerDrag = 0f }
             // Pagina aberta a partir da busca volta para a busca, com o
             // texto mantido. Fechar a busca vem depois do detalhe.
@@ -359,6 +422,7 @@ internal fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
     val config = remember {
         AppConfig().apply {
             theme = prefs.getString("tema", "escuro") ?: "escuro"
+            playerTheme = prefs.getString("tema-reprodutor", "moderno") ?: "moderno"
             photos = prefs.getBoolean("fotosFundo", true)
             lyrics = prefs.getBoolean("letras", true)
             contrast = prefs.getBoolean("contrasteLetra", false)
@@ -376,24 +440,31 @@ internal fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                 }
                 prefs.edit().putBoolean("eq-padrao-plano-v1", true).apply()
             }
+            crossfadeSeconds = prefs.getInt("crossfade-segundos", 5).coerceIn(0, 10)
             timerMinutes = prefs.getInt("timer-minutos", 0)
             timerEndOfSong = prefs.getBoolean("timer-fim-musica", false)
             timerEndsAt = prefs.getLong("timer-termina-em", 0)
             lyricSources = Lyrics.loadConfig(prefs.getString("fontes-letra-v1", null))
+            carKeepAwake = prefs.getBoolean("carro-tela-acesa", true)
+            carBluetoothAuto = prefs.getBoolean("carro-bluetooth", false)
         }
     }
     fun saveConfig() {
         prefs.edit()
             .putString("tema", config.theme)
+            .putString("tema-reprodutor", config.playerTheme)
             .putBoolean("fotosFundo", config.photos)
             .putBoolean("letras", config.lyrics)
             .putBoolean("contrasteLetra", config.contrast)
             .putString("eqPreset", config.eqPreset)
             .putString("eqBandas", config.eqBands.joinToString(","))
+            .putInt("crossfade-segundos", config.crossfadeSeconds.coerceIn(0, 10))
             .putInt("timer-minutos", config.timerMinutes)
             .putBoolean("timer-fim-musica", config.timerEndOfSong)
             .putLong("timer-termina-em", config.timerEndsAt)
             .putString("fontes-letra-v1", Lyrics.saveConfig(config.lyricSources))
+            .putBoolean("carro-tela-acesa", config.carKeepAwake)
+            .putBoolean("carro-bluetooth", config.carBluetoothAuto)
             .apply()
     }
     val systemDark = isSystemInDarkTheme()
@@ -436,9 +507,14 @@ internal fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
         onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
     }
 
-    fun toggleFavorite(song: Song) {
-        favorites = if (song.id in favorites) favorites - song.id else favorites + song.id
+    fun toggleFavorite(song: Song, announce: Boolean = false) {
+        val adding = song.id !in favorites
+        favorites = if (adding) favorites + song.id else favorites - song.id
         prefs.edit().putStringSet("favoritos", favorites.map { it.toString() }.toSet()).apply()
+        // Pelo menu o coracao da linha pode nao estar na tela,
+        // album e playlist nao mostram: a pilula confirma.
+        if (announce) notice =
+            if (adding) "Adicionada às Favoritas" else "Removida das Favoritas"
     }
 
     suspend fun loadLibrary() {
@@ -559,6 +635,29 @@ internal fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
         }
     }
 
+    // Anterior direta do arrasto do modo carro: volta para a
+    // musica anterior mesmo com a atual ja andando, sem a regra
+    // do botao de voltar ao inicio depois de alguns segundos.
+    fun previousDirect() {
+        val c = controller ?: return
+        val index = queueSongs.indexOfFirst { it.id == pb.currentId }
+        when {
+            index > 0 -> {
+                c.seekTo(index - 1, 0)
+                c.play()
+                pb.currentId = queueSongs[index - 1].id
+            }
+            index == 0 && pb.repeat == Player.REPEAT_MODE_ALL &&
+                queueSongs.size > 1 -> {
+                c.seekTo(queueSongs.lastIndex, 0)
+                c.play()
+                pb.currentId = queueSongs.last().id
+            }
+            else -> c.seekToPreviousMediaItem()
+        }
+        miniClosed = false
+    }
+
     DisposableEffect(controllerFuture) {
         val future = controllerFuture
         val listener = object : Player.Listener {
@@ -594,6 +693,14 @@ internal fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
         var ticks = 0
         while (true) {
             controller?.let {
+                // No crossfade a sessao troca de reprodutor no
+                // comeco do fade: a musica atual vem do controlador
+                // a cada volta, para tela, letra e foto ja serem da
+                // musica nova enquanto a antiga some por baixo.
+                val controllerId = it.currentMediaItem?.mediaId?.toLongOrNull()
+                if (controllerId != null && controllerId != pb.currentId) {
+                    pb.currentId = controllerId
+                }
                 if (it.isPlaying || playerOpen) {
                     pb.positionMs = it.currentPosition.coerceAtLeast(0)
                     pb.durationMs = it.duration.takeIf { d -> d > 0 } ?: 0
@@ -735,8 +842,14 @@ internal fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
     // acompanha, para desligar o aleatorio nao perder a escolha.
     fun queueInsert(song: Song, next: Boolean, announce: Boolean = true) {
         val c = controller
-        if (c == null || queueSongs.isEmpty() || pb.currentId == Long.MIN_VALUE) {
+        if (c == null || queueSongs.isEmpty() || pb.currentId == Long.MIN_VALUE ||
+            queueSongs.none { it.id == pb.currentId }
+        ) {
+            // Sem fila viva nao ha onde inserir: a musica comeca
+            // agora e o aviso diz isso, em vez de prometer uma
+            // posicao numa fila que nao existe.
             playQueue(listOf(song), song, false)
+            if (announce) notice = "Tocando agora"
             return
         }
         if (song.id == pb.currentId) { notice = "Já está tocando"; return }
@@ -753,18 +866,175 @@ internal fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
         c.addMediaItem(insertAt, mediaItemOf(song))
         physical.add(insertAt, song)
         val sourceCurrent = source.indexOfFirst { it.id == pb.currentId }
-        source.add(if (next) sourceCurrent + 1 else source.size, song)
+        source.add(
+            if (next && sourceCurrent >= 0) sourceCurrent + 1 else source.size,
+            song
+        )
         queueSongs = physical
         queueSource = source
         persistQueue()
         if (announce) notice = if (next) "Tocará a seguir" else "Adicionada à fila"
     }
 
+    // Tocar a seguir e adicionar a fila com o bloco inteiro, album,
+    // artista, genero ou playlist: entra na ordem do bloco, sem
+    // duplicar o que ja esta na fila, a musica sai de onde estava
+    // e entra com o bloco, igual a regra de uma faixa so. A atual
+    // nunca entra de novo. A origem acompanha, para desligar o
+    // aleatorio nao perder a escolha.
+    fun queueInsertBlock(block: List<Song>, next: Boolean) {
+        val distinct = block.distinctBy { it.id }
+        if (distinct.isEmpty()) return
+        val c = controller
+        if (c == null || queueSongs.isEmpty() || pb.currentId == Long.MIN_VALUE ||
+            queueSongs.none { it.id == pb.currentId }
+        ) {
+            playQueue(distinct, distinct.first(), false)
+            notice = "Tocando agora"
+            return
+        }
+        val entering = distinct.filter { it.id != pb.currentId }
+        if (entering.isEmpty()) { notice = "Já está tocando"; return }
+        val enteringIds = entering.map { it.id }.toSet()
+        val physical = queueSongs.toMutableList()
+        // Remover de tras para frente: os indices de quem fica nao
+        // andam durante a remocao, e a atual continua a mesma.
+        for (index in physical.lastIndex downTo 0) {
+            if (physical[index].id in enteringIds) {
+                c.removeMediaItem(index)
+                physical.removeAt(index)
+            }
+        }
+        val source = queueSource.filter { it.id !in enteringIds }.toMutableList()
+        val currentIndex = physical.indexOfFirst { it.id == pb.currentId }
+        val insertAt = if (next) currentIndex + 1 else physical.size
+        c.addMediaItems(insertAt, entering.map { mediaItemOf(it) })
+        physical.addAll(insertAt, entering)
+        val sourceCurrent = source.indexOfFirst { it.id == pb.currentId }
+        source.addAll(
+            if (next && sourceCurrent >= 0) sourceCurrent + 1 else source.size,
+            entering
+        )
+        queueSongs = physical
+        queueSource = source
+        persistQueue()
+        notice = when {
+            entering.size == 1 && next -> "Tocará a seguir"
+            entering.size == 1 -> "Adicionada à fila"
+            next -> "${entering.size} músicas tocarão a seguir"
+            else -> "${entering.size} músicas adicionadas à fila"
+        }
+    }
+
+    // Alvos do pressionar e segurar, montados da biblioteca viva:
+    // album na ordem das faixas, artista na ordem da pagina dele,
+    // genero e playlist na ordem das telas deles.
+    fun albumTarget(key: String): BlockTarget? {
+        val albumSongs = songs.filter { it.albumKey == key }.sortedBy { it.track }
+        val first = albumSongs.firstOrNull() ?: return null
+        return BlockTarget(
+            title = first.album,
+            subtitle = listOf(
+                first.artist,
+                if (albumSongs.size == 1) "1 música" else "${albumSongs.size} músicas"
+            ).joinToString(" · "),
+            previewSubtitle = first.artist,
+            previewMeta = listOfNotNull(
+                first.year.takeIf { it > 0 }?.toString(),
+                if (albumSongs.size == 1) "1 música" else "${albumSongs.size} músicas"
+            ).joinToString(" · "),
+            circular = false,
+            songs = albumSongs,
+            coverSong = first,
+            artistPhoto = null,
+            showPlaylist = true,
+            artistName = first.artist
+        )
+    }
+    fun artistTarget(name: String): BlockTarget? {
+        val artistSongs = artistSongsOrdered(songs, name)
+        if (artistSongs.isEmpty()) return null
+        val albumCount = artistSongs.distinctBy { it.albumKey }.size
+        val artistSubtitle = listOf(
+            if (artistSongs.size == 1) "1 música" else "${artistSongs.size} músicas",
+            if (albumCount == 1) "1 álbum" else "$albumCount álbuns"
+        ).joinToString(" · ")
+        return BlockTarget(
+            title = name,
+            subtitle = artistSubtitle,
+            previewSubtitle = "Artista",
+            previewMeta = artistSubtitle,
+            circular = true,
+            songs = artistSongs,
+            coverSong = null,
+            artistPhoto = name,
+            showPlaylist = true,
+            artistName = null
+        )
+    }
+    fun genreTarget(name: String): BlockTarget? {
+        val genreSongs = songs.filter { it.genre == name }
+        val first = genreSongs.firstOrNull() ?: return null
+        return BlockTarget(
+            title = name,
+            subtitle = if (genreSongs.size == 1) "1 música" else "${genreSongs.size} músicas",
+            previewSubtitle = "Gênero",
+            previewMeta = if (genreSongs.size == 1) "1 música" else "${genreSongs.size} músicas",
+            circular = false,
+            songs = genreSongs,
+            coverSong = first,
+            artistPhoto = null,
+            showPlaylist = false,
+            artistName = null
+        )
+    }
+    fun playlistTarget(id: Long?): BlockTarget? {
+        val byId = songs.associateBy { it.id }
+        if (id == null) {
+            val favoriteSongs = songs.filter { it.id in favorites }
+            if (favoriteSongs.isEmpty()) {
+                notice = "Nenhuma música nas Favoritas ainda"
+                return null
+            }
+            return BlockTarget(
+                title = "Favoritas",
+                subtitle = if (favoriteSongs.size == 1) "1 música" else "${favoriteSongs.size} músicas",
+                previewSubtitle = "Playlist",
+                previewMeta = if (favoriteSongs.size == 1) "1 música" else "${favoriteSongs.size} músicas",
+                circular = false,
+                songs = favoriteSongs,
+                coverSong = null,
+                artistPhoto = null,
+                showPlaylist = false,
+                artistName = null
+            )
+        }
+        val pl = playlists.firstOrNull { it.id == id } ?: return null
+        val playlistSongs = pl.songIds.mapNotNull { byId[it] }
+        if (playlistSongs.isEmpty()) {
+            notice = "Nenhuma música em ${pl.name} ainda"
+            return null
+        }
+        return BlockTarget(
+            title = pl.name,
+            subtitle = if (playlistSongs.size == 1) "1 música" else "${playlistSongs.size} músicas",
+            previewSubtitle = "Playlist",
+            previewMeta = if (playlistSongs.size == 1) "1 música" else "${playlistSongs.size} músicas",
+            circular = false,
+            songs = playlistSongs,
+            coverSong = playlistSongs.first(),
+            artistPhoto = null,
+            showPlaylist = false,
+            artistName = null
+        )
+    }
+
     fun playNow(song: Song) {
         val c = controller
         val index = queueSongs.indexOfFirst { it.id == song.id }
         when {
-            c == null || queueSongs.isEmpty() ->
+            c == null || queueSongs.isEmpty() ||
+                queueSongs.none { it.id == pb.currentId } ->
                 playQueue(listOf(song), song, false)
             index >= 0 -> {
                 c.seekTo(index, 0)
@@ -818,6 +1088,15 @@ internal fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
         val song = physical.removeAt(from)
         physical.add(to, song)
         queueSongs = physical
+        // A origem acompanha a reordenacao manual: sem isso,
+        // desligar o aleatorio desfazia o arrasto na fila.
+        val source = queueSource.toMutableList()
+        val sourceFrom = source.indexOfFirst { it.id == song.id }
+        if (sourceFrom >= 0) {
+            source.removeAt(sourceFrom)
+            source.add(to.coerceIn(0, source.size), song)
+            queueSource = source
+        }
         persistQueue()
     }
 
@@ -885,6 +1164,58 @@ internal fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
         currentSong?.let { artistIdentity(it.artist, songs) }
             ?: ArtistIdentity(emptyList(), emptyList(), emptyList())
     }
+    // Entrar pelo Bluetooth do carro: so quando quem conecta se
+    // apresenta como som de carro. Fone e caixa de som tem outra
+    // classe e nao abrem o modo carro. Sem musica atual nao abre
+    // tela morta. A permissao e pedida nas Configuracoes ao ligar.
+    val latestCurrentSong by rememberUpdatedState(currentSong)
+    DisposableEffect(config.carBluetoothAuto) {
+        if (!config.carBluetoothAuto) return@DisposableEffect onDispose {}
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(receiverContext: Context, intent: Intent) {
+                if (intent.action != BluetoothDevice.ACTION_ACL_CONNECTED) return
+                val device: BluetoothDevice? = try {
+                    if (Build.VERSION.SDK_INT >= 33) {
+                        intent.getParcelableExtra(
+                            BluetoothDevice.EXTRA_DEVICE,
+                            BluetoothDevice::class.java
+                        )
+                    } else {
+                        @Suppress("DEPRECATION")
+                        intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE)
+                    }
+                } catch (_: Exception) {
+                    null
+                }
+                val deviceClass = try {
+                    device?.bluetoothClass?.deviceClass
+                } catch (_: SecurityException) {
+                    null
+                }
+                if (deviceClass == BluetoothClass.Device.AUDIO_VIDEO_CAR_AUDIO &&
+                    latestCurrentSong != null
+                ) {
+                    playerOpen = false
+                    lyricsOpen = false
+                    playerDrag = 0f
+                    carOpen = true
+                }
+            }
+        }
+        try {
+            context.registerReceiver(
+                receiver,
+                IntentFilter(BluetoothDevice.ACTION_ACL_CONNECTED)
+            )
+        } catch (_: Exception) {
+        }
+        onDispose {
+            try {
+                context.unregisterReceiver(receiver)
+            } catch (_: Exception) {
+            }
+        }
+    }
     // Tocadas recentemente sao gravadas no servico, em
     // onMediaItemTransition, inclusive com a tela apagada.
     val recentSongs = remember(songs, recents) {
@@ -919,10 +1250,21 @@ internal fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
 
     // Busca por secoes da previa aprovada: artista primeiro, para ir
     // direto a pagina dele, depois albuns e musicas. Ranking de nome
-    // exato primeiro, sem acento e sem caixa.
-    val searchData = remember(songs, query, searchOpen) {
-        if (!searchOpen || query.isBlank()) SearchData(emptyList(), emptyList(), emptyList())
-        else buildSearch(songs, query)
+    // exato primeiro, sem acento e sem caixa. O filtro roda fora da
+    // thread principal, sobre o indice pronto, esperando um instante
+    // entre letras: antes cada letra filtrava a biblioteca inteira
+    // dentro da composicao, junto da animacao do teclado, e travava.
+    // Enquanto a letra nova nao volta, o resultado anterior fica na
+    // tela, sem piscar Nada encontrado no meio da digitacao.
+    val searchIndex = remember(songs) { buildSearchIndex(songs) }
+    var searchData by remember { mutableStateOf(SearchData(emptyList(), emptyList(), emptyList())) }
+    LaunchedEffect(searchIndex, query, searchOpen) {
+        if (!searchOpen || query.isBlank()) {
+            searchData = SearchData(emptyList(), emptyList(), emptyList())
+        } else {
+            delay(90)
+            searchData = withContext(Dispatchers.Default) { buildSearch(searchIndex, query) }
+        }
     }
     val totalDuration = remember(songs) { formatTotalDuration(songs.sumOf { it.durationMs }) }
     val sortedSongs = remember(songs, songSort) { sortSongs(songs, songSort) }
@@ -953,7 +1295,47 @@ internal fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
         }
     }
 
-    Box(modifier = Modifier.fillMaxSize().background(ThemeState.colors.bg)) {
+    // Previa flutuante aberta: o fundo desfoca e encolhe de leve,
+    // como na previa aprovada, e a barra de baixo apaga e desce.
+    // Abaixo do Android 12 o desfoque nao existe e fica so o veu
+    // escuro da previa, como ja acontece nas letras e na foto.
+    val floatingOpen = FloatingPressState.requested &&
+        (optionsSong != null || blockOptions != null)
+    val backdropBlur by animateFloatAsState(
+        if (floatingOpen) 20f else 0f, tween(450), label = "flutuante-fundo"
+    )
+    val backdropScale by animateFloatAsState(
+        if (floatingOpen) 0.965f else 1f, tween(450), label = "flutuante-escala"
+    )
+    val dockAlpha by animateFloatAsState(
+        if (floatingOpen) 0.35f else 1f, tween(350), label = "flutuante-barra"
+    )
+    val dockOffset by animateFloatAsState(
+        if (floatingOpen) 8f else 0f, tween(450), label = "flutuante-barra-desce"
+    )
+
+    Box(
+        modifier = Modifier.fillMaxSize().background(ThemeState.colors.bg)
+            // Observa o dedo na passagem inicial, sem consumir
+            // nada: e a posicao que destaca a opcao da previa
+            // flutuante enquanto o dedo arrasta depois de segurar.
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        val change = event.changes.firstOrNull {
+                            it.id == FloatingPressState.pointerId
+                        } ?: event.changes.firstOrNull { it.pressed }
+                            ?: event.changes.firstOrNull()
+                        if (change != null) {
+                            FloatingPressState.observePointer(
+                                change.id, change.position
+                            )
+                        }
+                    }
+                }
+            }
+    ) {
         // Brilho tingido no topo, como na previa aprovada. Uma camada so:
         // duas radiais em tela cheia custavam desenho a cada rolagem.
         Box(modifier = Modifier.fillMaxWidth().height(420.dp)) {
@@ -1025,6 +1407,16 @@ internal fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
             modifier = Modifier.fillMaxSize().graphicsLayer {
                 alpha = screenEnter.value
                 translationY = (1f - screenEnter.value) * 26f
+                scaleX = backdropScale
+                scaleY = backdropScale
+                renderEffect = if (backdropBlur > 0.05f &&
+                    Build.VERSION.SDK_INT >= 31
+                ) {
+                    BlurEffect(
+                        backdropBlur * density, backdropBlur * density,
+                        TileMode.Clamp
+                    )
+                } else null
             }
         ) {
             when {
@@ -1041,7 +1433,17 @@ internal fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                     usingFolder = usingFolder,
                     onUseAll = { useAllSongs() },
                     songCount = songs.size,
-                    onLyricSources = { pushDetail(Detail.LyricSources) }
+                    onLyricSources = { pushDetail(Detail.LyricSources) },
+                    onCarMode = {
+                        if (currentSong == null) {
+                            notice = "Toque uma música para abrir o modo carro"
+                        } else {
+                            playerOpen = false
+                            lyricsOpen = false
+                            playerDrag = 0f
+                            carOpen = true
+                        }
+                    }
                 )
                 detail is Detail.LyricSources -> LyricSourcesScreen(
                     config = config,
@@ -1090,7 +1492,8 @@ internal fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                     onBack = { popDetail() },
                     onPlay = { queue, song, sh -> playQueue(queue, song, sh) },
                     onAlbum = { pushDetail(Detail.Album(it)) },
-                    onMore = { optionsSong = it }
+                    onMore = { optionsSong = it },
+                    onAlbumOptions = { blockOptions = albumTarget(it) }
                 )
                 detail is Detail.Album -> AlbumScreen(
                     albumKey = (detail as Detail.Album).key,
@@ -1099,7 +1502,8 @@ internal fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                     onBack = { popDetail() },
                     onPlay = { queue, song, sh -> playQueue(queue, song, sh) },
                     onArtist = { pushDetail(Detail.Artist(it)) },
-                    onMore = { optionsSong = it }
+                    onMore = { optionsSong = it },
+                    onArtistOptions = { blockOptions = artistTarget(it) }
                 )
                 detail is Detail.Genre -> GenreScreen(
                     name = (detail as Detail.Genre).name,
@@ -1121,7 +1525,9 @@ internal fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                     onArtist = { pushDetail(Detail.Artist(it)) },
                     onAlbum = { pushDetail(Detail.Album(it)) },
                     onPlay = { song -> playQueue(searchData.songs, song) },
-                    onMore = { optionsSong = it }
+                    onMore = { optionsSong = it },
+                    onArtistOptions = { blockOptions = artistTarget(it) },
+                    onAlbumOptions = { blockOptions = albumTarget(it) }
                 )
                 else -> when (tab) {
                     Tab.Inicio -> HomeScreen(
@@ -1137,8 +1543,11 @@ internal fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                         recents = recentSongs,
                         playlists = playlists,
                         onPlaylist = { pushDetail(Detail.Playlist(it)) },
-                        onNewPlaylist = { createForSong = null; creatingPlaylist = true },
-                        onMore = { optionsSong = it }
+                        onNewPlaylist = { createForSong = null; createForSongs = emptyList(); creatingPlaylist = true },
+                        onMore = { optionsSong = it },
+                        onAlbumOptions = { blockOptions = albumTarget(it) },
+                        onArtistOptions = { blockOptions = artistTarget(it) },
+                        onPlaylistOptions = { blockOptions = playlistTarget(it) }
                     )
                     Tab.Musicas -> SongList(
                         title = "Músicas",
@@ -1156,13 +1565,19 @@ internal fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                     )
                     Tab.Albuns -> AlbumsScreen(
                         songs, { pushDetail(Detail.Album(it)) },
-                        sort = albumSort, onSort = { sortSheet = Tab.Albuns }
+                        sort = albumSort, onSort = { sortSheet = Tab.Albuns },
+                        onAlbumOptions = { blockOptions = albumTarget(it) }
                     )
                     Tab.Artistas -> ArtistsScreen(
                         songs, { pushDetail(Detail.Artist(it)) },
-                        sort = artistSort, onSort = { sortSheet = Tab.Artistas }
+                        sort = artistSort, onSort = { sortSheet = Tab.Artistas },
+                        onArtistOptions = { blockOptions = artistTarget(it) }
                     )
-                    Tab.Generos -> GenresScreen(songs) { pushDetail(Detail.Genre(it)) }
+                    Tab.Generos -> GenresScreen(
+                        songs,
+                        onGenre = { pushDetail(Detail.Genre(it)) },
+                        onGenreOptions = { blockOptions = genreTarget(it) }
+                    )
                 }
             }
         }
@@ -1180,6 +1595,7 @@ internal fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
             Box(
                 modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth()
                     .height(topPad + 16.dp)
+                    .then(if (backdropBlur > 0.05f) Modifier.blur(backdropBlur.dp) else Modifier)
                     .background(
                         Brush.verticalGradient(
                             0f to scrimBase.copy(alpha = 0.98f),
@@ -1220,11 +1636,13 @@ internal fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                 Box(
                     modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth()
                         .height(veilHeight)
+                        .then(if (backdropBlur > 0.05f) Modifier.blur(backdropBlur.dp) else Modifier)
                         .background(Brush.verticalGradient(*veilStops))
                 )
             }
             Column(
                 modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth()
+                    .then(if (backdropBlur > 0.05f) Modifier.blur(backdropBlur.dp) else Modifier)
             ) {
                 Header(
                     searchOpen = searchOpen,
@@ -1327,6 +1745,7 @@ internal fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
         Box(
             modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()
                 .height(bottomPad + 72.dp)
+                .then(if (backdropBlur > 0.05f) Modifier.blur(backdropBlur.dp) else Modifier)
                 .background(
                     Brush.verticalGradient(
                         0f to Color.Transparent,
@@ -1344,14 +1763,25 @@ internal fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
         Column(
             modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()
                 .graphicsLayer {
-                    if (playerOpen) {
-                        alpha = (playerFraction * 2.4f).coerceIn(0f, 1f)
-                        translationY = (1f - (playerFraction * 2.4f).coerceIn(0f, 1f)) * 46f
-                    }
+                    val playerAlpha = if (playerOpen) {
+                        (playerFraction * 2.4f).coerceIn(0f, 1f)
+                    } else 1f
+                    alpha = dockAlpha * playerAlpha
+                    translationY = dockOffset * density + if (playerOpen) {
+                        (1f - playerAlpha) * 46f
+                    } else 0f
+                    renderEffect = if (backdropBlur > 0.05f &&
+                        Build.VERSION.SDK_INT >= 31
+                    ) {
+                        BlurEffect(
+                            backdropBlur * density, backdropBlur * density,
+                            TileMode.Clamp
+                        )
+                    } else null
                 }
         ) {
             AnimatedVisibility(
-                visible = currentSong != null && !miniClosed && (!playerOpen || playerDrag > 0f),
+                visible = currentSong != null && !miniClosed && !carOpen && (!playerOpen || playerDrag > 0f),
                 enter = fadeIn(spring(dampingRatio = 0.9f, stiffness = 320f)) +
                     slideInVertically(spring(dampingRatio = 0.82f, stiffness = 320f)) { it / 2 },
                 exit = fadeOut(tween(220)) + slideOutVertically(tween(220)) { it / 2 }
@@ -1387,6 +1817,7 @@ internal fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                 identity = playerIdentity,
                 pb = pb,
                 showPhotos = config.photos,
+                classicTheme = config.playerTheme == "classico",
                 lyricsEnabled = config.lyrics,
                 contrast = config.contrast,
                 favorite = currentSong.id in favorites,
@@ -1407,10 +1838,40 @@ internal fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                     }
                 },
                 onFavorite = { toggleFavorite(currentSong) },
+                onMore = { optionsSong = currentSong },
                 onLyrics = { lyricsOpen = !lyricsOpen },
                 onArtist = { playerOpen = false; lyricsOpen = false; pushDetail(Detail.Artist(currentSong.artist)) },
                 onAlbum = { playerOpen = false; lyricsOpen = false; pushDetail(Detail.Album(currentSong.albumKey)) },
                 onDragChange = { playerDrag = it }
+            )
+        }
+        if (carOpen && currentSong != null) {
+            CarModeScreen(
+                song = currentSong,
+                identity = playerIdentity,
+                pb = pb,
+                queue = queueSongs,
+                showPhotos = config.photos,
+                lyricsEnabled = config.lyrics,
+                contrast = config.contrast,
+                favorite = currentSong.id in favorites,
+                keepAwake = config.carKeepAwake,
+                grooveState = grooveGalleryState,
+                onExit = { carOpen = false },
+                onToggle = { togglePlay() },
+                onNext = { controller?.seekToNextMediaItem() },
+                onPreviousDirect = { previousDirect() },
+                onSeek = { controller?.seekTo(it) },
+                onShuffle = { toggleShuffle() },
+                onRepeat = {
+                    controller?.repeatMode = when (pb.repeat) {
+                        Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ALL
+                        Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ONE
+                        else -> Player.REPEAT_MODE_OFF
+                    }
+                },
+                onFavorite = { toggleFavorite(currentSong) },
+                onJump = { song -> playNow(song) }
             )
         }
         val sorting = sortSheet
@@ -1451,40 +1912,214 @@ internal fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                 }
             )
         }
-        // Menu completo da musica e folha da fila, no desenho da
-        // WebView aprovada, por cima de tudo inclusive do reprodutor.
+        // Menu completo da musica, por cima de tudo inclusive do
+        // reprodutor. Segurar abre a previa flutuante estilo Apple,
+        // com arrastar e soltar sobre a opcao executando; os tres
+        // pontinhos continuam abrindo a folha aprovada. As acoes
+        // sao as mesmas nos dois desenhos.
         val optSong = optionsSong
         if (optSong != null) {
-            SongOptionsSheet(
-                song = optSong,
-                favorite = optSong.id in favorites,
-                onDismiss = { optionsSong = null },
-                onPlayNow = { optionsSong = null; playNow(optSong) },
-                onPlayNext = { optionsSong = null; queueInsert(optSong, next = true) },
-                onAddToQueue = { optionsSong = null; queueInsert(optSong, next = false) },
-                onPlaylist = { optionsSong = null; pickerSong = optSong },
-                onFavorite = { optionsSong = null; toggleFavorite(optSong) },
-                onAlbum = {
-                    optionsSong = null
-                    if ((detail as? Detail.Album)?.key != optSong.albumKey) {
-                        pushDetail(Detail.Album(optSong.albumKey))
+            val favorite = optSong.id in favorites
+            val playNowAction = { optionsSong = null; playNow(optSong) }
+            val playNextAction = { optionsSong = null; queueInsert(optSong, next = true) }
+            val addToQueueAction = { optionsSong = null; queueInsert(optSong, next = false) }
+            val playlistAction = { optionsSong = null; pickerSong = optSong }
+            val favoriteAction = {
+                optionsSong = null
+                toggleFavorite(optSong, announce = true)
+            }
+            val albumAction = {
+                optionsSong = null
+                playerOpen = false; lyricsOpen = false; playerDrag = 0f
+                if ((detail as? Detail.Album)?.key != optSong.albumKey) {
+                    pushDetail(Detail.Album(optSong.albumKey))
+                }
+            }
+            val artistAction = {
+                optionsSong = null
+                playerOpen = false; lyricsOpen = false; playerDrag = 0f
+                if ((detail as? Detail.Artist)?.name != optSong.artist) {
+                    pushDetail(Detail.Artist(optSong.artist))
+                }
+            }
+            val shareAction = {
+                optionsSong = null
+                try {
+                    // Compartilha o arquivo de audio de verdade, nao
+                    // texto: tipo do proprio arquivo, URI no
+                    // EXTRA_STREAM e permissao de leitura concedida
+                    // ao app escolhido, tambem pelo ClipData para a
+                    // concessao atravessar a folha do sistema. Vale
+                    // para MediaStore e para o modo pasta, os dois
+                    // guardam a musica como URI de conteudo.
+                    val mime = context.contentResolver.getType(optSong.uri)
+                        ?.takeIf { it.startsWith("audio/") } ?: "audio/*"
+                    val label = "${optSong.title}, ${optSong.artist}"
+                    val send = Intent(Intent.ACTION_SEND).apply {
+                        type = mime
+                        putExtra(Intent.EXTRA_STREAM, optSong.uri)
+                        putExtra(Intent.EXTRA_TITLE, label)
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        clipData = ClipData.newUri(
+                            context.contentResolver, label, optSong.uri
+                        )
                     }
-                },
-                onArtist = {
-                    optionsSong = null
-                    if ((detail as? Detail.Artist)?.name != optSong.artist) {
-                        pushDetail(Detail.Artist(optSong.artist))
-                    }
-                },
-                onShare = {
-                    optionsSong = null
-                    try {
-                        val send = Intent(Intent.ACTION_SEND).apply {
-                            type = "text/plain"
-                            putExtra(Intent.EXTRA_TEXT, "${optSong.title}, ${optSong.artist}")
+                    context.startActivity(
+                        Intent.createChooser(send, null).apply {
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                         }
-                        context.startActivity(Intent.createChooser(send, null))
-                    } catch (_: Exception) {}
+                    )
+                } catch (_: Exception) {
+                    notice = "Não foi possível compartilhar"
+                }
+            }
+            if (FloatingPressState.requested) {
+                FloatingOptionsOverlay(
+                    preview = FloatingPreview(
+                        title = optSong.title,
+                        subtitle = optSong.artist,
+                        meta = "${optSong.album} · ${formatDuration(optSong.durationMs)}",
+                        image = { modifier ->
+                            SizedImage(
+                                optSong.albumArtUri, 480,
+                                modifier.background(ThemeState.colors.surface2),
+                                optSong.title
+                            )
+                        }
+                    ),
+                    actions = listOf(
+                        FloatingMenuAction(LineIcons.playNow, "Tocar agora", playNowAction),
+                        FloatingMenuAction(LineIcons.listPlay, "Tocar a seguir", playNextAction),
+                        FloatingMenuAction(LineIcons.queueAdd, "Adicionar à fila", addToQueueAction),
+                        FloatingMenuAction(LineIcons.plus, "Adicionar à playlist", playlistAction),
+                        FloatingMenuAction(
+                            if (favorite) LineIcons.heartFill else LineIcons.heart,
+                            if (favorite) "Remover das Favoritas" else "Adicionar às Favoritas",
+                            favoriteAction
+                        ),
+                        FloatingMenuAction(LineIcons.album, "Ir para o álbum", albumAction),
+                        FloatingMenuAction(LineIcons.person, "Ir para o artista", artistAction),
+                        FloatingMenuAction(LineIcons.share, "Compartilhar", shareAction)
+                    ),
+                    onDismiss = { optionsSong = null }
+                )
+            } else {
+                SongOptionsSheet(
+                    song = optSong,
+                    favorite = favorite,
+                    onDismiss = { optionsSong = null },
+                    onPlayNow = playNowAction,
+                    onPlayNext = playNextAction,
+                    onAddToQueue = addToQueueAction,
+                    onPlaylist = playlistAction,
+                    onFavorite = favoriteAction,
+                    onAlbum = albumAction,
+                    onArtist = artistAction,
+                    onShare = shareAction
+                )
+            }
+        }
+
+        // Bloco pressionado e segurado, album, artista, genero ou
+        // playlist, na previa flutuante por cima de tudo. Tocar e
+        // aleatorio montam a fila do bloco inteiro; a seguir e fila
+        // entram sem duplicar. A folha aprovada continua como
+        // reserva se o pedido nao veio do segurar.
+        val block = blockOptions
+        if (block != null) {
+            val playBlock = {
+                blockOptions = null
+                playQueue(block.songs, block.songs.first(), false)
+            }
+            val shuffleBlock = {
+                blockOptions = null
+                playQueue(block.songs, block.songs.random(), true)
+            }
+            val playNextBlock = {
+                blockOptions = null
+                queueInsertBlock(block.songs, next = true)
+            }
+            val addToQueueBlock = {
+                blockOptions = null
+                queueInsertBlock(block.songs, next = false)
+            }
+            val playlistBlock = if (block.showPlaylist) ({
+                blockOptions = null
+                pickerBlock = block
+            }) else null
+            val artistBlock = block.artistName?.let { artist ->
+                {
+                    blockOptions = null
+                    if ((detail as? Detail.Artist)?.name != artist) {
+                        pushDetail(Detail.Artist(artist))
+                    }
+                }
+            }
+            if (FloatingPressState.requested) {
+                FloatingOptionsOverlay(
+                    preview = FloatingPreview(
+                        title = block.title,
+                        subtitle = block.previewSubtitle,
+                        meta = block.previewMeta,
+                        circular = block.circular,
+                        image = { modifier ->
+                            BlockHeaderImage(
+                                block, songs, modifier, iconSize = 44.dp
+                            )
+                        }
+                    ),
+                    actions = buildList {
+                        add(FloatingMenuAction(LineIcons.playNow, "Tocar", playBlock))
+                        add(FloatingMenuAction(LineIcons.shuffle, "Aleatório", shuffleBlock))
+                        add(FloatingMenuAction(LineIcons.listPlay, "Tocar a seguir", playNextBlock))
+                        add(FloatingMenuAction(LineIcons.queueAdd, "Adicionar à fila", addToQueueBlock))
+                        if (playlistBlock != null) {
+                            add(FloatingMenuAction(LineIcons.plus, "Adicionar à playlist", playlistBlock))
+                        }
+                        if (artistBlock != null) {
+                            add(FloatingMenuAction(LineIcons.person, "Ir para o artista", artistBlock))
+                        }
+                    },
+                    onDismiss = { blockOptions = null }
+                )
+            } else {
+                BlockOptionsSheet(
+                    title = block.title,
+                    subtitle = block.subtitle,
+                    headerImage = { BlockHeaderImage(block, songs) },
+                    onDismiss = { blockOptions = null },
+                    onPlay = playBlock,
+                    onShuffle = shuffleBlock,
+                    onPlayNext = playNextBlock,
+                    onAddToQueue = addToQueueBlock,
+                    onPlaylist = playlistBlock,
+                    onArtist = artistBlock
+                )
+            }
+        }
+        val pickingBlock = pickerBlock
+        if (pickingBlock != null) {
+            BlockPlaylistPickerSheet(
+                title = pickingBlock.title,
+                subtitle = pickingBlock.subtitle,
+                headerImage = { BlockHeaderImage(pickingBlock, songs) },
+                songIds = pickingBlock.songs.map { it.id },
+                playlists = playlists,
+                onDismiss = { pickerBlock = null },
+                onNew = {
+                    createForSong = null
+                    createForSongs = pickingBlock.songs
+                    pickerBlock = null
+                    creatingPlaylist = true
+                },
+                onPick = { pl ->
+                    val added = addManyToPlaylist(pl, pickingBlock.songs)
+                    notice = when {
+                        added == 0 -> "Já estão em ${pl.name}"
+                        added == 1 -> "1 música adicionada a ${pl.name}"
+                        else -> "$added músicas adicionadas a ${pl.name}"
+                    }
+                    pickerBlock = null
                 }
             )
         }
@@ -1493,6 +2128,15 @@ internal fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                 queue = queueSongs,
                 currentId = pb.currentId,
                 repeatMode = pb.repeat,
+                shuffle = pb.shuffle,
+                onShuffle = { toggleShuffle() },
+                onRepeat = {
+                    controller?.repeatMode = when (pb.repeat) {
+                        Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ALL
+                        Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ONE
+                        else -> Player.REPEAT_MODE_OFF
+                    }
+                },
                 onDismiss = { queueOpen = false },
                 onJump = { song -> playNow(song) },
                 onRemove = { removeFromQueue(it) },
@@ -1508,7 +2152,7 @@ internal fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                 song = sheetSong,
                 playlists = playlists,
                 onDismiss = { pickerSong = null },
-                onNew = { createForSong = sheetSong; pickerSong = null; creatingPlaylist = true },
+                onNew = { createForSong = sheetSong; createForSongs = emptyList(); pickerSong = null; creatingPlaylist = true },
                 onPick = { pl ->
                     notice = if (sheetSong.id in pl.songIds) "Já está em ${pl.name}"
                         else "Adicionada a ${pl.name}"
@@ -1522,14 +2166,27 @@ internal fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                 initial = "",
                 existing = playlists.map { it.name },
                 confirmLabel = "Criar",
-                onDismiss = { creatingPlaylist = false; createForSong = null },
-                onConfirm = { name ->
-                    val pl = UserPlaylist(System.currentTimeMillis(), name,
-                        createForSong?.let { listOf(it.id) } ?: emptyList())
-                    playlists = playlists + pl
-                    savePlaylists()
+                onDismiss = {
                     creatingPlaylist = false
                     createForSong = null
+                    createForSongs = emptyList()
+                },
+                onConfirm = { name ->
+                    val initialIds = createForSong?.let { listOf(it.id) }
+                        ?: createForSongs.map { it.id }
+                    val pl = UserPlaylist(System.currentTimeMillis(), name, initialIds)
+                    playlists = playlists + pl
+                    savePlaylists()
+                    notice = when {
+                        createForSong != null -> "Adicionada a $name"
+                        createForSongs.size == 1 -> "1 música adicionada a $name"
+                        createForSongs.isNotEmpty() ->
+                            "${createForSongs.size} músicas adicionadas a $name"
+                        else -> "Playlist $name criada"
+                    }
+                    creatingPlaylist = false
+                    createForSong = null
+                    createForSongs = emptyList()
                 }
             )
         }
@@ -1554,7 +2211,7 @@ internal fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                 slideInVertically(spring(dampingRatio = 0.82f, stiffness = 340f)) { it / 2 },
             exit = fadeOut(tween(240)) + slideOutVertically(tween(240)) { it / 2 },
             modifier = Modifier.align(Alignment.BottomCenter)
-                .padding(bottom = if (playerOpen) 118.dp else bottomPad + 14.dp)
+                .padding(bottom = if (playerOpen || carOpen) 118.dp else bottomPad + 14.dp)
         ) {
             Row(
                 modifier = Modifier.clip(RoundedCornerShape(999.dp))

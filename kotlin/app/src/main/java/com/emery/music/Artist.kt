@@ -205,6 +205,17 @@ import org.json.JSONObject
 import kotlin.math.roundToInt
 
 
+/** Musicas do artista na ordem da pagina dele: album mais novo
+ *  primeiro, sem ano no fim, faixas na ordem do disco. Segurar o
+ *  artista usa a mesma ordem, sem inventar outra. */
+internal fun artistSongsOrdered(songs: List<Song>, name: String): List<Song> {
+    val albums = songs.filter { it.artist == name }.distinctBy { it.albumKey }
+        .sortedWith(compareByDescending<Song> { it.year }.thenBy { normalize(it.album) })
+    val order = albums.mapIndexed { index, song -> song.albumKey to index }.toMap()
+    return songs.filter { it.artist == name }.distinctBy { it.id }
+        .sortedWith(compareBy<Song> { order[it.albumKey] ?: 0 }.thenBy { it.track })
+}
+
 @Composable
 internal fun ArtistScreen(
     name: String,
@@ -215,7 +226,8 @@ internal fun ArtistScreen(
     onBack: () -> Unit,
     onPlay: (List<Song>, Song, Boolean?) -> Unit,
     onAlbum: (String) -> Unit,
-    onMore: ((Song) -> Unit)? = null
+    onMore: ((Song) -> Unit)? = null,
+    onAlbumOptions: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
     // Album mais novo primeiro; sem ano fica no fim. Faixas na ordem do disco.
@@ -224,9 +236,7 @@ internal fun ArtistScreen(
             .sortedWith(compareByDescending<Song> { it.year }.thenBy { normalize(it.album) })
     }
     val artistSongs = remember(songs, name, albums) {
-        val order = albums.mapIndexed { index, song -> song.albumKey to index }.toMap()
-        songs.filter { it.artist == name }.distinctBy { it.id }
-            .sortedWith(compareBy<Song> { order[it.albumKey] ?: 0 }.thenBy { it.track })
+        artistSongsOrdered(songs, name)
     }
     val identity = remember(songs, name) { artistIdentity(name, songs) }
     // Foto e biografia nunca derrubam a pagina: erro vira ausencia.
@@ -371,7 +381,7 @@ internal fun ArtistScreen(
                     horizontalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
                     items(albums, key = { it.albumKey }) { song ->
-                        Column(modifier = Modifier.width(158.dp).tap { onAlbum(song.albumKey) }) {
+                        Column(modifier = Modifier.width(158.dp).clip(RoundedCornerShape(14.dp)).press(onClick = { onAlbum(song.albumKey) }, onLongPress = { onAlbumOptions(song.albumKey) })) {
                             SizedImage(
                                 song.albumArtUri, 480,
                                 Modifier.size(158.dp).clip(RoundedCornerShape(14.dp)).background(c.surface2),

@@ -216,57 +216,114 @@ internal data class SearchData(
     val songs: List<Song>
 )
 
+/** Indice da busca, montado uma vez por biblioteca: artistas e
+ *  albuns ja agrupados e contados. Antes cada letra reagrupava as
+ *  2.059 musicas duas vezes na thread principal, dentro da
+ *  composicao, e era parte da travada ao pesquisar. */
+internal class SearchIndex(
+    val artists: List<SearchArtist>,
+    val artistKeys: List<String>,
+    val albums: List<SearchAlbum>,
+    val songs: List<Song>
+)
+
+internal fun buildSearchIndex(songs: List<Song>): SearchIndex {
+    val artistOrder = LinkedHashMap<String, Int>()
+    val artistGenre = ArrayList<String>()
+    val artistSongs = ArrayList<Int>()
+    val artistAlbums = ArrayList<HashSet<String>>()
+    val albumOrder = LinkedHashMap<String, SearchAlbum>()
+    val albumTracks = HashMap<String, Int>()
+    for (song in songs) {
+        val ai = artistOrder.getOrPut(song.artist) {
+            artistGenre += ""
+            artistSongs += 0
+            artistAlbums += HashSet()
+            artistOrder.size
+        }
+        if (artistGenre[ai].isEmpty() && song.genre.isNotBlank()) artistGenre[ai] = song.genre
+        artistSongs[ai] = artistSongs[ai] + 1
+        artistAlbums[ai] += song.albumKey
+        if (song.albumKey !in albumOrder) albumOrder[song.albumKey] = SearchAlbum(song, 0)
+        albumTracks[song.albumKey] = (albumTracks[song.albumKey] ?: 0) + 1
+    }
+    val artists = artistOrder.entries.map { (name, ai) ->
+        SearchArtist(name, artistGenre[ai], artistSongs[ai], artistAlbums[ai].size)
+    }
+    val albums = albumOrder.values.map { SearchAlbum(it.first, albumTracks[it.first.albumKey] ?: 0) }
+    return SearchIndex(artists, artists.map { normalize(it.name) }, albums, songs)
+}
+
+private fun isSearchWordChar(c: Char): Boolean = c in 'a'..'z' || c in '0'..'9'
+
+/** Alguma palavra do nome comeca com w, sem split nem regex: as
+ *  palavras sao os pedacos de [a-z0-9] do nome normalizado, igual
+ *  ao split antigo. Palavra da consulta com pontuacao nunca casa
+ *  com o comeco de uma palavra, como no split antigo. */
+private fun wordStartsWith(name: String, w: String): Boolean {
+    if (w.any { !isSearchWordChar(it) }) return false
+    if (name.startsWith(w)) return true
+    var i = 1
+    while (i + w.length <= name.length) {
+        if (!isSearchWordChar(name[i - 1]) && isSearchWordChar(name[i]) &&
+            name.startsWith(w, i)
+        ) return true
+        i++
+    }
+    return false
+}
+
 /** Ranking da previa: exato, comeca com, palavra comeca com, contem,
  *  todas as palavras, pedaco do nome por ultimo. Entradas ja vem
- *  normalizadas, sem acento e sem caixa, das chaves prontas. */
-internal fun searchScore(name: String, q: String): Float {
+ *  normalizadas, sem acento e sem caixa, das chaves prontas. As
+ *  palavras da consulta vem prontas de fora: antes cada chamada
+ *  compilava duas regex e fazia dois splits, umas 14 mil regex
+ *  por letra na biblioteca dele, na thread principal. */
+internal fun searchScore(name: String, q: String, qwords: List<String>): Float {
     if (q.isEmpty()) return Float.POSITIVE_INFINITY
     if (name == q) return 0f
     if (name.startsWith(q)) return 1f
-    val words = name.split(Regex("[^a-z0-9]+")).filter { it.isNotEmpty() }
-    val qwords = q.split(Regex("\\s+")).filter { it.isNotEmpty() }
-    if (qwords.all { w -> words.any { it.startsWith(w) } }) return 2f
+    // Todo acerto daqui para baixo tem alguma palavra da consulta
+    // dentro do nome: sem isso, nem varre as palavras.
+    if (qwords.none { name.contains(it) }) return Float.POSITIVE_INFINITY
+    if (qwords.all { wordStartsWith(name, it) }) return 2f
     if (name.contains(q)) return 3f
     if (qwords.all { name.contains(it) }) return 4f
-    if (qwords.any { w -> words.any { it.startsWith(w) } }) return 5f
+    if (qwords.any { wordStartsWith(name, it) }) return 5f
     return Float.POSITIVE_INFINITY
 }
 
-internal fun buildSearch(songs: List<Song>, query: String): SearchData {
+private val QUERY_SPLIT = Regex("\\s+")
+
+internal fun buildSearch(index: SearchIndex, query: String): SearchData {
     val q = normalize(query)
     if (q.isEmpty()) return SearchData(emptyList(), emptyList(), emptyList())
-    val artists = songs.groupBy { it.artist }.entries
-        .map { (name, list) ->
-            SearchArtist(
-                name,
-                list.firstOrNull { it.genre.isNotBlank() }?.genre ?: "",
-                list.size,
-                list.distinctBy { it.albumKey }.size
-            ) to searchScore(list.first().artistKey, q)
-        }
+    val qwords = q.split(QUERY_SPLIT).filter { it.isNotEmpty() }
+    val artists = index.artists.indices
+        .map { i -> i to searchScore(index.artistKeys[i], q, qwords) }
         .filter { it.second != Float.POSITIVE_INFINITY }
-        .sortedWith(compareBy<Pair<SearchArtist, Float>> { it.second }.thenBy { normalize(it.first.name) })
-        .take(6).map { it.first }
-    val albums = songs.groupBy { it.albumKey }.values
-        .map { list ->
-            val first = list.first()
+        .sortedWith(compareBy<Pair<Int, Float>> { it.second }.thenBy { index.artistKeys[it.first] })
+        .take(6).map { index.artists[it.first] }
+    val albums = index.albums
+        .map { album ->
+            val first = album.first
             // Titulo casa antes do nome do artista, como na previa.
             val score = minOf(
-                searchScore(first.albumTitleKey, q),
-                searchScore(first.artistKey, q).let {
+                searchScore(first.albumTitleKey, q, qwords),
+                searchScore(first.artistKey, q, qwords).let {
                     if (it == Float.POSITIVE_INFINITY) it else it + 0.4f
                 }
             )
-            SearchAlbum(first, list.size) to score
+            album to score
         }
         .filter { it.second != Float.POSITIVE_INFINITY }
         .sortedWith(compareBy<Pair<SearchAlbum, Float>> { it.second }.thenBy { it.first.first.albumTitleKey })
         .take(8).map { it.first }
-    val foundSongs = songs
+    val foundSongs = index.songs
         .map { song ->
             val score = minOf(
-                searchScore(song.titleKey, q),
-                searchScore(song.artistKey, q).let {
+                searchScore(song.titleKey, q, qwords),
+                searchScore(song.artistKey, q, qwords).let {
                     if (it == Float.POSITIVE_INFINITY) it else it + 0.4f
                 }
             )
@@ -308,7 +365,9 @@ internal fun SearchScreen(
     onArtist: (String) -> Unit,
     onAlbum: (String) -> Unit,
     onPlay: (Song) -> Unit,
-    onMore: (Song) -> Unit
+    onMore: (Song) -> Unit,
+    onArtistOptions: (String) -> Unit = {},
+    onAlbumOptions: (String) -> Unit = {}
 ) {
     val listState = rememberLazyListState()
     ReportTopVeil(listState)
@@ -352,7 +411,7 @@ internal fun SearchScreen(
             items(data.artists, key = { "artista-" + it.name }) { artist ->
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp)
-                        .clip(RoundedCornerShape(16.dp)).tap { onArtist(artist.name) }
+                        .clip(RoundedCornerShape(16.dp)).press(onClick = { onArtist(artist.name) }, onLongPress = { onArtistOptions(artist.name) })
                         .padding(vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -388,7 +447,7 @@ internal fun SearchScreen(
                 val first = album.first
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp)
-                        .clip(RoundedCornerShape(16.dp)).tap { onAlbum(first.albumKey) }
+                        .clip(RoundedCornerShape(16.dp)).press(onClick = { onAlbum(first.albumKey) }, onLongPress = { onAlbumOptions(first.albumKey) })
                         .padding(vertical = 7.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {

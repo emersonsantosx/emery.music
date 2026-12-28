@@ -203,6 +203,7 @@ import java.util.Calendar
 import org.json.JSONArray
 import org.json.JSONObject
 import kotlin.math.roundToInt
+import kotlin.math.sin
 
 
 @Composable
@@ -211,6 +212,7 @@ internal fun PlayerScreen(
     identity: ArtistIdentity,
     pb: PlaybackState,
     showPhotos: Boolean,
+    classicTheme: Boolean = false,
     lyricsEnabled: Boolean,
     contrast: Boolean,
     favorite: Boolean,
@@ -224,6 +226,7 @@ internal fun PlayerScreen(
     onShuffle: () -> Unit,
     onRepeat: () -> Unit,
     onFavorite: () -> Unit,
+    onMore: () -> Unit = {},
     onLyrics: () -> Unit,
     onQueue: () -> Unit = {},
     onArtist: () -> Unit,
@@ -253,24 +256,33 @@ internal fun PlayerScreen(
     // Cache lido uma vez por artista: o valor inicial do produceState
     // e avaliado a cada recomposicao, e cachedPhotos mexe em arquivo
     // na thread principal.
-    val cachedPhotos = remember(song.artist, showPhotos) {
-        if (showPhotos) ArtistArt.cachedPhotos(context, song.artist) else emptyList()
+    val photosEnabled = showPhotos && !classicTheme
+    val cachedPhotos = remember(song.artist, photosEnabled) {
+        if (photosEnabled) ArtistArt.cachedPhotos(context, song.artist) else emptyList()
     }
     val photoState by produceState<Pair<String, List<File>>>(
         song.artist to cachedPhotos,
-        song.artist, showPhotos, identity
+        song.artist, photosEnabled, identity
     ) {
         value = song.artist to cachedPhotos
-        value = song.artist to if (showPhotos) withContext(Dispatchers.IO) { ArtistArt.photos(context, song.artist, identity) }
+        value = song.artist to if (photosEnabled) withContext(Dispatchers.IO) { ArtistArt.photos(context, song.artist, identity) }
         else emptyList()
     }
     val photos = if (photoState.first == song.artist) photoState.second
         else cachedPhotos
     var interfaceVisible by remember(song.id) { mutableStateOf(true) }
-    // Controles da letra: somem depois de 3s sem toque, voltam com
-    // qualquer toque, e o primeiro toque com eles ocultos so mostra,
-    // nao pula de linha nem aciona botao escondido. Igual ao aprovado.
+    // Controles da letra: somem depois de 5s sem toque, nos dois temas. Com eles
+    // ocultos, tocar na faixa de cima, onde moram capa, informacoes
+    // e botoes de letra, fila e coracao, ou na faixa de baixo, onde
+    // moram os controles do reprodutor, so mostra tudo de volta,
+    // sem pular para a linha atras nem acionar botao escondido.
+    // Tocar no meio, nas linhas, continua pulando para aquela
+    // parte, e rolar a letra continua igual. As alturas das duas
+    // faixas sao medidas do cabecalho e da coluna de controles,
+    // entao retrato e paisagem usam a area real de cada um.
     var controlsVisible by remember(song.id) { mutableStateOf(true) }
+    var headerHeightPx by remember { mutableIntStateOf(0) }
+    var controlsHeightPx by remember { mutableIntStateOf(0) }
     var lastTouchMs by remember(song.id) { mutableLongStateOf(System.currentTimeMillis()) }
     fun userTouched() {
         val now = System.currentTimeMillis()
@@ -279,14 +291,14 @@ internal fun PlayerScreen(
     }
     // Antes cada rolagem automatica da letra contava como toque e os
     // controles reapareciam do nada a cada linha. Agora so toque de
-    // verdade traz os controles de volta, e eles somem apos 3s parados.
+    // verdade traz os controles de volta, e eles somem apos 5s parados.
     LaunchedEffect(lyricsOpen, song.id) {
         controlsVisible = true
         lastTouchMs = System.currentTimeMillis()
         if (lyricsOpen) {
             while (true) {
                 delay(200)
-                if (controlsVisible && System.currentTimeMillis() - lastTouchMs > 3000) {
+                if (controlsVisible && System.currentTimeMillis() - lastTouchMs > 5000) {
                     controlsVisible = false
                 }
             }
@@ -418,6 +430,18 @@ internal fun PlayerScreen(
         // entra vem do desfoque, com zoom lento e deriva continua.
         // Com a letra aberta a foto sai de cena: fundo e a capa do
         // album bem desfocada, sem a foto competindo com o texto.
+        if (classicTheme) {
+            // Classico: fundo tingido e desfocado nas cores do album
+            // fluindo devagar, no reprodutor e na letra, como na
+            // previa aprovada. Na letra o veu fecha mais, e o
+            // contraste da letra continua valendo por cima.
+            ClassicAlbumBackground(
+                song = song,
+                lyricsOpen = lyricsOpen,
+                contrast = contrast,
+                lyricsAlpha = lyricsBgAlpha
+            )
+        } else {
         Box(modifier = Modifier.fillMaxSize().alpha(1f - lyricsBgAlpha)) {
             GrooveArtistPhoto(allPhotos = photos, song = song, state = grooveState, active = pb.playing && !lyricsOpen)
         }
@@ -446,12 +470,14 @@ internal fun PlayerScreen(
                 )
             )
         }
+        }
 
         Column(
             modifier = Modifier.fillMaxSize().statusBarsPadding()
         ) {
             Row(
-                modifier = Modifier.fillMaxWidth().alpha(controlsAlpha * interfaceAlpha)
+                modifier = Modifier.fillMaxWidth().alpha(controlsAlpha * if (classicTheme) 1f else interfaceAlpha)
+                    .onSizeChanged { headerHeightPx = it.height }
                     .then(if (!controlsVisible) Modifier.tap { userTouched() } else Modifier)
                     .playerDrag()
                     .padding(start = 12.dp, end = 12.dp, top = 14.dp, bottom = 6.dp),
@@ -468,21 +494,30 @@ internal fun PlayerScreen(
                             .tap(enabled = controlsVisible) { userTouched(); onArtist() }.padding(start = 2.dp, end = 10.dp, top = 4.dp, bottom = 4.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        SizedImage(song.albumArtUri, 150, Modifier.size(40.dp).clip(RoundedCornerShape(10.dp)).background(ThemeState.colors.surface2))
+                        SizedImage(song.albumArtUri, 220, Modifier.size(if (classicTheme) 54.dp else 40.dp).clip(RoundedCornerShape(if (classicTheme) 8.dp else 10.dp)).background(ThemeState.colors.surface2))
                         Column(modifier = Modifier.padding(start = 12.dp)) {
-                            Text(song.title, color = Color.White, fontSize = 14.5.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.15).sp, fontFamily = EmeryFont, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(song.artist, color = Color.White.copy(alpha = 0.66f), fontSize = 13.sp, fontWeight = FontWeight.Medium, fontFamily = EmeryFont, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(song.title, color = Color.White, fontSize = if (classicTheme) 18.sp else 14.5.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.15).sp, fontFamily = EmeryFont, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(song.artist, color = Color.White.copy(alpha = 0.66f), fontSize = if (classicTheme) 15.sp else 13.sp, fontWeight = FontWeight.Medium, fontFamily = EmeryFont, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
                 }
                 if (!lyricsOpen) Spacer(Modifier.weight(1f))
+                if (classicTheme && lyricsOpen) {
+                    // Classico na letra: fechar no topo, aspas e fila
+                    // moram na fileira de baixo, como na previa.
+                    Box(
+                        modifier = Modifier.size(44.dp).clip(CircleShape)
+                            .tap(enabled = controlsVisible) { userTouched(); onLyrics() },
+                        contentAlignment = Alignment.Center
+                    ) { LineIcon(LineIcons.chevronDown, Color.White, Modifier.size(26.dp), 2.2f) }
+                } else if (!classicTheme) {
                 if (lyricsEnabled) {
                     Box(
                         modifier = Modifier.size(44.dp).clip(CircleShape)
                             .background(if (lyricsOpen) Color.White.copy(alpha = 0.13f) else Color.Transparent)
                             .tap(enabled = controlsVisible) { userTouched(); onLyrics() },
                         contentAlignment = Alignment.Center
-                    ) { LineIcon(LineIcons.book, Color.White, Modifier.size(23.dp), 1.7f) }
+                    ) { LineIcon(LineIcons.quotes, Color.White, Modifier.size(23.dp), 1.7f) }
                 }
                 Box(
                     modifier = Modifier.size(44.dp).clip(CircleShape).tap(enabled = controlsVisible) { userTouched(); onQueue() },
@@ -496,6 +531,7 @@ internal fun PlayerScreen(
                         if (favorite) LineIcons.heartFill else LineIcons.heart,
                         Color.White, Modifier.size(23.dp), 1.7f
                     )
+                }
                 }
             }
 
@@ -538,7 +574,6 @@ internal fun PlayerScreen(
                 ) {
                     LyricsView(
                         song = song, pb = pb, contrast = contrast,
-                        controlsVisible = controlsVisible,
                         onSeek = { userTouched(); onSeek(it) },
                         onUserTouch = { userTouched() },
                         onCloseLyrics = { userTouched(); onLyrics() },
@@ -562,7 +597,62 @@ internal fun PlayerScreen(
                         )
                 )
             }
-            if (!lyricsOpen) {
+            if (!lyricsOpen && classicTheme) {
+                // Capa grande do classico, valores da previa: ate
+                // 86% da largura e 352dp no retrato, encolhendo para
+                // 0,845 e arredondando mais ao pausar, sombra forte
+                // sobre o fundo tingido. No paisagem ela mora a
+                // esquerda e os controles a direita. Tocar na capa
+                // abre o album, arrastar para baixo minimiza igual
+                // ao moderno.
+                BoxWithConstraints(
+                    modifier = Modifier.fillMaxSize().playerDrag()
+                        .padding(
+                            start = if (playerLandscape) 40.dp else 30.dp,
+                            end = if (playerLandscape) 40.dp else 30.dp,
+                            top = 6.dp, bottom = 6.dp
+                        ),
+                    contentAlignment = if (playerLandscape) Alignment.CenterStart else Alignment.Center
+                ) {
+                    // O respiro lateral ja saiu da largura: no retrato
+                    // a capa ocupa a largura util, os 86% da tela da
+                    // previa, ate 352dp.
+                    val coverSize = if (playerLandscape) {
+                        minOf(maxHeight * 0.92f, 308.dp)
+                    } else {
+                        minOf(maxWidth, maxHeight * 0.98f, 352.dp)
+                    }
+                    val coverScale by animateFloatAsState(
+                        targetValue = if (pb.playing) 1f else 0.845f,
+                        animationSpec = spring(dampingRatio = 0.72f, stiffness = 210f),
+                        label = "capa-classica"
+                    )
+                    val coverRadius by animateDpAsState(
+                        targetValue = if (pb.playing) 14.dp else 18.dp,
+                        animationSpec = tween(550), label = "capa-raio"
+                    )
+                    Box(
+                        modifier = Modifier.size(coverSize)
+                            .graphicsLayer { scaleX = coverScale; scaleY = coverScale }
+                            .shadow(
+                                elevation = if (pb.playing) 34.dp else 24.dp,
+                                shape = RoundedCornerShape(coverRadius),
+                                clip = false
+                            )
+                            .clip(RoundedCornerShape(coverRadius))
+                            .background(TintState.deep)
+                            .tap { userTouched(); onAlbum() },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        LineIcon(LineIcons.music, Color.White.copy(alpha = 0.45f), Modifier.size(64.dp), 1.4f)
+                        SizedImage(
+                            song.albumArtUri, 1000,
+                            Modifier.fillMaxSize(), song.album
+                        )
+                    }
+                }
+            }
+            if (!lyricsOpen && !classicTheme) {
                 Box(
                     modifier = Modifier.fillMaxSize()
                         .playerDrag()
@@ -626,11 +716,43 @@ internal fun PlayerScreen(
             }
 
             Column(
-                modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().alpha(controlsAlpha * interfaceAlpha)
+                modifier = Modifier
+                    .align(
+                        if (classicTheme && playerLandscape && !lyricsOpen) Alignment.CenterEnd
+                        else Alignment.BottomCenter
+                    )
+                    .fillMaxWidth(
+                        if (classicTheme && playerLandscape && !lyricsOpen) 0.54f else 1f
+                    )
+                    .alpha(controlsAlpha * if (classicTheme) 1f else interfaceAlpha)
+                    .onSizeChanged { controlsHeightPx = it.height }
                     .then(if (!controlsVisible) Modifier.tap { userTouched() } else Modifier)
                     .navigationBarsPadding()
-                    .padding(start = 22.dp, end = 22.dp, top = 28.dp, bottom = 18.dp)
+                    .padding(
+                        start = if (classicTheme && playerLandscape && !lyricsOpen) 10.dp
+                            else if (classicTheme) 30.dp else 22.dp,
+                        end = if (classicTheme && playerLandscape) 40.dp
+                            else if (classicTheme) 30.dp else 22.dp,
+                        top = if (classicTheme && !lyricsOpen) 6.dp else 28.dp,
+                        bottom = if (classicTheme) 24.dp else 18.dp
+                    )
             ) {
+                if (classicTheme) {
+                    ClassicControls(
+                        song = song, pb = pb,
+                        lyricsOpen = lyricsOpen,
+                        lyricsEnabled = lyricsEnabled,
+                        favorite = favorite,
+                        controlsVisible = controlsVisible,
+                        landscape = playerLandscape,
+                        onTouch = { userTouched() },
+                        onToggle = onToggle, onNext = onNext,
+                        onPrevious = onPrevious, onSeek = onSeek,
+                        onFavorite = onFavorite, onMore = onMore,
+                        onLyrics = onLyrics, onQueue = onQueue,
+                        onArtist = onArtist, onAlbum = onAlbum
+                    )
+                } else {
                 var seeking by remember(song.id) { mutableStateOf<Float?>(null) }
                 var showTotal by remember(song.id) { mutableStateOf(false) }
                 val durationMs = if (pb.durationMs > 0) pb.durationMs else song.durationMs
@@ -732,13 +854,96 @@ internal fun PlayerScreen(
                         if (pb.repeat != Player.REPEAT_MODE_OFF) Box(modifier = Modifier.size(4.dp).offset(y = (-6).dp).clip(CircleShape).background(TintState.accent))
                     }
                 }
+                }
             }
             }
         }
+        if (classicTheme) {
+            // Pegada do classico no topo, como na previa: some junto
+            // com os controles da letra depois dos 5 segundos.
+            Box(
+                modifier = Modifier.align(Alignment.TopCenter)
+                    .statusBarsPadding().padding(top = 10.dp)
+                    .alpha(controlsAlpha)
+                    .size(width = 38.dp, height = 5.dp)
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(Color.White.copy(alpha = 0.42f))
+            )
+        }
         // Interface oculta: so a foto, artista e titulo na base.
         // Toque em qualquer lugar traz controles e album de volta.
-        if (!interfaceVisible && !lyricsOpen) {
+        if (!interfaceVisible && !lyricsOpen && !classicTheme) {
             Box(modifier = Modifier.fillMaxSize().tap { interfaceVisible = true })
+        }
+        // Faixas de toque com a letra aberta e os controles
+        // ocultos, por cima de tudo: em cima a altura do cabecalho,
+        // embaixo a altura da coluna de controles, nunca menos que
+        // o veu de 196dp onde eles moram. Antes nao havia faixa
+        // nenhuma: o observador da lista trazia os controles ja no
+        // toque para baixo e a linha atras da parte de baixo, bem
+        // visivel no paisagem, recebia o toque como se os controles
+        // ja estivessem na tela e pulava para aquela parte da
+        // musica. Agora o toque nessas faixas so mostra tudo, sem
+        // chegar na linha, e o meio continua pulando e rolando.
+        if (lyricsOpen && !controlsVisible) {
+            val zoneDensity = LocalDensity.current
+            // Mais o respiro da barra de status, para a borda de
+            // baixo da faixa cair exatamente na borda do cabecalho.
+            val headerZone = (if (headerHeightPx > 0) {
+                with(zoneDensity) { headerHeightPx.toDp() }
+            } else 64.dp) + with(zoneDensity) {
+                WindowInsets.statusBars.getTop(zoneDensity).toDp()
+            }
+            val controlsZone = maxOf(
+                if (controlsHeightPx > 0) {
+                    with(zoneDensity) { controlsHeightPx.toDp() }
+                } else 0.dp,
+                196.dp
+            )
+            Box(
+                modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth()
+                    .height(headerZone)
+                    .playerDrag()
+                    .tap { userTouched() }
+            )
+            Box(
+                modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                    .height(controlsZone)
+                    .pointerInput(song.id) {
+                        // Consome na passagem inicial, antes da
+                        // linha atras: nem o toque nem a rolagem
+                        // comecando nesta faixa chegam na letra.
+                        // Toque curto e parado so mostra os
+                        // controles, arrasto aqui nao faz nada.
+                        awaitPointerEventScope {
+                            var downPos: Offset? = null
+                            var downTime = 0L
+                            while (true) {
+                                val event = awaitPointerEvent(
+                                    androidx.compose.ui.input.pointer.PointerEventPass.Initial
+                                )
+                                event.changes.forEach { it.consume() }
+                                val change = event.changes.firstOrNull() ?: continue
+                                when {
+                                    change.pressed && !change.previousPressed -> {
+                                        downPos = change.position
+                                        downTime = change.uptimeMillis
+                                    }
+                                    !change.pressed && change.previousPressed -> {
+                                        val start = downPos
+                                        downPos = null
+                                        if (start != null &&
+                                            (change.position - start).getDistance() <=
+                                                viewConfiguration.touchSlop &&
+                                            change.uptimeMillis - downTime < 500
+                                        ) userTouched()
+                                    }
+                                    !change.pressed -> downPos = null
+                                }
+                            }
+                        }
+                    }
+            )
         }
     }
 }
@@ -761,8 +966,12 @@ internal fun PlayerScreen(
  * menos a distancia do fade nas duas pontas, entao a foto que
  * entra nasce encostada no limite dela (s negativo) e a que sai
  * passa de 1 na mesma velocidade durante o fade. Alfa da que
- * entra em smootherstep e blur de 7dp sumindo com o fade; a que
- * sai fica opaca e sem blur por baixo. Primeira foto nasce em
+ * entra em smootherstep e a que sai fica opaca por baixo, sem
+ * mergulho de opacidade no meio. Blur forte nas duas durante a
+ * troca, variacao 4 da previa de blur escolhida pelo Emerson:
+ * 28dp vezes o seno de pi vezes o progresso ja suavizado, zero
+ * no inicio e no fim e 28dp no meio, a troca vira uma nevoa e
+ * a nova termina nitida. Primeira foto nasce em
  * s = 0,1 sem fade. Girar mantem a foto e o ponto do percurso,
  * so muda o eixo, e um fade em andamento e cancelado como na
  * previa. Na vertical o percurso completo leva cerca de 19,5s e
@@ -1060,12 +1269,16 @@ internal fun GrooveArtistPhoto(allPhotos: List<File>, song: Song, state: GrooveG
             }
             return@BoxWithConstraints
         }
-        for (layer in state.layers) {
+        for ((index, layer) in state.layers.withIndex()) {
             // Identidade pela camada, nao pela posicao na lista: quando
             // a que sai some, a que entrou nao renasce do zero.
             key(song.artist, layer.index, layer.file.absolutePath) {
                 GrooveLayerPhoto(
                     layer = layer,
+                    // Durante a troca, a que sai le o fade da que
+                    // entra para desfocar junto, no mesmo progresso.
+                    fadePartner = if (state.fading && index == 0)
+                        state.layers.last() else null,
                     widthPx = widthPx,
                     heightPx = heightPx,
                     description = song.artist
@@ -1078,6 +1291,7 @@ internal fun GrooveArtistPhoto(allPhotos: List<File>, song: Song, state: GrooveG
 @Composable
 internal fun androidx.compose.foundation.layout.BoxScope.GrooveLayerPhoto(
     layer: GrooveLayer,
+    fadePartner: GrooveLayer?,
     widthPx: Float,
     heightPx: Float,
     description: String
@@ -1091,16 +1305,35 @@ internal fun androidx.compose.foundation.layout.BoxScope.GrooveLayerPhoto(
 
     Box(
         modifier = Modifier.fillMaxSize().graphicsLayer {
-            // Fade da previa: alfa em smootherstep e blur de 7dp
-            // sumindo junto. A que sai fica opaca por baixo, sem
-            // mergulho de opacidade no meio. A primeira imagem
-            // nasce visivel, sem fade.
-            val enterRaw = (layer.fadeT / 1.8f).coerceIn(0f, 1f)
-            val f = enterRaw * enterRaw * enterRaw *
-                (enterRaw * (enterRaw * 6f - 15f) + 10f)
-            alpha = if (initial) 1f else f
-            val blurDp = if (initial) 0f else (1f - f) * 7f
-            renderEffect = if (blurDp > 0.15f && Build.VERSION.SDK_INT >= 31) {
+            // Fade da previa: alfa da que entra em smootherstep e
+            // a que sai opaca por baixo, sem mergulho de opacidade
+            // no meio. A primeira imagem nasce visivel, sem fade.
+            // Blur forte nas duas, variacao 4 da previa de blur:
+            // 28dp vezes o seno de pi vezes o progresso suavizado,
+            // nas duas fotos, zero nas pontas e 28dp no meio da
+            // troca. Lido so aqui dentro, do mesmo relogio do
+            // movimento: pausado ou com a letra aberta congela no
+            // ponto exato e continua de onde estava.
+            fun smoother(t: Float): Float {
+                val x = t.coerceIn(0f, 1f)
+                return x * x * x * (x * (x * 6f - 15f) + 10f)
+            }
+            val partner = fadePartner
+            val f = smoother(layer.fadeT / 1.8f)
+            alpha = if (initial || partner != null) 1f else f
+            val transitionF = when {
+                partner != null -> smoother(partner.fadeT / 1.8f)
+                !initial && layer.fadeT < 1.8f -> f
+                else -> null
+            }
+            val blurDp = if (transitionF == null) 0f
+                else 28f * sin(3.1415927f * transitionF)
+            // BlurEffect e o caminho de GPU do Compose, sem
+            // bitmap pre-desfocado. Abaixo do Android 12 ele nao
+            // existe e a troca segue so no fade, como ja era.
+            // TileMode.Clamp segura a borda da foto em vez de
+            // vazar transparencia, sem faixa na borda da tela.
+            renderEffect = if (blurDp > 0.05f && Build.VERSION.SDK_INT >= 31) {
                 val radius = blurDp * blurPxPerDp
                 BlurEffect(radius, radius, TileMode.Clamp)
             } else null
@@ -1138,3 +1371,409 @@ internal fun androidx.compose.foundation.layout.BoxScope.GrooveLayerPhoto(
     }
 }
 
+
+/**
+ * Fundo do tema classico, da previa aprovada: capa do album bem
+ * desfocada ocupando a tela, cores fluindo devagar com deriva e
+ * zoom leve, veu de 28% no reprodutor e 42% na letra. O contraste
+ * da letra fecha o veu mais um pouco, como no moderno. Sem capa,
+ * vale a cor profunda do album.
+ */
+@Composable
+internal fun ClassicAlbumBackground(
+    song: Song,
+    lyricsOpen: Boolean,
+    contrast: Boolean,
+    lyricsAlpha: Float
+) {
+    val context = LocalContext.current
+    val cover by produceState<ImageBitmap?>(
+        synchronized(lyricsCoverCache) { lyricsCoverCache[song.albumKey] }, song.albumKey
+    ) {
+        value = withContext(Dispatchers.IO) { blurredLyricsCover(context, song) }
+    }
+    val flow = rememberInfiniteTransition(label = "fundo-classico")
+    val drift by flow.animateFloat(
+        initialValue = 0f, targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(18000, easing = CubicBezierEasing(0.42f, 0f, 0.58f, 1f)),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "deriva-classica"
+    )
+    val veil by animateFloatAsState(
+        targetValue = 0.28f + lyricsAlpha * 0.14f +
+            if (lyricsOpen && contrast) 0.14f else 0f,
+        animationSpec = tween(650), label = "veu-classico"
+    )
+    Box(modifier = Modifier.fillMaxSize().background(TintState.deep)) {
+        Crossfade(targetState = cover, animationSpec = tween(650), label = "fundo-capa") { bmp ->
+            if (bmp != null) {
+                Image(
+                    bitmap = bmp,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    filterQuality = FilterQuality.High,
+                    modifier = Modifier.fillMaxSize().graphicsLayer {
+                        val zoom = 1.28f + drift * 0.14f
+                        scaleX = zoom; scaleY = zoom
+                        translationX = (drift - 0.5f) * 72f
+                        translationY = (0.5f - drift) * 48f
+                    }
+                )
+            } else {
+                Box(modifier = Modifier.fillMaxSize().background(TintState.deep))
+            }
+        }
+        // Manchas de cor do album derivando por cima, como os
+        // borroes da previa, sem arte legivel.
+        Box(
+            modifier = Modifier.size(440.dp)
+                .offset(x = (-150 + drift * 90).dp, y = (-170 + drift * 70).dp)
+                .background(
+                    Brush.radialGradient(
+                        listOf(TintState.accent.copy(alpha = 0.34f), Color.Transparent)
+                    )
+                )
+        )
+        Box(
+            modifier = Modifier.size(480.dp).align(Alignment.BottomEnd)
+                .offset(x = (170 - drift * 90).dp, y = (180 - drift * 70).dp)
+                .background(
+                    Brush.radialGradient(
+                        listOf(TintState.deep.copy(alpha = 0.55f), Color.Transparent)
+                    )
+                )
+        )
+        Box(modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = veil)))
+        Box(
+            modifier = Modifier.fillMaxSize().background(
+                Brush.verticalGradient(
+                    0f to Color.Transparent,
+                    0.72f to Color.Transparent,
+                    1f to Color.Black.copy(alpha = 0.26f)
+                )
+            )
+        )
+    }
+}
+
+/** Circulo de vidro do classico: coracao e mais opcoes ao lado do
+ *  titulo, 38dp, fundo branco translucido com borda fina. */
+@Composable
+internal fun ClassicGlassButton(
+    paths: List<String>,
+    color: Color,
+    enabled: Boolean,
+    onClick: () -> Unit
+) {
+    Box(
+        modifier = Modifier.size(38.dp).clip(CircleShape)
+            .background(Color.White.copy(alpha = 0.16f))
+            .border(1.dp, Color.White.copy(alpha = 0.14f), CircleShape)
+            .tap(enabled = enabled) { onClick() },
+        contentAlignment = Alignment.Center
+    ) { LineIcon(paths, color, Modifier.size(19.dp), 1.9f) }
+}
+
+/** Play e pausa preenchidos grandes do classico, como no Apple
+ *  Music da previa, sem contorno. */
+@Composable
+internal fun ClassicPlayPause(playing: Boolean, modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier) {
+        if (playing) {
+            val w = size.width * 0.19f
+            val h = size.height * 0.62f
+            val top = (size.height - h) / 2f
+            drawRoundRect(
+                Color.White,
+                topLeft = Offset(size.width * 0.23f, top),
+                size = androidx.compose.ui.geometry.Size(w, h),
+                cornerRadius = androidx.compose.ui.geometry.CornerRadius(w * 0.32f, w * 0.32f)
+            )
+            drawRoundRect(
+                Color.White,
+                topLeft = Offset(size.width * 0.58f, top),
+                size = androidx.compose.ui.geometry.Size(w, h),
+                cornerRadius = androidx.compose.ui.geometry.CornerRadius(w * 0.32f, w * 0.32f)
+            )
+        } else {
+            val path = Path().apply {
+                moveTo(size.width * 0.29f, size.height * 0.19f)
+                lineTo(size.width * 0.79f, size.height * 0.50f)
+                lineTo(size.width * 0.29f, size.height * 0.81f)
+                close()
+            }
+            drawPath(path, Color.White)
+        }
+    }
+}
+
+/** Anterior e proxima preenchidos do classico, barra e triangulo. */
+@Composable
+internal fun ClassicSkip(next: Boolean, modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier) {
+        fun x(v: Float) = if (next) size.width * v else size.width * (1f - v)
+        val barW = size.width * 0.11f
+        drawRoundRect(
+            Color.White,
+            topLeft = Offset(
+                if (next) size.width * 0.72f else size.width * 0.17f,
+                size.height * 0.21f
+            ),
+            size = androidx.compose.ui.geometry.Size(barW, size.height * 0.58f),
+            cornerRadius = androidx.compose.ui.geometry.CornerRadius(barW * 0.4f, barW * 0.4f)
+        )
+        val path = Path().apply {
+            moveTo(x(0.17f), size.height * 0.23f)
+            lineTo(x(0.63f), size.height * 0.50f)
+            lineTo(x(0.17f), size.height * 0.77f)
+            close()
+        }
+        drawPath(path, Color.White)
+    }
+}
+
+/**
+ * Progresso do classico: trilha de 6dp e bolinha de 15dp que
+ * engrossam para 12dp e 21dp ao arrastar, tempos crescendo junto,
+ * como no Apple Music da previa. Toque no tempo restante alterna
+ * para o total, igual ao moderno.
+ */
+@Composable
+internal fun ClassicSeekBar(
+    song: Song,
+    pb: PlaybackState,
+    controlsVisible: Boolean,
+    onTouch: () -> Unit,
+    onSeek: (Long) -> Unit
+) {
+    var seeking by remember(song.id) { mutableStateOf<Float?>(null) }
+    var showTotal by remember(song.id) { mutableStateOf(false) }
+    val durationMs = if (pb.durationMs > 0) pb.durationMs else song.durationMs
+    val progress = seeking ?: if (durationMs > 0) {
+        (pb.positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+    } else 0f
+    val scrubbing = seeking != null
+    val trackHeight by animateDpAsState(
+        if (scrubbing) 12.dp else 6.dp,
+        spring(dampingRatio = 0.85f, stiffness = 420f), label = "trilha-classica"
+    )
+    val thumbSize by animateDpAsState(
+        if (scrubbing) 21.dp else 15.dp,
+        spring(dampingRatio = 0.85f, stiffness = 420f), label = "bolinha-classica"
+    )
+    val timesScale by animateFloatAsState(
+        if (scrubbing) 1.06f else 1f,
+        tween(200), label = "tempos-classicos"
+    )
+    Box(
+        modifier = Modifier.fillMaxWidth().height(28.dp)
+            .pointerInput(durationMs, controlsVisible) {
+                if (!controlsVisible) {
+                    detectTapGestures { onTouch() }
+                } else {
+                    awaitPointerEventScope {
+                        while (true) {
+                            val down = awaitPointerEvent().changes
+                                .firstOrNull { it.pressed } ?: continue
+                            onTouch()
+                            seeking = (down.position.x / size.width).coerceIn(0f, 1f)
+                            var change = down
+                            while (change.pressed) {
+                                val event = awaitPointerEvent()
+                                change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                seeking = (change.position.x / size.width).coerceIn(0f, 1f)
+                                change.consume()
+                            }
+                            if (durationMs > 0) {
+                                seeking?.let { onSeek((it * durationMs).toLong()) }
+                            }
+                            seeking = null
+                        }
+                    }
+                }
+            },
+        contentAlignment = Alignment.CenterStart
+    ) {
+        Box(
+            modifier = Modifier.fillMaxWidth().height(trackHeight)
+                .clip(RoundedCornerShape(999.dp))
+                .background(Color.White.copy(alpha = 0.30f))
+        )
+        Box(
+            modifier = Modifier.fillMaxWidth(progress).height(trackHeight)
+                .clip(RoundedCornerShape(999.dp))
+                .background(Color.White.copy(alpha = 0.96f))
+        )
+        Box(
+            modifier = Modifier.fillMaxWidth(progress).height(24.dp),
+            contentAlignment = Alignment.CenterEnd
+        ) {
+            Box(
+                modifier = Modifier.size(thumbSize).clip(CircleShape)
+                    .background(Color.White)
+                    .shadow(3.dp, CircleShape)
+            )
+        }
+    }
+    Row(
+        modifier = Modifier.fillMaxWidth().graphicsLayer {
+            scaleX = timesScale; scaleY = timesScale
+        }
+    ) {
+        val timeColor = if (scrubbing) Color.White else Color.White.copy(alpha = 0.58f)
+        Text(
+            formatDuration((progress * durationMs).toLong()),
+            color = timeColor, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold,
+            fontFamily = EmeryFont
+        )
+        Spacer(Modifier.weight(1f))
+        Text(
+            if (showTotal) formatDuration(durationMs)
+            else "-" + formatDuration((durationMs - progress * durationMs).toLong().coerceAtLeast(0)),
+            color = timeColor, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold,
+            fontFamily = EmeryFont,
+            modifier = Modifier.tap(enabled = controlsVisible) {
+                onTouch(); showTotal = !showTotal
+            }.padding(start = 12.dp, top = 4.dp, bottom = 4.dp)
+        )
+    }
+}
+
+/**
+ * Controles do tema classico, da previa aprovada: titulo e artista
+ * a esquerda com coracao e mais opcoes em circulos de vidro,
+ * progresso que engrossa ao arrastar, transporte grande preenchido
+ * e fileira de baixo so com aspas e fila. Sem barra de volume, sem
+ * Lossless e sem AirPlay. Na letra os controles encolhem e a
+ * fileira de baixo continua, combinando com o reprodutor.
+ * Aleatorio e repetir moram na folha da fila, como no Apple Music.
+ */
+@Composable
+internal fun ClassicControls(
+    song: Song,
+    pb: PlaybackState,
+    lyricsOpen: Boolean,
+    lyricsEnabled: Boolean,
+    favorite: Boolean,
+    controlsVisible: Boolean,
+    landscape: Boolean,
+    onTouch: () -> Unit,
+    onToggle: () -> Unit,
+    onNext: () -> Unit,
+    onPrevious: () -> Unit,
+    onSeek: (Long) -> Unit,
+    onFavorite: () -> Unit,
+    onMore: () -> Unit,
+    onLyrics: () -> Unit,
+    onQueue: () -> Unit,
+    onArtist: () -> Unit,
+    onAlbum: () -> Unit
+) {
+    if (!lyricsOpen) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    song.title, color = Color.White,
+                    fontSize = if (landscape) 21.sp else 25.sp,
+                    fontWeight = FontWeight.Bold, letterSpacing = (-0.25).sp,
+                    fontFamily = EmeryFont, maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.tap(enabled = controlsVisible) {
+                        onTouch(); onAlbum()
+                    }
+                )
+                Text(
+                    song.artist, color = Color.White.copy(alpha = 0.62f),
+                    fontSize = if (landscape) 16.sp else 20.sp,
+                    fontWeight = FontWeight.Medium, fontFamily = EmeryFont,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.tap(enabled = controlsVisible) {
+                        onTouch(); onArtist()
+                    }.padding(top = 2.dp)
+                )
+            }
+            Spacer(Modifier.width(12.dp))
+            ClassicGlassButton(
+                paths = if (favorite) LineIcons.heartFill else LineIcons.heart,
+                color = if (favorite) Color(0xFFFF375F) else Color.White,
+                enabled = controlsVisible
+            ) { onTouch(); onFavorite() }
+            Spacer(Modifier.width(9.dp))
+            ClassicGlassButton(
+                paths = LineIcons.pointsH,
+                color = Color.White,
+                enabled = controlsVisible
+            ) { onTouch(); onMore() }
+        }
+        Spacer(Modifier.height(if (landscape) 14.dp else 22.dp))
+    }
+    ClassicSeekBar(
+        song = song, pb = pb, controlsVisible = controlsVisible,
+        onTouch = onTouch, onSeek = onSeek
+    )
+    Spacer(Modifier.height(if (lyricsOpen) 4.dp else if (landscape) 10.dp else 16.dp))
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center
+    ) {
+        Box(
+            modifier = Modifier.size(if (lyricsOpen) 50.dp else 56.dp).clip(CircleShape)
+                .tap(enabled = controlsVisible) { onTouch(); onPrevious() },
+            contentAlignment = Alignment.Center
+        ) { ClassicSkip(next = false, modifier = Modifier.size(if (lyricsOpen) 27.dp else 36.dp)) }
+        Spacer(Modifier.width(if (lyricsOpen) 26.dp else 34.dp))
+        Box(
+            modifier = Modifier.size(if (lyricsOpen) 58.dp else 68.dp).clip(CircleShape)
+                .tap(enabled = controlsVisible) { onTouch(); onToggle() },
+            contentAlignment = Alignment.Center
+        ) { ClassicPlayPause(pb.playing, Modifier.size(if (lyricsOpen) 36.dp else 52.dp)) }
+        Spacer(Modifier.width(if (lyricsOpen) 26.dp else 34.dp))
+        Box(
+            modifier = Modifier.size(if (lyricsOpen) 50.dp else 56.dp).clip(CircleShape)
+                .tap(enabled = controlsVisible) { onTouch(); onNext() },
+            contentAlignment = Alignment.Center
+        ) { ClassicSkip(next = true, modifier = Modifier.size(if (lyricsOpen) 27.dp else 36.dp)) }
+    }
+    Spacer(Modifier.height(if (lyricsOpen) 4.dp else if (landscape) 10.dp else 16.dp))
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 36.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        if (lyricsEnabled) {
+            Box(
+                modifier = Modifier.size(48.dp).clip(CircleShape)
+                    .background(
+                        if (lyricsOpen) Color.White.copy(alpha = 0.92f)
+                        else Color.Transparent
+                    )
+                    .tap(enabled = controlsVisible) { onTouch(); onLyrics() },
+                contentAlignment = Alignment.Center
+            ) {
+                LineIcon(
+                    LineIcons.quotes,
+                    if (lyricsOpen) Color(0xFF241233) else Color.White.copy(alpha = 0.92f),
+                    Modifier.size(30.dp), 1.7f
+                )
+            }
+        } else {
+            Spacer(Modifier.size(48.dp))
+        }
+        Box(
+            modifier = Modifier.size(48.dp).clip(CircleShape)
+                .tap(enabled = controlsVisible) { onTouch(); onQueue() },
+            contentAlignment = Alignment.Center
+        ) {
+            LineIcon(
+                LineIcons.listPlay, Color.White.copy(alpha = 0.92f),
+                Modifier.size(27.dp), 1.9f
+            )
+        }
+    }
+}

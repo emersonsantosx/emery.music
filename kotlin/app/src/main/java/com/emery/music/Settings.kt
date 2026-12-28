@@ -214,10 +214,24 @@ internal fun SettingsScreen(
     usingFolder: Boolean = false,
     onUseAll: () -> Unit = {},
     songCount: Int,
-    onLyricSources: () -> Unit = {}
+    onLyricSources: () -> Unit = {},
+    onCarMode: () -> Unit = {}
 ) {
     var eqOpen by remember { mutableStateOf(false) }
+    var crossfadeOpen by remember { mutableStateOf(false) }
     var timerOpen by remember { mutableStateOf(false) }
+    var bluetoothDenied by remember { mutableStateOf(false) }
+    val context = LocalContext.current
+    // Entrar pelo Bluetooth do carro precisa da permissao de
+    // dispositivos proximos no Android 12 em diante para enxergar
+    // que quem conectou e um som de carro, e nao um fone.
+    val bluetoothPermission = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        config.carBluetoothAuto = granted
+        bluetoothDenied = !granted
+        onChanged()
+    }
     val c = ThemeState.colors
     val topVeilState = rememberLazyListState()
     ReportTopVeil(topVeilState)
@@ -277,6 +291,49 @@ internal fun SettingsScreen(
                             }
                         }
                     }
+                    Spacer(Modifier.height(16.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        SettingsIcon(Color(0xFF8A3B54), LineIcons.album)
+                        Text("Reprodutor", color = c.text, fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.16).sp, fontFamily = EmeryFont)
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(start = 52.dp)
+                            .clip(RoundedCornerShape(999.dp)).background(c.surface2)
+                            .border(1.dp, c.line, RoundedCornerShape(999.dp)).padding(3.dp)
+                    ) {
+                        listOf("classico" to "Clássico", "moderno" to "Moderno").forEach { (value, label) ->
+                            val active = config.playerTheme == value
+                            val segBg by animateColorAsState(
+                                if (active) c.text else Color.Transparent,
+                                spring(dampingRatio = 0.9f, stiffness = 340f), label = "reprodutor-fundo"
+                            )
+                            val segText by animateColorAsState(
+                                if (active) c.bg else c.muted,
+                                spring(dampingRatio = 0.9f, stiffness = 340f), label = "reprodutor-texto"
+                            )
+                            Box(
+                                modifier = Modifier.weight(1f).clip(RoundedCornerShape(999.dp))
+                                    .background(segBg)
+                                    .tap { config.playerTheme = value; onChanged() }
+                                    .padding(horizontal = 6.dp, vertical = 7.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    label,
+                                    color = segText,
+                                    fontSize = 13.sp, fontWeight = FontWeight.Bold, fontFamily = EmeryFont
+                                )
+                            }
+                        }
+                    }
+                    Text(
+                        "Clássico é a capa do álbum sobre o fundo nas cores dele. " +
+                            "Moderno é a foto do artista em tela cheia.",
+                        color = c.muted, fontSize = 13.sp, lineHeight = 18.sp,
+                        fontFamily = EmeryFont,
+                        modifier = Modifier.padding(start = 52.dp, top = 10.dp)
+                    )
                 }
             }
 
@@ -292,6 +349,59 @@ internal fun SettingsScreen(
                         expandVertically(spring(dampingRatio = 0.88f, stiffness = 320f)),
                     exit = fadeOut(tween(200)) + shrinkVertically(tween(200))
                 ) { EqualizerPanel(config, onChanged) }
+                SettingsDivider()
+                // Como no Samsung Music: na secao de reproducao,
+                // "Crossfade entre faixas" com o valor em segundos
+                // e a barra de 0 a 10, com zero desligando.
+                val crossfadeLabel = when (config.crossfadeSeconds) {
+                    0 -> "Desligado"
+                    1 -> "1 segundo"
+                    else -> "${config.crossfadeSeconds} segundos"
+                }
+                SettingsRow(
+                    Color(0xFF3E6B8A), LineIcons.crossfade,
+                    "Crossfade entre faixas", crossfadeLabel
+                ) { crossfadeOpen = !crossfadeOpen }
+                AnimatedVisibility(
+                    visible = crossfadeOpen,
+                    enter = fadeIn(spring(dampingRatio = 0.9f, stiffness = 320f)) +
+                        expandVertically(spring(dampingRatio = 0.88f, stiffness = 320f)),
+                    exit = fadeOut(tween(200)) + shrinkVertically(tween(200))
+                ) {
+                    Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                "0", color = c.muted, fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Bold, fontFamily = EmeryFont
+                            )
+                            Slider(
+                                value = config.crossfadeSeconds.toFloat(),
+                                onValueChange = { v ->
+                                    config.crossfadeSeconds = v.roundToInt().coerceIn(0, 10)
+                                    onChanged()
+                                },
+                                valueRange = 0f..10f,
+                                steps = 9,
+                                colors = SliderDefaults.colors(
+                                    thumbColor = TintState.accent,
+                                    activeTrackColor = TintState.accent,
+                                    inactiveTrackColor = c.surface2
+                                ),
+                                modifier = Modifier.weight(1f).padding(horizontal = 10.dp)
+                            )
+                            Text(
+                                "10", color = c.muted, fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Bold, fontFamily = EmeryFont
+                            )
+                        }
+                        Text(
+                            "Mistura o fim de uma música com o começo da próxima. " +
+                                "Zero desliga e a troca volta a ser direta.",
+                            color = c.muted, fontSize = 13.sp, lineHeight = 18.sp,
+                            fontFamily = EmeryFont, modifier = Modifier.padding(top = 4.dp)
+                        )
+                    }
+                }
                 SettingsDivider()
                 val timerLabel = when {
                     config.timerEndOfSong -> "Fim da música"
@@ -339,8 +449,51 @@ internal fun SettingsScreen(
                 }
             }
 
+            SettingsGroup("Modo carro") {
+                SettingsRow(Color(0xFF2E6E5E), LineIcons.car, "Abrir modo carro", "Paisagem") {
+                    onCarMode()
+                }
+                SettingsDivider()
+                SettingsSwitch(
+                    Color(0xFF3E6B8A), LineIcons.timer,
+                    "Tela sempre acesa", config.carKeepAwake
+                ) {
+                    config.carKeepAwake = it; onChanged()
+                }
+                SettingsDivider()
+                SettingsSwitch(
+                    Color(0xFF5B4A8A), LineIcons.bluetooth,
+                    "Entrar pelo Bluetooth do carro", config.carBluetoothAuto
+                ) { enabled ->
+                    bluetoothDenied = false
+                    if (!enabled) {
+                        config.carBluetoothAuto = false; onChanged()
+                    } else if (Build.VERSION.SDK_INT < 31 ||
+                        androidx.core.content.ContextCompat.checkSelfPermission(
+                            context, Manifest.permission.BLUETOOTH_CONNECT
+                        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+                    ) {
+                        config.carBluetoothAuto = true; onChanged()
+                    } else {
+                        bluetoothPermission.launch(Manifest.permission.BLUETOOTH_CONNECT)
+                    }
+                }
+                Text(
+                    if (bluetoothDenied) {
+                        "Sem a permissão de dispositivos próximos, o e. music " +
+                            "não consegue saber que quem conectou é o carro."
+                    } else {
+                        "Abre quando um som de carro Bluetooth conectar. " +
+                            "Fones e caixas de som não entram."
+                    },
+                    color = c.muted, fontSize = 13.sp, lineHeight = 18.sp,
+                    fontFamily = EmeryFont,
+                    modifier = Modifier.padding(start = 68.dp, end = 16.dp, top = 2.dp, bottom = 14.dp)
+                )
+            }
+
             SettingsGroup("Letras") {
-                SettingsSwitch(TintState.accent, LineIcons.book, "Letras", config.lyrics) {
+                SettingsSwitch(TintState.accent, LineIcons.quotes, "Letras", config.lyrics) {
                     config.lyrics = it; onChanged()
                 }
                 SettingsDivider()

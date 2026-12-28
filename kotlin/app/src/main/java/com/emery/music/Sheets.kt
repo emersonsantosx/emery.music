@@ -47,6 +47,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -159,7 +160,9 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
@@ -206,7 +209,11 @@ import kotlin.math.roundToInt
 
 
 @Composable
-internal fun BottomSheet(onDismiss: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
+internal fun BottomSheet(
+    onDismiss: () -> Unit,
+    scrollable: Boolean = false,
+    content: @Composable ColumnScope.() -> Unit
+) {
     var shown by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { shown = true }
     // Arrastar para baixo pela pegada fecha, como nos players de
@@ -270,7 +277,19 @@ internal fun BottomSheet(onDismiss: () -> Unit, content: @Composable ColumnScope
                     )
                 }
                 Spacer(Modifier.height(4.dp))
-                content()
+                if (scrollable) {
+                    // Paisagem e lista longa de playlists: sem
+                    // rolagem a folha passava da tela e as opcoes
+                    // de cima ficavam inalcancaveis.
+                    val maxSheetHeight =
+                        (LocalConfiguration.current.screenHeightDp * 0.82f).dp
+                    Column(
+                        modifier = Modifier.heightIn(max = maxSheetHeight)
+                            .verticalScroll(rememberScrollState())
+                    ) { content() }
+                } else {
+                    content()
+                }
             }
         }
     }
@@ -306,7 +325,7 @@ internal fun PlaylistPickerSheet(
     onNew: () -> Unit,
     onPick: (UserPlaylist) -> Unit
 ) {
-    BottomSheet(onDismiss) {
+    BottomSheet(onDismiss, scrollable = true) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             SizedImage(song.albumArtUri, 150, Modifier.size(44.dp).clip(RoundedCornerShape(10.dp)).background(ThemeState.colors.surface2))
             Column(modifier = Modifier.padding(start = 12.dp)) {
@@ -347,7 +366,7 @@ internal fun SongOptionsSheet(
     onArtist: () -> Unit,
     onShare: () -> Unit
 ) {
-    BottomSheet(onDismiss) {
+    BottomSheet(onDismiss, scrollable = true) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             SizedImage(song.albumArtUri, 150, Modifier.size(44.dp).clip(RoundedCornerShape(10.dp)).background(ThemeState.colors.surface2))
             Column(modifier = Modifier.padding(start = 12.dp)) {
@@ -375,6 +394,499 @@ internal fun SongOptionsSheet(
     }
 }
 
+/**
+ * Opcoes de bloco ao pressionar e segurar album, artista, genero ou
+ * playlist, na mesma folha aprovada das opcoes da musica: capa ou
+ * foto e nome no topo, tocar e aleatorio do bloco inteiro, tocar a
+ * seguir e adicionar a fila sem duplicar, playlist quando o bloco
+ * pede e ir para o artista no album. Genero e playlist ficam nas
+ * quatro primeiras, como escolhido.
+ */
+@Composable
+internal fun BlockOptionsSheet(
+    title: String,
+    subtitle: String,
+    headerImage: @Composable () -> Unit,
+    onDismiss: () -> Unit,
+    onPlay: () -> Unit,
+    onShuffle: () -> Unit,
+    onPlayNext: () -> Unit,
+    onAddToQueue: () -> Unit,
+    onPlaylist: (() -> Unit)? = null,
+    onArtist: (() -> Unit)? = null
+) {
+    BottomSheet(onDismiss, scrollable = true) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            headerImage()
+            Column(modifier = Modifier.padding(start = 12.dp)) {
+                Text(title, color = ThemeState.colors.text, fontSize = 15.sp, fontWeight = FontWeight.Bold,
+                    fontFamily = EmeryFont, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(subtitle, color = ThemeState.colors.muted, fontSize = 13.sp, fontWeight = FontWeight.Medium,
+                    fontFamily = EmeryFont, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+        Spacer(Modifier.height(14.dp))
+        SheetItem(LineIcons.playNow, "Tocar") { onPlay() }
+        SheetItem(LineIcons.shuffle, "Aleatório") { onShuffle() }
+        SheetItem(LineIcons.listPlay, "Tocar a seguir") { onPlayNext() }
+        SheetItem(LineIcons.queueAdd, "Adicionar à fila") { onAddToQueue() }
+        if (onPlaylist != null) {
+            SheetItem(LineIcons.plus, "Adicionar à playlist") { onPlaylist() }
+        }
+        if (onArtist != null) {
+            SheetItem(LineIcons.person, "Ir para o artista") { onArtist() }
+        }
+    }
+}
+
+/** Uma opcao da previa flutuante: rotulo a esquerda e icone a
+ *  direita, como na previa aprovada do item 8. */
+internal data class FloatingMenuAction(
+    val icon: List<String>,
+    val label: String,
+    val onClick: () -> Unit
+)
+
+/** Cartao que levanta ao segurar: capa ou foto grande, titulo,
+ *  subtitulo e uma linha de informacao separada por fio. */
+internal data class FloatingPreview(
+    val title: String,
+    val subtitle: String,
+    val meta: String,
+    val circular: Boolean = false,
+    val image: @Composable (Modifier) -> Unit
+)
+
+/** Imagem de cabecalho do bloco: foto do artista, capa do album,
+ *  da playlist ou do genero, e o coracao das Favoritas. Serve a
+ *  folha aprovada no tamanho pequeno e o cartao flutuante no
+ *  tamanho grande, sempre a mesma imagem. */
+@Composable
+internal fun BlockHeaderImage(
+    block: BlockTarget,
+    songs: List<Song>,
+    modifier: Modifier = Modifier.size(44.dp)
+        .clip(if (block.artistPhoto != null) CircleShape else RoundedCornerShape(12.dp)),
+    iconSize: Dp = 22.dp
+) {
+    val playlistCovers = if (
+        block.previewSubtitle == "Playlist" && block.title != "Favoritas"
+    ) {
+        block.songs.distinctBy { it.albumKey }.take(4)
+    } else emptyList()
+    when {
+        block.artistPhoto != null -> ArtistPhoto(block.artistPhoto, songs, modifier)
+        playlistCovers.size > 1 -> Box(
+            modifier = modifier.background(ThemeState.colors.surface2)
+        ) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                playlistCovers.chunked(2).forEach { rowCovers ->
+                    Row(modifier = Modifier.weight(1f)) {
+                        rowCovers.forEach { cover ->
+                            SizedImage(
+                                cover.albumArtUri, 300,
+                                Modifier.weight(1f).fillMaxSize(),
+                                block.title
+                            )
+                        }
+                        if (rowCovers.size == 1) {
+                            Box(
+                                Modifier.weight(1f).fillMaxSize()
+                                    .background(ThemeState.colors.surface2)
+                            )
+                        }
+                    }
+                }
+                if (playlistCovers.size <= 2) {
+                    Box(
+                        Modifier.weight(1f).fillMaxWidth()
+                            .background(ThemeState.colors.surface2)
+                    )
+                }
+            }
+        }
+        block.coverSong != null -> SizedImage(
+            block.coverSong.albumArtUri, 480,
+            modifier.background(ThemeState.colors.surface2), block.title
+        )
+        block.title == "Favoritas" -> Box(
+            modifier = modifier.background(
+                Brush.linearGradient(listOf(EmeryDeep, Blue, EmeryLight))
+            ),
+            contentAlignment = Alignment.Center
+        ) { LineIcon(LineIcons.heartFill, Color.White, Modifier.size(iconSize)) }
+        else -> Box(
+            modifier = modifier.background(ThemeState.colors.surface2),
+            contentAlignment = Alignment.Center
+        ) { LineIcon(LineIcons.listPlay, ThemeState.colors.muted, Modifier.size(iconSize)) }
+    }
+}
+
+private fun floatLerp(from: Float, to: Float, fraction: Float): Float =
+    from + (to - from) * fraction
+
+/**
+ * Previa flutuante estilo Apple, item 8 aprovado com o ajuste do
+ * Emerson: segurar levanta o cartao, o fundo desfoca atras e o menu
+ * aparece ao lado, invertendo de lado quando o item esta a direita.
+ * Arrastar o dedo ainda encostado ate uma opcao destaca ela e
+ * soltar sobre ela executa. Soltar sem apontar para opcao nenhuma
+ * mantem o menu aberto para tocar, e tocar fora fecha. Parametros
+ * da previa aprovada: cartao de ate 156dp, menu de ate 202dp,
+ * respiro de 12dp, item de 47dp, grupo centrado na horizontal e
+ * centrado no item na vertical, preso a 18dp das bordas. No
+ * paisagem o grupo inteiro encolhe na mesma proporcao para caber
+ * sem cortar opcao nenhuma.
+ */
+@Composable
+internal fun FloatingOptionsOverlay(
+    preview: FloatingPreview,
+    actions: List<FloatingMenuAction>,
+    onDismiss: () -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    var closing by remember { mutableStateOf(false) }
+    var shown by remember { mutableStateOf(false) }
+    val cardProgress = remember { Animatable(0f) }
+    val menuProgress = remember { Animatable(0f) }
+    LaunchedEffect(Unit) {
+        shown = true
+        launch {
+            delay(55)
+            menuProgress.animateTo(
+                1f,
+                tween(460, easing = CubicBezierEasing(0.2f, 1.25f, 0.32f, 1f))
+            )
+        }
+        cardProgress.animateTo(
+            1f,
+            tween(520, easing = CubicBezierEasing(0.2f, 1.35f, 0.32f, 1f))
+        )
+    }
+    val closingProgress by animateFloatAsState(
+        if (closing) 1f else 0f, tween(200), label = "flutuante-saida"
+    )
+    val backdropAlpha by animateFloatAsState(
+        if (shown && !closing) 1f else 0f,
+        tween(if (closing) 200 else 380),
+        label = "flutuante-veu"
+    )
+    fun closeThen(action: () -> Unit) {
+        if (closing) return
+        closing = true
+        scope.launch {
+            delay(200)
+            FloatingPressState.clearRequest()
+            action()
+        }
+    }
+
+    var overlayOrigin by remember { mutableStateOf(Offset.Zero) }
+    BoxWithConstraints(
+        modifier = Modifier.fillMaxSize()
+            .onGloballyPositioned { overlayOrigin = it.positionInWindow() }
+    ) {
+        val density = LocalDensity.current
+        val screenW = maxWidth
+        val screenH = maxHeight
+        val baseCardW = minOf(156.dp, screenW * 0.405f)
+        val baseMenuW = minOf(202.dp, screenW * 0.525f)
+        val baseGap = 12.dp
+        val baseItemH = 47.dp
+        val baseMenuH = baseItemH * actions.size
+        // Capa quadrada mais titulo, subtitulo e informacao em ate
+        // duas linhas cada, como na previa.
+        val baseCardH = baseCardW + 154.dp
+        val baseGroupW = baseCardW + baseGap + baseMenuW
+        val baseGroupH = maxOf(baseCardH, baseMenuH)
+        val fit = minOf(
+            1f,
+            (screenH - 36.dp) / baseGroupH,
+            (screenW - 20.dp) / baseGroupW
+        ).coerceAtLeast(0.5f)
+        val cardW = baseCardW * fit
+        val menuW = baseMenuW * fit
+        val gap = baseGap * fit
+        val itemH = baseItemH * fit
+        val groupW = baseGroupW * fit
+        val groupH = baseGroupH * fit
+        val anchor = FloatingPressState.anchor
+        // Ancora vem em coordenadas da janela; o grupo vive nas
+        // coordenadas desta camada, abaixo da barra de status.
+        val anchorCenterX = anchor?.let {
+            with(density) { (it.center.x - overlayOrigin.x).toDp() }
+        } ?: (screenW / 2)
+        val anchorCenterY = anchor?.let {
+            with(density) { (it.center.y - overlayOrigin.y).toDp() }
+        } ?: (screenH / 2)
+        val flip = anchorCenterX > screenW / 2 + 24.dp
+        val groupLeft = maxOf(10.dp, (screenW - groupW) / 2)
+        val groupTop = (anchorCenterY - groupH / 2)
+            .coerceIn(18.dp, maxOf(18.dp, screenH - groupH - 18.dp))
+        val menuLeft = if (flip) groupLeft else groupLeft + cardW + gap
+        // Dedo ja vem nas coordenadas da raiz, as mesmas desta
+        // camada, observado antes da escala do fundo.
+        val pointer = FloatingPressState.pointer
+        val pointerX = pointer?.let { with(density) { it.x.toDp() } }
+        val pointerY = pointer?.let { with(density) { it.y.toDp() } }
+        // Destaque pelos limites visuais do menu, ja com a entrada
+        // animada: arrastar durante a subida destaca a opcao que
+        // esta debaixo do dedo, nao a posicao final dela.
+        val menuPNow = menuProgress.value
+        val menuScaleNow = (0.92f + 0.08f * menuPNow) *
+            (1f - 0.06f * closingProgress)
+        val menuTranslateXNow = (if (flip) 14f else -14f) *
+            (1f - menuPNow) * fit
+        val visualMenuLeft = menuLeft + menuTranslateXNow.dp +
+            menuW * (1f - menuScaleNow) / 2
+        val visualMenuTop = groupTop + (10f * closingProgress).dp +
+            (itemH * actions.size) * (1f - menuScaleNow) / 2
+        val visualMenuW = menuW * menuScaleNow
+        val visualItemH = itemH * menuScaleNow
+        // Opcao debaixo do dedo, mesmo depois de soltar: e ela que
+        // decide a execucao na soltura. So conta depois que o dedo
+        // arrastou de verdade (dragArmed): o menu nascendo debaixo
+        // do dedo parado nao destaca opcao nenhuma, e soltar sem
+        // arrastar mantem o menu aberto sem executar nada. O
+        // destaque visual so fica enquanto o dedo esta encostado
+        // ou o menu esta saindo.
+        val pointed = if (FloatingPressState.dragArmed &&
+            pointerX != null && pointerY != null
+        ) {
+            actions.indices.firstOrNull { index ->
+                pointerX >= visualMenuLeft &&
+                    pointerX <= visualMenuLeft + visualMenuW &&
+                    pointerY >= visualMenuTop + visualItemH * index &&
+                    pointerY <= visualMenuTop + visualItemH * (index + 1)
+            } ?: -1
+        } else -1
+        val highlighted = if (FloatingPressState.gestureActive || closing) {
+            pointed
+        } else -1
+
+        // Soltou o dedo depois de segurar: sobre uma opcao executa,
+        // fora de todas mantem o menu aberto para tocar.
+        LaunchedEffect(FloatingPressState.releaseSerial, pointed) {
+            val serial = FloatingPressState.releaseSerial
+            if (serial > FloatingPressState.releaseBaseSerial &&
+                serial > FloatingPressState.consumedReleaseSerial
+            ) {
+                FloatingPressState.markReleaseConsumed(serial)
+                if (pointed >= 0) {
+                    closeThen(actions[pointed].onClick)
+                }
+            }
+        }
+
+        Box(
+            modifier = Modifier.fillMaxSize()
+                .background(Color(0xFF08090E).copy(alpha = 0.34f * backdropAlpha))
+                .tap { closeThen(onDismiss) }
+        )
+
+        val menuBg = if (ThemeState.light) {
+            Color(0xFFFAFAFC).copy(alpha = 0.92f)
+        } else {
+            Color(0xFF26262C).copy(alpha = 0.92f)
+        }
+        val cardP = cardProgress.value
+        val cardAlpha = (if (cardP < 0.58f) cardP / 0.58f else 1f)
+            .coerceIn(0f, 1f) * (1f - closingProgress)
+        val cardTranslateY = (
+            if (cardP < 0.58f) floatLerp(16f, -5f, cardP / 0.58f)
+            else floatLerp(-5f, 0f, (cardP - 0.58f) / 0.42f)
+            ) * fit + 10f * closingProgress
+        val cardScale = (
+            if (cardP < 0.58f) floatLerp(0.86f, 1.025f, cardP / 0.58f)
+            else floatLerp(1.025f, 1f, (cardP - 0.58f) / 0.42f)
+            ) * (1f - 0.06f * closingProgress)
+        val menuP = menuProgress.value
+        val menuAlpha = menuP.coerceIn(0f, 1f) * (1f - closingProgress)
+        val menuTranslateX = (if (flip) 14f else -14f) * (1f - menuP) * fit
+        val menuTranslateY = 10f * closingProgress
+        val menuScale = (0.92f + 0.08f * menuP) * (1f - 0.06f * closingProgress)
+
+        val cardContent: @Composable () -> Unit = {
+            Column(
+                modifier = Modifier.width(cardW)
+                    .graphicsLayer {
+                        alpha = cardAlpha
+                        translationY = cardTranslateY * density.density
+                        scaleX = cardScale
+                        scaleY = cardScale
+                    }
+                    .shadow(28.dp * fit, RoundedCornerShape(24.dp * fit), clip = false)
+                    .clip(RoundedCornerShape(24.dp * fit))
+                    .background(menuBg)
+                    .border(
+                        1.dp, Color.White.copy(alpha = 0.16f),
+                        RoundedCornerShape(24.dp * fit)
+                    )
+                    .tap { }
+                    .padding(12.dp * fit)
+            ) {
+                preview.image(
+                    Modifier.fillMaxWidth().aspectRatio(1f).clip(
+                        if (preview.circular) CircleShape
+                        else RoundedCornerShape(16.dp * fit)
+                    )
+                )
+                Text(
+                    preview.title, color = ThemeState.colors.text,
+                    fontSize = (16.5f * fit).sp, lineHeight = (20f * fit).sp,
+                    fontWeight = FontWeight.Bold, letterSpacing = (-0.25).sp,
+                    fontFamily = EmeryFont, maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(top = 12.dp * fit)
+                )
+                Text(
+                    preview.subtitle, color = ThemeState.colors.muted,
+                    fontSize = (13.5f * fit).sp, lineHeight = (17.5f * fit).sp,
+                    fontWeight = FontWeight.Medium, fontFamily = EmeryFont,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(top = 3.dp * fit)
+                )
+                Box(
+                    modifier = Modifier.fillMaxWidth()
+                        .padding(top = 9.dp * fit)
+                        .height(1.dp)
+                        .background(ThemeState.colors.line)
+                )
+                Text(
+                    preview.meta, color = ThemeState.colors.muted,
+                    fontSize = (12.5f * fit).sp, lineHeight = (16f * fit).sp,
+                    fontWeight = FontWeight.SemiBold, fontFamily = EmeryFont,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(top = 9.dp * fit)
+                )
+            }
+        }
+
+        val menuContent: @Composable () -> Unit = {
+            Column(
+                modifier = Modifier.width(menuW)
+                    .graphicsLayer {
+                        alpha = menuAlpha
+                        translationX = menuTranslateX * density.density
+                        translationY = menuTranslateY * density.density
+                        scaleX = menuScale
+                        scaleY = menuScale
+                    }
+                    .shadow(28.dp * fit, RoundedCornerShape(20.dp * fit), clip = false)
+                    .clip(RoundedCornerShape(20.dp * fit))
+                    .background(menuBg)
+                    .border(
+                        1.dp, Color.White.copy(alpha = 0.16f),
+                        RoundedCornerShape(20.dp * fit)
+                    )
+                    .tap { }
+            ) {
+                actions.forEachIndexed { index, action ->
+                    val itemBg by animateColorAsState(
+                        if (index == highlighted) {
+                            TintState.accent.copy(alpha = 0.13f)
+                        } else Color.Transparent,
+                        tween(120),
+                        label = "flutuante-destaque"
+                    )
+                    Box(
+                        modifier = Modifier.fillMaxWidth().height(itemH)
+                            .background(itemBg)
+                            .tap { closeThen(action.onClick) }
+                            .padding(
+                                horizontal = (if (action.label.length > 18) 14.dp else 16.dp) * fit
+                            )
+                    ) {
+                        if (index > 0) {
+                            Box(
+                                modifier = Modifier.align(Alignment.TopCenter)
+                                    .fillMaxWidth().height(1.dp)
+                                    .background(ThemeState.colors.line)
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxSize(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                action.label, color = ThemeState.colors.text,
+                                fontSize = ((if (action.label.length > 18) 13.8f else 15f) * fit).sp,
+                                fontWeight = FontWeight.SemiBold,
+                                letterSpacing = (-0.15).sp,
+                                fontFamily = EmeryFont, maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                                    .padding(end = 10.dp * fit)
+                            )
+                            LineIcon(
+                                action.icon, ThemeState.colors.text,
+                                Modifier.size(20.dp * fit), 1.8f
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        Row(
+            modifier = Modifier.offset(x = groupLeft, y = groupTop)
+                .width(groupW).height(groupH),
+            horizontalArrangement = Arrangement.spacedBy(gap),
+            verticalAlignment = Alignment.Top
+        ) {
+            if (flip) {
+                menuContent()
+                cardContent()
+            } else {
+                cardContent()
+                menuContent()
+            }
+        }
+    }
+}
+
+/** Escolher playlist para um bloco inteiro: cada linha diz quantas
+ *  faixas ja estao la, e ao escolher entram so as que faltam. */
+@Composable
+internal fun BlockPlaylistPickerSheet(
+    title: String,
+    subtitle: String,
+    headerImage: @Composable () -> Unit,
+    songIds: List<Long>,
+    playlists: List<UserPlaylist>,
+    onDismiss: () -> Unit,
+    onNew: () -> Unit,
+    onPick: (UserPlaylist) -> Unit
+) {
+    BottomSheet(onDismiss, scrollable = true) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            headerImage()
+            Column(modifier = Modifier.padding(start = 12.dp)) {
+                Text(title, color = ThemeState.colors.text, fontSize = 15.sp, fontWeight = FontWeight.Bold,
+                    fontFamily = EmeryFont, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(subtitle, color = ThemeState.colors.muted, fontSize = 13.sp, fontWeight = FontWeight.Medium,
+                    fontFamily = EmeryFont, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+        Spacer(Modifier.height(18.dp))
+        SheetTitle("Adicionar à playlist")
+        Spacer(Modifier.height(8.dp))
+        SheetItem(LineIcons.plus, "Nova playlist") { onNew() }
+        playlists.forEach { pl ->
+            val already = songIds.count { it in pl.songIds }
+            SheetItem(
+                LineIcons.listPlay, pl.name,
+                when {
+                    already == 0 ->
+                        if (pl.songIds.size == 1) "1 música" else "${pl.songIds.size} músicas"
+                    already == songIds.size -> "Já estão aqui"
+                    else -> "$already de ${songIds.size} já estão"
+                }
+            ) { onPick(pl) }
+        }
+    }
+}
+
 /** Fila atual, igual ao YouTube Music e ao Apple Music: as que ja
  *  passaram visiveis acima, apagadas, a atual em destaque e as
  *  proximas abaixo. Tocar numa anterior ou numa seguinte toca a
@@ -388,6 +900,9 @@ internal fun QueueSheet(
     queue: List<Song>,
     currentId: Long,
     repeatMode: Int,
+    shuffle: Boolean = false,
+    onShuffle: () -> Unit = {},
+    onRepeat: () -> Unit = {},
     onDismiss: () -> Unit,
     onJump: (Song) -> Unit,
     onRemove: (Song) -> Unit,
@@ -498,6 +1013,47 @@ internal fun QueueSheet(
             fontWeight = FontWeight.Medium, fontFamily = EmeryFont,
             modifier = Modifier.padding(top = 5.dp, bottom = 10.dp)
         )
+        // Aleatorio e Repetir no topo da fila, como no A seguir do
+        // Apple Music da previa: no tema classico eles nao moram no
+        // reprodutor, entao a fila e o caminho deles nos dois temas.
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            listOf(
+                Triple(LineIcons.shuffle, "Aleatório", shuffle),
+                Triple(
+                    LineIcons.repeat,
+                    if (repeatMode == Player.REPEAT_MODE_ONE) "Repetir 1" else "Repetir",
+                    repeatMode != Player.REPEAT_MODE_OFF
+                )
+            ).forEach { (icon, label, active) ->
+                Row(
+                    modifier = Modifier.weight(1f).clip(RoundedCornerShape(14.dp))
+                        .background(
+                            if (active) TintState.accent
+                            else ThemeState.colors.surface2
+                        )
+                        .tap { if (label.startsWith("Aleat")) onShuffle() else onRepeat() }
+                        .padding(vertical = 11.dp),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    LineIcon(
+                        icon,
+                        if (active) Color.White else ThemeState.colors.muted,
+                        Modifier.size(17.dp), 1.7f
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        label,
+                        color = if (active) Color.White else ThemeState.colors.muted,
+                        fontSize = 14.sp, fontWeight = FontWeight.Bold,
+                        fontFamily = EmeryFont
+                    )
+                }
+            }
+        }
         LazyColumn(
             state = listState,
             userScrollEnabled = dragId == null,
