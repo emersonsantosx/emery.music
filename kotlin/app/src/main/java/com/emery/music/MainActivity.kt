@@ -242,6 +242,11 @@ private fun lerpColors(a: EmeryColors, b: EmeryColors, t: Float) = EmeryColors(
 private object LayoutState {
     var topPad by mutableStateOf(104.dp)
     var bottomPad by mutableStateOf(92.dp)
+    // Altura reservada para o titulo fixo da aba. Com a busca
+    // aberta o titulo some, entao a reserva some junto: sem isso
+    // as listas guardavam 92dp de um titulo invisivel e abria um
+    // vao enorme entre a barra de pesquisa e o conteudo.
+    var fixedBlock by mutableStateOf(92.dp)
     // Forca do veu longo do topo, guiada pela rolagem da tela atual:
     // zero em repouso, para a primeira fileira nascer inteira e o
     // titulo legivel, e cheia ao rolar, para os cartoes derreterem
@@ -1463,7 +1468,7 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
         val topPad by animateDpAsState(
             targetValue = when {
                 detail is Detail.Artist || detail is Detail.Album -> 0.dp
-                searchOpen -> 168.dp
+                searchOpen -> 156.dp
                 else -> 104.dp
             },
             animationSpec = spring(dampingRatio = 0.9f, stiffness = 320f), label = "respiro-topo"
@@ -1472,8 +1477,17 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
             targetValue = if (currentSong != null && !miniClosed) 156.dp else 82.dp,
             animationSpec = spring(dampingRatio = 0.9f, stiffness = 320f), label = "respiro-base"
         )
+        val fixedBlock by animateDpAsState(
+            targetValue = when {
+                fixedTitle == null -> 0.dp
+                fixedTitle.greeting -> FixedGreetingBlock
+                else -> FixedTitleBlock
+            },
+            animationSpec = spring(dampingRatio = 0.9f, stiffness = 320f), label = "respiro-titulo"
+        )
         LayoutState.topPad = topPad
         LayoutState.bottomPad = bottomPad
+        LayoutState.fixedBlock = fixedBlock
         // Sem padding no conteiner: padding recortava a lista com corte
         // seco em cima e embaixo, e sobrava faixa branca acima da barra.
         // Agora o conteudo rola por baixo do cabecalho e da barra, com
@@ -1905,7 +1919,7 @@ private fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                 currentId = pb.currentId,
                 repeatMode = pb.repeat,
                 onDismiss = { queueOpen = false },
-                onJump = { song -> queueOpen = false; playNow(song) },
+                onJump = { song -> playNow(song) },
                 onRemove = { removeFromQueue(it) },
                 onClear = { clearUpcoming() },
                 onMove = { from, to -> moveInQueue(from, to) }
@@ -2068,9 +2082,10 @@ private fun Header(searchOpen: Boolean = false, settingsOpen: Boolean = false, o
     ) {
         Text(
             buildAnnotatedString {
-                withStyle(SpanStyle(color = ThemeState.colors.text, fontWeight = FontWeight.Light)) { append("eme") }
-                withStyle(SpanStyle(color = Blue, fontWeight = FontWeight.Medium)) { append("ry") }
-                withStyle(SpanStyle(color = if (ThemeState.light) Color.Black else Color.White, fontWeight = FontWeight.Medium)) { append(".") }
+                // Nome do aplicativo: e. music, e com o ponto azul
+                // como no icone, music apagado.
+                withStyle(SpanStyle(color = ThemeState.colors.text, fontWeight = FontWeight.Medium)) { append("e") }
+                withStyle(SpanStyle(color = Blue, fontWeight = FontWeight.Medium)) { append(".") }
                 withStyle(SpanStyle(color = ThemeState.colors.muted, fontWeight = FontWeight.Light, fontSize = 21.sp)) { append(" music") }
             },
             fontSize = 26.sp, lineHeight = 32.sp, letterSpacing = (-0.91).sp, fontFamily = EmeryFont,
@@ -2316,13 +2331,16 @@ private fun SettingsScreen(
                 ) {
                     Text(
                         buildAnnotatedString {
-                            withStyle(SpanStyle(color = c.text, fontWeight = FontWeight.Medium)) { append("e") }
-                            withStyle(SpanStyle(color = Blue, fontWeight = FontWeight.Medium)) { append(".") }
-                            withStyle(SpanStyle(color = c.muted, fontWeight = FontWeight.Light, fontSize = 21.sp)) { append(" music") }
+                            // Sobre mostra so a marca: emery. no
+                            // desenho aprovado, eme leve, ry azul e
+                            // o ponto preto no claro, branco no escuro.
+                            withStyle(SpanStyle(color = c.text, fontWeight = FontWeight.Light)) { append("eme") }
+                            withStyle(SpanStyle(color = Blue, fontWeight = FontWeight.Medium)) { append("ry") }
+                            withStyle(SpanStyle(color = if (ThemeState.light) Color.Black else Color.White, fontWeight = FontWeight.Medium)) { append(".") }
                         },
                         fontSize = 34.sp, letterSpacing = (-1.19).sp, fontFamily = EmeryFont
                     )
-                    Text("Versão 0.3.40", color = c.muted, fontSize = 13.5.sp, fontWeight = FontWeight.Medium, fontFamily = EmeryFont, modifier = Modifier.padding(top = 10.dp))
+                    Text("Versão 0.3.41", color = c.muted, fontSize = 13.5.sp, fontWeight = FontWeight.Medium, fontFamily = EmeryFont, modifier = Modifier.padding(top = 10.dp))
                 }
             }
         }
@@ -2826,7 +2844,7 @@ private fun SongList(
         modifier = Modifier.fillMaxSize(),
         // Titulo e contagem fixos no cabecalho, respiro reservado;
         // Tocar e Aleatorio rolam e derretem no veu como o resto.
-        contentPadding = PaddingValues(top = LayoutState.topPad + FixedTitleBlock, bottom = LayoutState.bottomPad + 18.dp)
+        contentPadding = PaddingValues(top = LayoutState.topPad + LayoutState.fixedBlock, bottom = LayoutState.bottomPad + 18.dp)
     ) {
         item {
             if (onPlayAll != null && onShuffle != null && songs.isNotEmpty()) {
@@ -3126,7 +3144,7 @@ private fun HomeScreen(
         state = topVeilState,
         modifier = Modifier.fillMaxSize(),
         // Saudacao fixa no cabecalho, respiro dela reservado aqui.
-        contentPadding = PaddingValues(top = LayoutState.topPad + FixedGreetingBlock, bottom = LayoutState.bottomPad + 18.dp)
+        contentPadding = PaddingValues(top = LayoutState.topPad + LayoutState.fixedBlock, bottom = LayoutState.bottomPad + 18.dp)
     ) {
         item {
             // Tocadas recentemente do aprovado: grade de 4 capas que
@@ -3325,7 +3343,7 @@ private fun AlbumsScreen(songs: List<Song>, onAlbum: (String) -> Unit) {
         state = gridState,
         columns = GridCells.Fixed(2),
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = LayoutState.topPad + FixedTitleBlock + 22.dp, bottom = LayoutState.bottomPad + 20.dp),
+        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = LayoutState.topPad + LayoutState.fixedBlock + 22.dp, bottom = LayoutState.bottomPad + 20.dp),
         horizontalArrangement = Arrangement.spacedBy(16.dp),
         verticalArrangement = Arrangement.spacedBy(22.dp)
     ) {
@@ -3359,7 +3377,7 @@ private fun ArtistsScreen(songs: List<Song>, onArtist: (String) -> Unit) {
         state = gridState,
         columns = GridCells.Fixed(2),
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = LayoutState.topPad + FixedTitleBlock + 22.dp, bottom = LayoutState.bottomPad + 20.dp),
+        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = LayoutState.topPad + LayoutState.fixedBlock + 22.dp, bottom = LayoutState.bottomPad + 20.dp),
         horizontalArrangement = Arrangement.spacedBy(16.dp),
         verticalArrangement = Arrangement.spacedBy(22.dp)
     ) {
@@ -3391,7 +3409,7 @@ private fun GenresScreen(songs: List<Song>, onGenre: (String) -> Unit) {
         state = topVeilState,
         modifier = Modifier.fillMaxSize(),
         // Titulo e contagem fixos no cabecalho, respiro reservado.
-        contentPadding = PaddingValues(top = LayoutState.topPad + FixedTitleBlock, bottom = LayoutState.bottomPad + 18.dp)
+        contentPadding = PaddingValues(top = LayoutState.topPad + LayoutState.fixedBlock, bottom = LayoutState.bottomPad + 18.dp)
     ) {
         items(genres, key = { it.key }) { (genre, genreSongs) ->
             Row(
@@ -3993,6 +4011,12 @@ private fun PlaylistScreen(
 private fun BottomSheet(onDismiss: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
     var shown by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { shown = true }
+    // Arrastar para baixo pela pegada fecha, como nos players de
+    // referencia; soltar antes do limite volta com mola. Tocar
+    // fora tambem fecha. Nada mais fecha a folha sozinho.
+    var dragY by remember { mutableFloatStateOf(0f) }
+    val sheetScope = rememberCoroutineScope()
+    val dismissPx = with(LocalDensity.current) { 90.dp.toPx() }
     val alpha by animateFloatAsState(if (shown) 1f else 0f, tween(280), label = "folha-veu")
     Box(modifier = Modifier.fillMaxSize()) {
         Box(
@@ -4007,17 +4031,47 @@ private fun BottomSheet(onDismiss: () -> Unit, content: @Composable ColumnScope.
         ) {
             Column(
                 modifier = Modifier.fillMaxWidth()
+                    .graphicsLayer { translationY = dragY }
                     .clip(RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp))
                     .background(lerp(ThemeState.colors.bg2, TintState.deep, if (TintState.active) 0.10f else 0f))
                     .navigationBarsPadding()
                     .padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 20.dp)
             ) {
                 Box(
-                    modifier = Modifier.align(Alignment.CenterHorizontally)
-                        .size(width = 40.dp, height = 4.5.dp).clip(RoundedCornerShape(999.dp))
-                        .background(ThemeState.colors.surface2)
-                )
-                Spacer(Modifier.height(16.dp))
+                    modifier = Modifier.fillMaxWidth().height(28.dp)
+                        .pointerInput(Unit) {
+                            detectVerticalDragGestures(
+                                onDragEnd = {
+                                    if (dragY > dismissPx) onDismiss()
+                                    else sheetScope.launch {
+                                        animate(dragY, 0f, 0f,
+                                            spring(dampingRatio = 0.86f, stiffness = 520f)) { v, _ ->
+                                            dragY = v
+                                        }
+                                    }
+                                },
+                                onDragCancel = {
+                                    sheetScope.launch {
+                                        animate(dragY, 0f, 0f,
+                                            spring(dampingRatio = 0.86f, stiffness = 520f)) { v, _ ->
+                                            dragY = v
+                                        }
+                                    }
+                                }
+                            ) { change, dragAmount ->
+                                change.consume()
+                                dragY = (dragY + dragAmount).coerceAtLeast(0f)
+                            }
+                        },
+                    contentAlignment = Alignment.TopCenter
+                ) {
+                    Box(
+                        modifier = Modifier.size(width = 40.dp, height = 4.5.dp)
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(ThemeState.colors.surface2)
+                    )
+                }
+                Spacer(Modifier.height(4.dp))
                 content()
             }
         }
@@ -4123,12 +4177,12 @@ private fun SongOptionsSheet(
     }
 }
 
-/** Fila atual, igual ao YouTube Music e ao Apple Music: a atual
- *  em destaque no topo e so as proximas abaixo. Depois que uma
- *  musica passa ela some da folha, as anteriores nao ficam na
- *  lista. O historico continua na fila fisica, entao voltar para
- *  a anterior pelo botao de voltar segue funcionando. Arrastar
- *  pela pegada reordena com a linha inteira acompanhando o dedo,
+/** Fila atual, igual ao YouTube Music e ao Apple Music: as que ja
+ *  passaram visiveis acima, apagadas, a atual em destaque e as
+ *  proximas abaixo. Tocar numa anterior ou numa seguinte toca a
+ *  musica e a folha continua aberta, quem fecha e o usuario,
+ *  arrastando para baixo ou tocando fora. Arrastar pela pegada
+ *  reordena as proximas com a linha inteira acompanhando o dedo,
  *  as vizinhas abrindo espaco animadas, o xis remove e Limpar a
  *  seguir esvazia o resto. */
 @Composable
@@ -4143,15 +4197,17 @@ private fun QueueSheet(
     onMove: (Int, Int) -> Unit
 ) {
     val currentIndex = queue.indexOfFirst { it.id == currentId }
-    val current = queue.getOrNull(currentIndex)
-    // So o que vem depois da atual: passada a musica, ela sai da
-    // folha na mesma hora, sem historico ocupando a lista.
+    // A fila inteira na folha: anteriores acima da atual, como nos
+    // players de referencia. A contagem do cabecalho continua
+    // sendo so o que vem depois desta.
     val upcoming = if (currentIndex >= 0) queue.drop(currentIndex + 1) else emptyList()
     var dragId by remember { mutableStateOf<Long?>(null) }
     var dragOffset by remember { mutableFloatStateOf(0f) }
     var overscroll by remember { mutableFloatStateOf(0f) }
     val rowHeight = 62.dp
-    val listState = rememberLazyListState()
+    val listState = rememberLazyListState(
+        initialFirstVisibleItemIndex = (currentIndex - 1).coerceAtLeast(0)
+    )
     var viewportHeightPx by remember { mutableIntStateOf(0) }
     val scope = rememberCoroutineScope()
     val haptic = LocalHapticFeedback.current
@@ -4204,14 +4260,17 @@ private fun QueueSheet(
         }
     }
 
-    // A musica virou com a folha aberta: a que passou some da
-    // lista e as proximas voltam ao topo, atual em destaque.
-    // Se era justamente a arrastada, o arrasto encerra limpo.
+    // A musica virou com a folha aberta, ou ele tocou numa da
+    // fila: a folha continua aberta e a lista acompanha, com a
+    // anterior visivel acima da atual em destaque. Se era
+    // justamente a arrastada, o arrasto encerra limpo.
     LaunchedEffect(currentId) {
         if (dragId == currentId) {
             settleJob?.cancel(); dragId = null; dragOffset = 0f; overscroll = 0f
         }
-        if (dragId == null && upcoming.isNotEmpty()) listState.scrollToItem(0)
+        if (dragId == null && currentIndex >= 0) {
+            listState.animateScrollToItem((currentIndex - 1).coerceAtLeast(0))
+        }
     }
 
     // Soltar assenta a linha no lugar com mola, sem corte seco.
@@ -4241,23 +4300,23 @@ private fun QueueSheet(
             fontWeight = FontWeight.Medium, fontFamily = EmeryFont,
             modifier = Modifier.padding(top = 5.dp, bottom = 10.dp)
         )
-        if (current != null) {
-            QueueRow(current, current = true, dragging = false, dragOffset = 0f,
-                onTap = {}, onRemove = null, dragModifier = Modifier)
-        }
         LazyColumn(
             state = listState,
             userScrollEnabled = dragId == null,
             modifier = Modifier.fillMaxWidth().heightIn(max = 434.dp)
                 .onSizeChanged { viewportHeightPx = it.height }
         ) {
-            items(upcoming, key = { it.id }) { song ->
+            itemsIndexed(queue, key = { _, song -> song.id }) { index, song ->
+                val isCurrent = index == currentIndex
+                val isPrevious = currentIndex >= 0 && index in 0 until currentIndex
                 val dragging = dragId == song.id
                 QueueRow(
-                    song, current = false, dragging = dragging,
+                    song, current = isCurrent, previous = isPrevious,
+                    dragging = dragging,
                     dragOffset = if (dragging) dragOffset else 0f,
                     onTap = { onJump(song) },
-                    onRemove = { onRemove(song) },
+                    onRemove = if (isCurrent || isPrevious) null
+                        else ({ onRemove(song) }),
                     // Vizinhas abrem espaco animadas; a arrastada
                     // nao anima o lugar, quem manda nela e o dedo.
                     itemModifier = Modifier
@@ -4283,8 +4342,7 @@ private fun QueueSheet(
                             // Borda da lista: rola sozinha na
                             // direcao do dedo, velocidade pela
                             // proximidade da borda.
-                            val pos = liveQueue.drop(liveCurrentIndex + 1)
-                                .indexOfFirst { it.id == song.id }
+                            val pos = liveQueue.indexOfFirst { it.id == song.id }
                             overscroll = if (pos < 0 || viewportHeightPx == 0) 0f else {
                                 val top = (pos - listState.firstVisibleItemIndex) * rowPx -
                                     listState.firstVisibleItemScrollOffset + dragOffset
@@ -4323,6 +4381,7 @@ private fun QueueSheet(
 private fun QueueRow(
     song: Song,
     current: Boolean,
+    previous: Boolean = false,
     dragging: Boolean,
     dragOffset: Float,
     onTap: () -> Unit,
@@ -4333,6 +4392,9 @@ private fun QueueRow(
     Row(
         modifier = itemModifier.fillMaxWidth().height(62.dp)
             .graphicsLayer {
+                // Ja passou: apagada, como nos players de
+                // referencia, mas continua tocavel na fila.
+                alpha = if (previous) 0.45f else 1f
                 translationY = dragOffset
                 // Levantada sobre as vizinhas, altura inteira,
                 // sombra curta que nao vaza nem espreme a linha.
@@ -4373,13 +4435,13 @@ private fun QueueRow(
             formatDuration(song.durationMs), color = ThemeState.colors.faint,
             fontSize = 13.sp, fontWeight = FontWeight.SemiBold, fontFamily = EmeryFont
         )
-        if (!current) {
+        if (!current && onRemove != null) {
             Box(
                 modifier = Modifier.size(width = 36.dp, height = 44.dp)
                     .then(dragModifier),
                 contentAlignment = Alignment.Center
             ) { LineIcon(LineIcons.grip, ThemeState.colors.faint, Modifier.size(19.dp), 1.8f) }
-            if (onRemove != null) Box(
+            Box(
                 modifier = Modifier.size(width = 36.dp, height = 44.dp)
                     .clip(CircleShape).tap { onRemove() },
                 contentAlignment = Alignment.Center
