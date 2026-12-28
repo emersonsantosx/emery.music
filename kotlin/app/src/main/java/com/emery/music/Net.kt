@@ -19,7 +19,7 @@ import java.security.MessageDigest
 private class HttpResult(val body: String?, val responded: Boolean)
 
 private fun httpGet(
-    url: String, userAgent: String = "emery-music/0.3.51 (Android)"
+    url: String, userAgent: String = "emery-music/0.3.52 (Android)"
 ): HttpResult = try {
     val conn = URL(url).openConnection() as HttpURLConnection
     conn.connectTimeout = 10000
@@ -195,7 +195,7 @@ private fun downloadPhoto(
     val conn = URL(url).openConnection() as HttpURLConnection
     conn.connectTimeout = 10000
     conn.readTimeout = 20000
-    conn.setRequestProperty("User-Agent", "emery-music/0.3.51 (Android)")
+    conn.setRequestProperty("User-Agent", "emery-music/0.3.52 (Android)")
     val tmp = File(file.parentFile, file.name + ".tmp")
     conn.inputStream.use { input -> tmp.outputStream().use { input.copyTo(it) } }
     if (tmp.length() <= 8000) { tmp.delete(); return null }

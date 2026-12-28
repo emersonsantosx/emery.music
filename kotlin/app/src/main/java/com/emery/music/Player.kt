@@ -770,7 +770,7 @@ internal fun PlayerScreen(
                     )
                 } else {
                 var seeking by remember(song.id) { mutableStateOf<Float?>(null) }
-                var showTotal by remember(song.id) { mutableStateOf(false) }
+                var showTotal by remember(song.id) { mutableStateOf(true) }
                 val durationMs = if (pb.durationMs > 0) pb.durationMs else song.durationMs
                 val progress = seeking ?: if (durationMs > 0) {
                     (pb.positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
@@ -828,7 +828,7 @@ internal fun PlayerScreen(
                 Row(modifier = Modifier.fillMaxWidth()) {
                     Text(formatDuration((progress * durationMs).toLong()), color = Color.White.copy(alpha = 0.78f), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                     Spacer(Modifier.weight(1f))
-                    // Toque alterna restante e total, como no YouTube,
+                    // Padrao e a minutagem total. Toque alterna total e restante,
                     // sem ocultar controles: o toque fica na minutagem.
                     Text(
                         if (showTotal) formatDuration(durationMs)
@@ -1553,8 +1553,8 @@ internal fun ClassicSkip(next: Boolean, modifier: Modifier = Modifier) {
 /**
  * Progresso do classico: trilha de 6dp e bolinha de 15dp que
  * engrossam para 12dp e 21dp ao arrastar, tempos crescendo junto,
- * como no Apple Music da previa. Toque no tempo restante alterna
- * para o total, igual ao moderno.
+ * como no Apple Music da previa. Padrao e a minutagem total,
+ * toque alterna para o restante, igual ao moderno.
  */
 @Composable
 internal fun ClassicSeekBar(
@@ -1565,7 +1565,7 @@ internal fun ClassicSeekBar(
     onSeek: (Long) -> Unit
 ) {
     var seeking by remember(song.id) { mutableStateOf<Float?>(null) }
-    var showTotal by remember(song.id) { mutableStateOf(false) }
+    var showTotal by remember(song.id) { mutableStateOf(true) }
     val durationMs = if (pb.durationMs > 0) pb.durationMs else song.durationMs
     val progress = seeking ?: if (durationMs > 0) {
         (pb.positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)

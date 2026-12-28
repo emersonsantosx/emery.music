@@ -649,7 +649,7 @@ internal fun CarModeScreen(
                     .graphicsLayer { translationY = (1f - controlsAlpha) * 16f }
             ) {
                 var seeking by remember(song.id) { mutableStateOf<Float?>(null) }
-                var showTotal by remember(song.id) { mutableStateOf(false) }
+                var showTotal by remember(song.id) { mutableStateOf(true) }
                 val durationMs = if (pb.durationMs > 0) pb.durationMs else song.durationMs
                 val progress = seeking ?: if (durationMs > 0) {
                     (pb.positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
