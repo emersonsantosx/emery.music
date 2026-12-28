@@ -4152,6 +4152,7 @@ private fun QueueSheet(
     var overscroll by remember { mutableFloatStateOf(0f) }
     val rowHeight = 62.dp
     val listState = rememberLazyListState()
+    var viewportHeightPx by remember { mutableIntStateOf(0) }
     val scope = rememberCoroutineScope()
     val haptic = LocalHapticFeedback.current
     var settleJob by remember { mutableStateOf<Job?>(null) }
@@ -4218,7 +4219,7 @@ private fun QueueSheet(
         overscroll = 0f
         settleJob?.cancel()
         settleJob = scope.launch {
-            animate(dragOffset, 0f, spring(dampingRatio = 0.86f, stiffness = 520f)) { value, _ ->
+            animate(dragOffset, 0f, 0f, spring(dampingRatio = 0.86f, stiffness = 520f)) { value, _ ->
                 dragOffset = value
             }
             if (dragId == id) dragId = null
@@ -4248,6 +4249,7 @@ private fun QueueSheet(
             state = listState,
             userScrollEnabled = dragId == null,
             modifier = Modifier.fillMaxWidth().heightIn(max = 434.dp)
+                .onSizeChanged { viewportHeightPx = it.height }
         ) {
             items(upcoming, key = { it.id }) { song ->
                 val dragging = dragId == song.id
@@ -4281,12 +4283,13 @@ private fun QueueSheet(
                             // Borda da lista: rola sozinha na
                             // direcao do dedo, velocidade pela
                             // proximidade da borda.
-                            val info = listState.layoutInfo.visibleItemsInfo
-                                .firstOrNull { it.key == song.id }
-                            overscroll = if (info == null) 0f else {
-                                val top = info.offset + dragOffset
-                                val bottom = top + info.size
-                                val viewport = listState.layoutInfo.viewportSize.height
+                            val pos = liveQueue.drop(liveCurrentIndex + 1)
+                                .indexOfFirst { it.id == song.id }
+                            overscroll = if (pos < 0 || viewportHeightPx == 0) 0f else {
+                                val top = (pos - listState.firstVisibleItemIndex) * rowPx -
+                                    listState.firstVisibleItemScrollOffset + dragOffset
+                                val bottom = top + rowPx
+                                val viewport = viewportHeightPx.toFloat()
                                 val edge = rowPx * 0.75f
                                 when {
                                     bottom > viewport - edge && dragAmount > 0f ->
