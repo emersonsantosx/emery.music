@@ -214,7 +214,10 @@ internal fun AlbumScreen(
     onPlay: (List<Song>, Song, Boolean?) -> Unit,
     onArtist: (String) -> Unit,
     onMore: ((Song) -> Unit)? = null,
-    onArtistOptions: (String) -> Unit = {}
+    onArtistOptions: (String) -> Unit = {},
+    // Rolagem guardada na pilha do App, para voltar do artista
+    // aberto daqui onde estava no album.
+    listState: LazyListState = rememberLazyListState()
 ) {
     val albumSongs = remember(songs, albumKey) {
         songs.filter { it.albumKey == albumKey }.sortedBy { it.track }
@@ -247,7 +250,6 @@ internal fun AlbumScreen(
     // atras dele para capa e faixas passarem por baixo sem ficar
     // legiveis atras do botao nem escondidas atras dele.
     val statusTop = with(LocalDensity.current) { WindowInsets.statusBars.getTop(this).toDp() }
-    val listState = rememberLazyListState()
     val scrolled by remember {
         derivedStateOf {
             listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 8
@@ -412,10 +414,11 @@ internal fun GenreScreen(
     onFavorite: (Song) -> Unit,
     onBack: () -> Unit,
     onPlay: (List<Song>, Song, Boolean?) -> Unit,
-    onMore: ((Song) -> Unit)? = null
+    onMore: ((Song) -> Unit)? = null,
+    listState: LazyListState = rememberLazyListState()
 ) {
     val genreSongs = remember(songs, name) { songs.filter { it.genre == name } }
-    val topVeilState = rememberLazyListState()
+    val topVeilState = listState
     ReportTopVeil(topVeilState)
     LazyColumn(
         state = topVeilState,
@@ -456,13 +459,14 @@ internal fun PlaylistScreen(
     onMore: (Song) -> Unit,
     onRemove: (Song) -> Unit,
     onRename: () -> Unit,
-    onDelete: () -> Unit
+    onDelete: () -> Unit,
+    listState: LazyListState = rememberLazyListState()
 ) {
     val playlistSongs = remember(songs, playlist.songIds) {
         val songsById = songs.associateBy { it.id }
         playlist.songIds.mapNotNull { id -> songsById[id] }
     }
-    val topVeilState = rememberLazyListState()
+    val topVeilState = listState
     ReportTopVeil(topVeilState)
     LazyColumn(
         state = topVeilState,

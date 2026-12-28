@@ -351,9 +351,11 @@ internal fun SongList(
     onShuffle: (() -> Unit)? = null,
     onMore: ((Song) -> Unit)? = null,
     sortLabel: String? = null,
-    onSort: (() -> Unit)? = null
+    onSort: (() -> Unit)? = null,
+    // Rolagem guardada no App, para voltar de uma pagina onde estava.
+    listState: LazyListState = rememberLazyListState()
 ) {
-    val topVeilState = rememberLazyListState()
+    val topVeilState = listState
     ReportTopVeil(topVeilState)
     LazyColumn(
         state = topVeilState,

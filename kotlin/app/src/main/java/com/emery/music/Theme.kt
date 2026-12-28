@@ -263,6 +263,12 @@ internal object LayoutState {
     // titulo legivel, e cheia ao rolar, para os cartoes derreterem
     // por baixo do cabecalho sem corte seco, como na previa aprovada.
     var topVeil by mutableFloatStateOf(0f)
+    // Quem mandou no veu por ultimo. Ao voltar para uma lista ja
+    // rolada, a tela que sai e a que entra trocam na mesma
+    // recomposicao: sem dono, o adeus da antiga podia zerar o veu
+    // depois de a nova ja ter avisado que esta rolada, e os
+    // cartoes passavam legiveis atras do titulo fixo.
+    var topVeilOwner: Any? = null
 }
 
 /** A tela que rola avisa o veu do topo: materializa nos primeiros
@@ -278,8 +284,18 @@ internal fun ReportTopVeil(state: LazyListState) {
             }
         }
     }
-    LaunchedEffect(fade) { LayoutState.topVeil = fade }
-    DisposableEffect(Unit) { onDispose { LayoutState.topVeil = 0f } }
+    LaunchedEffect(fade) {
+        LayoutState.topVeilOwner = state
+        LayoutState.topVeil = fade
+    }
+    DisposableEffect(state) {
+        onDispose {
+            if (LayoutState.topVeilOwner === state) {
+                LayoutState.topVeilOwner = null
+                LayoutState.topVeil = 0f
+            }
+        }
+    }
 }
 
 @Composable
@@ -293,8 +309,18 @@ internal fun ReportTopVeil(state: LazyGridState) {
             }
         }
     }
-    LaunchedEffect(fade) { LayoutState.topVeil = fade }
-    DisposableEffect(Unit) { onDispose { LayoutState.topVeil = 0f } }
+    LaunchedEffect(fade) {
+        LayoutState.topVeilOwner = state
+        LayoutState.topVeil = fade
+    }
+    DisposableEffect(state) {
+        onDispose {
+            if (LayoutState.topVeilOwner === state) {
+                LayoutState.topVeilOwner = null
+                LayoutState.topVeil = 0f
+            }
+        }
+    }
 }
 
 /** Titulo da aba e contagem fixos no cabecalho, acima do veu: ao

@@ -367,9 +367,11 @@ internal fun SearchScreen(
     onPlay: (Song) -> Unit,
     onMore: (Song) -> Unit,
     onArtistOptions: (String) -> Unit = {},
-    onAlbumOptions: (String) -> Unit = {}
+    onAlbumOptions: (String) -> Unit = {},
+    // Rolagem guardada no App, para voltar do artista ou do
+    // album aberto pela busca onde estava nos resultados.
+    listState: LazyListState = rememberLazyListState()
 ) {
-    val listState = rememberLazyListState()
     ReportTopVeil(listState)
     LazyColumn(
         state = listState,

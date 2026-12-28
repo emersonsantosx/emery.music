@@ -227,7 +227,12 @@ internal fun ArtistScreen(
     onPlay: (List<Song>, Song, Boolean?) -> Unit,
     onAlbum: (String) -> Unit,
     onMore: ((Song) -> Unit)? = null,
-    onAlbumOptions: (String) -> Unit = {}
+    onAlbumOptions: (String) -> Unit = {},
+    // Rolagem da pagina e da fileira de albuns guardadas na pilha
+    // do App: abrir um album e voltar encontra o artista onde
+    // estava, sem cair no topo.
+    listState: LazyListState = rememberLazyListState(),
+    albumsRowState: LazyListState = rememberLazyListState()
 ) {
     val context = LocalContext.current
     // Album mais novo primeiro; sem ano fica no fim. Faixas na ordem do disco.
@@ -281,7 +286,6 @@ internal fun ArtistScreen(
         lerp(c.bg, adjustedTint(it, light, deep = true), if (light) 0.16f else 0.34f)
     } ?: c.bg
     val page by animateColorAsState(target, tween(520), label = "fundo-artista")
-    val listState = rememberLazyListState()
     val scrolled by remember { derivedStateOf { listState.firstVisibleItemIndex > 0 } }
     val barAlpha by animateFloatAsState(if (scrolled) 1f else 0f, tween(220), label = "barra-artista")
 
@@ -377,6 +381,7 @@ internal fun ArtistScreen(
                 SectionHead("Álbuns")
                 Spacer(Modifier.height(12.dp))
                 LazyRow(
+                    state = albumsRowState,
                     contentPadding = PaddingValues(horizontal = 20.dp),
                     horizontalArrangement = Arrangement.spacedBy(14.dp)
                 ) {

@@ -215,7 +215,10 @@ internal fun SettingsScreen(
     onUseAll: () -> Unit = {},
     songCount: Int,
     onLyricSources: () -> Unit = {},
-    onCarMode: () -> Unit = {}
+    onCarMode: () -> Unit = {},
+    // Rolagem guardada na pilha do App, para voltar das fontes
+    // de letras onde estava nas configuracoes.
+    listState: LazyListState = rememberLazyListState()
 ) {
     var eqOpen by remember { mutableStateOf(false) }
     var crossfadeOpen by remember { mutableStateOf(false) }
@@ -233,7 +236,7 @@ internal fun SettingsScreen(
         onChanged()
     }
     val c = ThemeState.colors
-    val topVeilState = rememberLazyListState()
+    val topVeilState = listState
     ReportTopVeil(topVeilState)
     LazyColumn(
         state = topVeilState,
@@ -577,10 +580,11 @@ internal fun EmerySwitch(checked: Boolean, onChange: (Boolean) -> Unit) {
 internal fun LyricSourcesScreen(
     config: AppConfig,
     onChanged: () -> Unit,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    listState: LazyListState = rememberLazyListState()
 ) {
     val c = ThemeState.colors
-    val topVeilState = rememberLazyListState()
+    val topVeilState = listState
     ReportTopVeil(topVeilState)
     var dragId by remember { mutableStateOf<String?>(null) }
     var dragOffset by remember { mutableFloatStateOf(0f) }

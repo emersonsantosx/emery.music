@@ -250,7 +250,11 @@ internal fun HomeScreen(
     onAlbumOptions: (String) -> Unit = {},
     onArtistOptions: (String) -> Unit = {},
     // Segurar playlist do Inicio: id da playlist, nulo e Favoritas.
-    onPlaylistOptions: (Long?) -> Unit = {}
+    onPlaylistOptions: (Long?) -> Unit = {},
+    // Estado da rolagem mora no App: abrir artista, album ou
+    // playlist tira esta tela da composicao, e com o estado aqui
+    // dentro voltar caia no topo da pagina.
+    listState: LazyListState = rememberLazyListState()
 ) {
     val songsById = remember(songs) { songs.associateBy { it.id } }
     // Inicio aprovado: saudacao fina, secoes de 30dp, Musicas em lista,
@@ -282,7 +286,7 @@ internal fun HomeScreen(
         listOf("favoritas" to onFavorites) +
             playlists.map { "pl-${it.id}" to { onPlaylist(it.id) } }
     val playlistRows = playlistCards.chunked(2)
-    val topVeilState = rememberLazyListState()
+    val topVeilState = listState
     ReportTopVeil(topVeilState)
     // Cada fileira e um item proprio da lista: antes Albuns,
     // Artistas e Playlists moravam num item gigante so, e ao rolar

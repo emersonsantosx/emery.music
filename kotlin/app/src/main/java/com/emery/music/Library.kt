@@ -392,14 +392,15 @@ internal fun SortSheet(
 internal fun AlbumsScreen(
     songs: List<Song>, onAlbum: (String) -> Unit,
     sort: String = "titulo-az", onSort: () -> Unit = {},
-    onAlbumOptions: (String) -> Unit = {}
+    onAlbumOptions: (String) -> Unit = {},
+    // Rolagem guardada no App, para voltar do album onde estava.
+    gridState: LazyGridState = rememberLazyGridState()
 ) {
     val albums = remember(songs, sort) { sortAlbums(songs, sort) }
     // Grade em tela cheia rolando por baixo do cabecalho e do titulo
     // fixo: a primeira fileira nasce inteira com respiro abaixo da
     // contagem e derrete no veu longo ao rolar, sem corte seco e
     // sem o nome da aba sumir.
-    val gridState = rememberLazyGridState()
     ReportTopVeil(gridState)
     LazyVerticalGrid(
         state = gridState,
@@ -430,13 +431,14 @@ internal fun AlbumsScreen(
 internal fun ArtistsScreen(
     songs: List<Song>, onArtist: (String) -> Unit,
     sort: String = "nome-az", onSort: () -> Unit = {},
-    onArtistOptions: (String) -> Unit = {}
+    onArtistOptions: (String) -> Unit = {},
+    // Rolagem guardada no App, para voltar do artista onde estava.
+    gridState: LazyGridState = rememberLazyGridState()
 ) {
     val artists = remember(songs, sort) { sortArtists(songs, sort) }
     // Mesmo cuidado da aba Albuns: grade em tela cheia, titulo e
     // contagem fixos no cabecalho, primeira fileira inteira com
     // respiro e veu longo derretendo os cartoes ao rolar.
-    val gridState = rememberLazyGridState()
     ReportTopVeil(gridState)
     LazyVerticalGrid(
         state = gridState,
@@ -467,11 +469,15 @@ internal fun ArtistsScreen(
 }
 
 @Composable
-internal fun GenresScreen(songs: List<Song>, onGenre: (String) -> Unit, onGenreOptions: (String) -> Unit = {}) {
+internal fun GenresScreen(
+    songs: List<Song>, onGenre: (String) -> Unit, onGenreOptions: (String) -> Unit = {},
+    // Rolagem guardada no App, para voltar do genero onde estava.
+    listState: LazyListState = rememberLazyListState()
+) {
     val genres = remember(songs) {
         songs.groupBy { it.genre }.entries.sortedByDescending { it.value.size }
     }
-    val topVeilState = rememberLazyListState()
+    val topVeilState = listState
     ReportTopVeil(topVeilState)
     LazyColumn(
         state = topVeilState,

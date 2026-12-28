@@ -228,6 +228,13 @@ internal sealed interface Detail {
 
 internal data class UserPlaylist(val id: Long, val name: String, val songIds: List<Long>)
 
+/** Rolagem de uma pagina da pilha de detalhes: a lista da pagina
+ *  e, na pagina do artista, a fileira horizontal de albuns. */
+internal class DetailScrollState {
+    val list = LazyListState()
+    val albumsRow = LazyListState()
+}
+
 /** Bloco pressionado e segurado: album, artista, genero ou playlist
  *  inteiros, na ordem da pagina ou da lista de onde nasceu. */
 internal data class BlockTarget(
@@ -277,11 +284,42 @@ internal fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
     // volta um degrau de cada vez, nao fecha o aplicativo.
     var detailStack by remember { mutableStateOf<List<Detail>>(emptyList()) }
     val detail: Detail? = detailStack.lastOrNull()
-    fun pushDetail(d: Detail) { detailStack = detailStack + d }
-    fun popDetail() { detailStack = detailStack.dropLast(1) }
-    fun clearDetail() { detailStack = emptyList() }
+    // Rolagem de cada pagina da pilha, na mesma ordem dela: abrir
+    // um album de dentro do artista e voltar encontra o artista
+    // onde estava. Pagina nova nasce no topo e o estado morre
+    // junto com ela no voltar, sem reabrir pagina velha no meio.
+    var detailScrollStates by remember {
+        mutableStateOf<List<DetailScrollState>>(emptyList())
+    }
+    fun pushDetail(d: Detail) {
+        detailScrollStates = detailScrollStates + DetailScrollState()
+        detailStack = detailStack + d
+    }
+    fun popDetail() {
+        detailScrollStates = detailScrollStates.dropLast(1)
+        detailStack = detailStack.dropLast(1)
+    }
+    fun clearDetail() {
+        detailScrollStates = emptyList()
+        detailStack = emptyList()
+    }
     var searchOpen by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
+    // Rolagem de cada aba e da busca mora aqui, fora das telas:
+    // abrir artista, album, genero ou playlist, trocar de aba ou
+    // buscar tira a tela da composicao, e com o estado dentro
+    // dela voltar caia sempre no inicio da pagina. Aqui o estado
+    // sobrevive e cada lista volta exatamente onde estava.
+    val homeScrollState = rememberLazyListState()
+    val songsScrollState = rememberLazyListState()
+    val albumsGridState = rememberLazyGridState()
+    val artistsGridState = rememberLazyGridState()
+    val genresScrollState = rememberLazyListState()
+    val searchScrollState = rememberLazyListState()
+    // Reserva para a pagina do topo da pilha, que sempre tem o
+    // estado dela: so entra se a pilha e a rolagem desencontrarem.
+    val fallbackScrollState = rememberLazyListState()
+    val detailScrollState = detailScrollStates.lastOrNull()
     var playerOpen by remember { mutableStateOf(false) }
     var carOpen by remember { mutableStateOf(false) }
     // Estado da galeria do reprodutor mora fora dele: minimizar e
@@ -1266,6 +1304,22 @@ internal fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
             searchData = withContext(Dispatchers.Default) { buildSearch(searchIndex, query) }
         }
     }
+    // Texto novo, resultados novos desde o topo: sem isto a busca
+    // seguinte nascia na posicao da anterior, as vezes alem do
+    // fim da lista nova. Voltar de artista ou album aberto pela
+    // busca nao muda o texto, entao nao passa por aqui e a
+    // posicao nos resultados fica onde estava.
+    var lastSearchQuery by remember { mutableStateOf("") }
+    LaunchedEffect(query) {
+        if (query != lastSearchQuery) {
+            lastSearchQuery = query
+            if (searchScrollState.firstVisibleItemIndex > 0 ||
+                searchScrollState.firstVisibleItemScrollOffset > 0
+            ) {
+                searchScrollState.scrollToItem(0)
+            }
+        }
+    }
     val totalDuration = remember(songs) { formatTotalDuration(songs.sumOf { it.durationMs }) }
     val sortedSongs = remember(songs, songSort) { sortSongs(songs, songSort) }
     // Titulo e contagem fixos de cada aba, desenhados no cabecalho
@@ -1452,12 +1506,14 @@ internal fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                             playerDrag = 0f
                             carOpen = true
                         }
-                    }
+                    },
+                    listState = detailScrollState?.list ?: fallbackScrollState
                 )
                 detail is Detail.LyricSources -> LyricSourcesScreen(
                     config = config,
                     onChanged = { saveConfig() },
-                    onBack = { popDetail() }
+                    onBack = { popDetail() },
+                    listState = detailScrollState?.list ?: fallbackScrollState
                 )
                 detail is Detail.Favorites -> SongList(
                     title = "Favoritas",
@@ -1467,7 +1523,8 @@ internal fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                     favorites = favorites,
                     onFavorite = { toggleFavorite(it) },
                     onPlay = { song -> playQueue(songs.filter { it.id in favorites }, song) },
-                    onMore = { optionsSong = it }
+                    onMore = { optionsSong = it },
+                    listState = detailScrollState?.list ?: fallbackScrollState
                 )
                 detail is Detail.Playlist -> {
                     val pl = playlists.firstOrNull { it.id == (detail as Detail.Playlist).id }
@@ -1488,7 +1545,8 @@ internal fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                                 savePlaylists()
                             },
                             onRename = { renameTarget = pl },
-                            onDelete = { deleteTarget = pl }
+                            onDelete = { deleteTarget = pl },
+                            listState = detailScrollState?.list ?: fallbackScrollState
                         )
                     }
                 }
@@ -1502,7 +1560,9 @@ internal fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                     onPlay = { queue, song, sh -> playQueue(queue, song, sh) },
                     onAlbum = { pushDetail(Detail.Album(it)) },
                     onMore = { optionsSong = it },
-                    onAlbumOptions = { blockOptions = albumTarget(it) }
+                    onAlbumOptions = { blockOptions = albumTarget(it) },
+                    listState = detailScrollState?.list ?: fallbackScrollState,
+                    albumsRowState = detailScrollState?.albumsRow ?: fallbackScrollState
                 )
                 detail is Detail.Album -> AlbumScreen(
                     albumKey = (detail as Detail.Album).key,
@@ -1512,7 +1572,8 @@ internal fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                     onPlay = { queue, song, sh -> playQueue(queue, song, sh) },
                     onArtist = { pushDetail(Detail.Artist(it)) },
                     onMore = { optionsSong = it },
-                    onArtistOptions = { blockOptions = artistTarget(it) }
+                    onArtistOptions = { blockOptions = artistTarget(it) },
+                    listState = detailScrollState?.list ?: fallbackScrollState
                 )
                 detail is Detail.Genre -> GenreScreen(
                     name = (detail as Detail.Genre).name,
@@ -1522,7 +1583,8 @@ internal fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                     onFavorite = { toggleFavorite(it) },
                     onBack = { popDetail() },
                     onPlay = { queue, song, sh -> playQueue(queue, song, sh) },
-                    onMore = { optionsSong = it }
+                    onMore = { optionsSong = it },
+                    listState = detailScrollState?.list ?: fallbackScrollState
                 )
                 searchOpen && query.isNotBlank() -> SearchScreen(
                     query = query,
@@ -1536,7 +1598,8 @@ internal fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                     onPlay = { song -> playQueue(searchData.songs, song) },
                     onMore = { optionsSong = it },
                     onArtistOptions = { blockOptions = artistTarget(it) },
-                    onAlbumOptions = { blockOptions = albumTarget(it) }
+                    onAlbumOptions = { blockOptions = albumTarget(it) },
+                    listState = searchScrollState
                 )
                 else -> when (tab) {
                     Tab.Inicio -> HomeScreen(
@@ -1556,7 +1619,8 @@ internal fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                         onMore = { optionsSong = it },
                         onAlbumOptions = { blockOptions = albumTarget(it) },
                         onArtistOptions = { blockOptions = artistTarget(it) },
-                        onPlaylistOptions = { blockOptions = playlistTarget(it) }
+                        onPlaylistOptions = { blockOptions = playlistTarget(it) },
+                        listState = homeScrollState
                     )
                     Tab.Musicas -> SongList(
                         title = "Músicas",
@@ -1570,22 +1634,26 @@ internal fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                         onShuffle = { playQueue(sortedSongs, sortedSongs.random(), true) },
                         onMore = { optionsSong = it },
                         sortLabel = songSortOptions.firstOrNull { it.id == songSort }?.short ?: "Artista",
-                        onSort = { sortSheet = Tab.Musicas }
+                        onSort = { sortSheet = Tab.Musicas },
+                        listState = songsScrollState
                     )
                     Tab.Albuns -> AlbumsScreen(
                         songs, { pushDetail(Detail.Album(it)) },
                         sort = albumSort, onSort = { sortSheet = Tab.Albuns },
-                        onAlbumOptions = { blockOptions = albumTarget(it) }
+                        onAlbumOptions = { blockOptions = albumTarget(it) },
+                        gridState = albumsGridState
                     )
                     Tab.Artistas -> ArtistsScreen(
                         songs, { pushDetail(Detail.Artist(it)) },
                         sort = artistSort, onSort = { sortSheet = Tab.Artistas },
-                        onArtistOptions = { blockOptions = artistTarget(it) }
+                        onArtistOptions = { blockOptions = artistTarget(it) },
+                        gridState = artistsGridState
                     )
                     Tab.Generos -> GenresScreen(
                         songs,
                         onGenre = { pushDetail(Detail.Genre(it)) },
-                        onGenreOptions = { blockOptions = genreTarget(it) }
+                        onGenreOptions = { blockOptions = genreTarget(it) },
+                        listState = genresScrollState
                     )
                 }
             }
