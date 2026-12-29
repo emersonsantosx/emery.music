@@ -1574,10 +1574,11 @@ private fun classicCoverBitmap(context: Context, song: Song): ImageBitmap? {
                     pixels = boxBlurPass(pixels, 48, 48, horizontal = true)
                     pixels = boxBlurPass(pixels, 48, 48, horizontal = false)
                 }
-                // Sem mascara assada: a borda da copia dissolve
-                // no desenho, em disco macio, e o mesmo bitmap
-                // serve de base em tela cheia sem vazar cor
-                // solida nos cantos.
+                // Sem mascara assada nem em disco: quem dissolve
+                // a borda quadrada da copia e o desfoque forte
+                // sobre a cena inteira, como na Apple. Mascara
+                // radial por copia desenhava circulos visiveis
+                // no fundo, o bug que o Emerson apontou.
                 val blurred = Bitmap.createBitmap(48, 48, Bitmap.Config.ARGB_8888)
                 blurred.setPixels(pixels, 0, 48, 0, 0, 48, 48)
                 result = blurred.asImageBitmap()
@@ -1696,6 +1697,20 @@ internal fun ClassicAlbumBackground(
         } + if (lyricsOpen && contrast) 0.25f else 0f).coerceAtMost(1f),
         animationSpec = tween(1100), label = "fundo-veu"
     )
+    // Desfoque forte sobre o conjunto, o passo que faltava:
+    // na previa aprovada a cena inteira leva blur de 84px no
+    // player e 72px na letra, com a cena ampliada para a franja
+    // ficar fora da tela. Aqui o bitmap ja nasce pre-desfocado,
+    // entao o raio da cena e um pouco menor e o resultado e o
+    // mesmo: nenhuma forma geometrica reconhecivel, so nevoa.
+    val sceneBlur by animateFloatAsState(
+        targetValue = when {
+            lyricsOpen -> 52f
+            queueOpen -> 56f
+            else -> 60f
+        },
+        animationSpec = tween(1100), label = "fundo-desfoque"
+    )
     val copies = remember {
         listOf(
             ClassicBgCopy(1.25f, 0.52f, 0.507f, 349f, 0f, 0f, 0f, 242f, 349f, 61f, 71f, 0.85f),
@@ -1713,6 +1728,17 @@ internal fun ClassicAlbumBackground(
             val bmp = current?.second
             if (bmp != null) {
                 BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                  // Cena 44 por cento maior que a tela, como o
+                  // inset de menos 22 por cento da previa: o
+                  // desfoque do conjunto dissolve as copias
+                  // quadradas e a franja transparente fica fora.
+                  Box(
+                      modifier = Modifier
+                          .requiredSize(maxWidth * 1.44f, maxHeight * 1.44f)
+                          .offset(x = -maxWidth * 0.22f, y = -maxHeight * 0.22f)
+                          .blur(sceneBlur.dp)
+                  ) {
+                    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                     val density = LocalDensity.current
                     val widthPx = with(density) { maxWidth.toPx() }
                     val heightPx = with(density) { maxHeight.toPx() }
@@ -1749,7 +1775,7 @@ internal fun ClassicAlbumBackground(
                             contentScale = ContentScale.FillBounds,
                             filterQuality = FilterQuality.High,
                             colorFilter = filter,
-                            modifier = Modifier.size(copySize)
+                            modifier = Modifier.requiredSize(copySize)
                                 .offset(
                                     x = maxWidth * copy.cx - copySize / 2,
                                     y = maxHeight * copy.cy - copySize / 2
@@ -1777,11 +1803,16 @@ internal fun ClassicAlbumBackground(
                                     compositingStrategy =
                                         CompositingStrategy.Offscreen
                                 }
-                                // Mascara em disco macio: a copia
-                                // dissolve do centro para fora, sem
-                                // ponta de quadrado nem miniatura
-                                // reconhecivel, como a nevoa da previa.
-                                .drawWithContent {
+                                // Sem mascara em disco: ela desenhava
+                                // circulos reconheciveis sobre a base.
+                                // Quem dissolve a copia quadrada e o
+                                // desfoque da cena inteira. A mascara
+                                // so fica de reserva abaixo do
+                                // Android 12, onde o blur da cena nao
+                                // existe e o quadrado apareceria.
+                                .then(
+                                    if (Build.VERSION.SDK_INT >= 31) Modifier
+                                    else Modifier.drawWithContent {
                                     drawContent()
                                     drawRect(
                                         brush = Brush.radialGradient(
@@ -1795,9 +1826,12 @@ internal fun ClassicAlbumBackground(
                                         ),
                                         blendMode = BlendMode.DstIn
                                     )
-                                }
+                                    }
+                                )
                         )
                     }
+                    }
+                  }
                 }
             }
         }
