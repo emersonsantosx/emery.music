@@ -668,12 +668,16 @@ internal fun PlayerScreen(
                         .padding(
                             start = if (playerLandscape) 40.dp else 0.dp,
                             end = if (playerLandscape) 40.dp else 0.dp,
-                            top = if (playerLandscape) 6.dp else 0.dp,
+                            // Retrato: respiro generoso no topo, a
+                            // capa desce para o conjunto ficar
+                            // equilibrado, sem encostar no topo e
+                            // sem vao morto entre capa e titulo.
+                            top = if (playerLandscape) 6.dp else 56.dp,
                             bottom = controlsReserve
                         ),
-                    // Retrato: capa ancorada no topo, o respiro que
-                    // sobra fica entre ela e o titulo, como no
-                    // Apple Music da previa aprovada.
+                    // Retrato: capa abaixo do respiro do topo, o
+                    // espaco que sobra se divide entre o topo e o
+                    // titulo, conjunto equilibrado na tela.
                     contentAlignment = if (playerLandscape) Alignment.CenterStart else Alignment.TopCenter
                 ) {
                     // O respiro lateral ja saiu da largura: no retrato
