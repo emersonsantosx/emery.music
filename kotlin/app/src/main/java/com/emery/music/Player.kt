@@ -1665,34 +1665,37 @@ internal fun ClassicAlbumBackground(
             sceneTime.floatValue += dt * sceneSpeed.floatValue
         }
     }
+    // Intensidade por estado, equilibrada no aparelho: a letra
+    // continua mais viva que o player, mas sem brigar com o texto;
+    // a fila fica no meio do caminho e tudo desliza em 1,1 segundo.
     val satExtra by animateFloatAsState(
         targetValue = when {
-            lyricsOpen -> 1.15f
-            queueOpen -> 1.08f
+            lyricsOpen -> 1.08f
+            queueOpen -> 1.04f
             else -> 1f
         },
         animationSpec = tween(1100), label = "fundo-saturacao"
     )
     val brightness by animateFloatAsState(
         targetValue = when {
-            lyricsOpen -> 1.02f
-            queueOpen -> 0.95f
+            lyricsOpen -> 0.94f
+            queueOpen -> 0.91f
             else -> 0.88f
         },
         animationSpec = tween(1100), label = "fundo-brilho"
     )
     val contrastValue by animateFloatAsState(
         targetValue = when {
-            lyricsOpen -> 1.12f
-            queueOpen -> 1.09f
+            lyricsOpen -> 1.09f
+            queueOpen -> 1.08f
             else -> 1.06f
         },
         animationSpec = tween(1100), label = "fundo-contraste"
     )
     val veilOpacity by animateFloatAsState(
         targetValue = (when {
-            lyricsOpen -> 0.38f
-            queueOpen -> 0.50f
+            lyricsOpen -> 0.48f
+            queueOpen -> 0.52f
             else -> 0.55f
         } + if (lyricsOpen && contrast) 0.25f else 0f).coerceAtMost(1f),
         animationSpec = tween(1100), label = "fundo-veu"
