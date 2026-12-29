@@ -145,6 +145,8 @@ import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
@@ -203,6 +205,8 @@ import java.util.Calendar
 import org.json.JSONArray
 import org.json.JSONObject
 import kotlin.math.roundToInt
+import kotlin.math.cos
+import kotlin.math.exp
 import kotlin.math.sin
 
 
@@ -217,6 +221,7 @@ internal fun PlayerScreen(
     contrast: Boolean,
     favorite: Boolean,
     lyricsOpen: Boolean,
+    queueOpen: Boolean = false,
     grooveState: GrooveGalleryState,
     onClose: () -> Unit,
     onToggle: () -> Unit,
@@ -470,8 +475,9 @@ internal fun PlayerScreen(
             ClassicAlbumBackground(
                 song = song,
                 lyricsOpen = lyricsOpen,
-                contrast = contrast,
-                lyricsAlpha = lyricsBgAlpha
+                queueOpen = queueOpen,
+                playing = pb.playing,
+                contrast = contrast
             )
         } else {
         Box(modifier = Modifier.fillMaxSize().alpha(1f - lyricsBgAlpha)) {
@@ -512,7 +518,7 @@ internal fun PlayerScreen(
                     .onSizeChanged { headerHeightPx = it.height }
                     .then(if (!controlsVisible) Modifier.tap { userTouched() } else Modifier)
                     .playerDrag()
-                    .padding(start = 12.dp, end = 12.dp, top = 14.dp, bottom = 6.dp),
+                    .padding(start = if (classicTheme) 32.dp else 12.dp, end = if (classicTheme) 32.dp else 12.dp, top = 14.dp, bottom = 6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 if (!lyricsOpen) {
@@ -523,25 +529,33 @@ internal fun PlayerScreen(
                 } else {
                     Row(
                         modifier = Modifier.weight(1f).clip(RoundedCornerShape(16.dp))
-                            .tap(enabled = controlsVisible) { userTouched(); onArtist() }.padding(start = 2.dp, end = 10.dp, top = 4.dp, bottom = 4.dp),
+                            .tap(enabled = controlsVisible) { userTouched(); onArtist() }.padding(start = if (classicTheme) 0.dp else 2.dp, end = 10.dp, top = 4.dp, bottom = 4.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         SizedImage(song.albumArtUri, 220, Modifier.size(if (classicTheme) 54.dp else 40.dp).clip(RoundedCornerShape(if (classicTheme) 8.dp else 10.dp)).background(ThemeState.colors.surface2))
                         Column(modifier = Modifier.padding(start = 12.dp)) {
-                            Text(song.title, color = Color.White, fontSize = if (classicTheme) 18.sp else 14.5.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.15).sp, fontFamily = EmeryFont, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(song.artist, color = Color.White.copy(alpha = 0.66f), fontSize = if (classicTheme) 15.sp else 13.sp, fontWeight = FontWeight.Medium, fontFamily = EmeryFont, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(song.title, color = Color.White, fontSize = if (classicTheme) 17.sp else 14.5.sp, fontWeight = if (classicTheme) FontWeight.SemiBold else FontWeight.Bold, letterSpacing = (-0.15).sp, fontFamily = EmeryFont, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(song.artist, color = Color.White.copy(alpha = if (classicTheme) 0.58f else 0.66f), fontSize = if (classicTheme) 15.sp else 13.sp, fontWeight = if (classicTheme) FontWeight.Normal else FontWeight.Medium, fontFamily = EmeryFont, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
                 }
                 if (!lyricsOpen) Spacer(Modifier.weight(1f))
                 if (classicTheme && lyricsOpen) {
-                    // Classico na letra: fechar no topo, aspas e fila
-                    // moram na fileira de baixo, como na previa.
-                    Box(
-                        modifier = Modifier.size(44.dp).clip(CircleShape)
-                            .tap(enabled = controlsVisible) { userTouched(); onLyrics() },
-                        contentAlignment = Alignment.Center
-                    ) { LineIcon(LineIcons.chevronDown, Color.White, Modifier.size(26.dp), 2.2f) }
+                    // Classico na letra: coracao e tres pontinhos em
+                    // circulos de vidro no topo, como na previa. A
+                    // letra fecha nas aspas da fileira de baixo.
+                    ClassicGlassButton(
+                        paths = if (favorite) LineIcons.heartFill else LineIcons.heart,
+                        color = if (favorite) Color(0xFFFF375F) else Color.White,
+                        enabled = controlsVisible
+                    ) { userTouched(); onFavorite() }
+                    Spacer(Modifier.width(8.dp))
+                    ClassicGlassButton(
+                        paths = LineIcons.pointsH,
+                        color = Color.White,
+                        enabled = controlsVisible,
+                        iconSize = 18.dp
+                    ) { userTouched(); onMore() }
                 } else if (!classicTheme) {
                 if (lyricsEnabled) {
                     Box(
@@ -652,11 +666,15 @@ internal fun PlayerScreen(
                 BoxWithConstraints(
                     modifier = Modifier.fillMaxSize().playerDrag()
                         .padding(
-                            start = if (playerLandscape) 40.dp else 30.dp,
-                            end = if (playerLandscape) 40.dp else 30.dp,
-                            top = 6.dp, bottom = controlsReserve
+                            start = if (playerLandscape) 40.dp else 0.dp,
+                            end = if (playerLandscape) 40.dp else 0.dp,
+                            top = if (playerLandscape) 6.dp else 0.dp,
+                            bottom = controlsReserve
                         ),
-                    contentAlignment = if (playerLandscape) Alignment.CenterStart else Alignment.Center
+                    // Retrato: capa ancorada no topo, o respiro que
+                    // sobra fica entre ela e o titulo, como no
+                    // Apple Music da previa aprovada.
+                    contentAlignment = if (playerLandscape) Alignment.CenterStart else Alignment.TopCenter
                 ) {
                     // O respiro lateral ja saiu da largura: no retrato
                     // a capa ocupa a largura util, os 86% da tela da
@@ -668,15 +686,18 @@ internal fun PlayerScreen(
                     val coverSize = if (playerLandscape) {
                         minOf(maxHeight * 0.92f, maxWidth * 0.42f, 308.dp)
                     } else {
-                        minOf(maxWidth, maxHeight, 352.dp)
+                        // 330dp no S21 FE, respiro lateral de 40,5dp,
+                        // maior que o dos controles, cedendo so em
+                        // tela mais estreita ou mais curta.
+                        minOf(330.dp, maxWidth * 0.803f, maxHeight)
                     }
                     val coverScale by animateFloatAsState(
-                        targetValue = if (pb.playing) 1f else 0.845f,
+                        targetValue = if (pb.playing) 1f else 0.88f,
                         animationSpec = spring(dampingRatio = 0.72f, stiffness = 210f),
                         label = "capa-classica"
                     )
                     val coverRadius by animateDpAsState(
-                        targetValue = if (pb.playing) 14.dp else 18.dp,
+                        targetValue = 12.dp,
                         animationSpec = tween(550), label = "capa-raio"
                     )
                     Box(
@@ -825,17 +846,19 @@ internal fun PlayerScreen(
                     .navigationBarsPadding()
                     .padding(
                         start = if (classicTheme && playerLandscape && !lyricsOpen) 10.dp
-                            else if (classicTheme) 30.dp else 22.dp,
+                            else if (classicTheme) 32.dp else 22.dp,
                         end = if (classicTheme && playerLandscape) 40.dp
-                            else if (classicTheme) 30.dp else 22.dp,
-                        top = if (classicTheme && !lyricsOpen) 6.dp else 28.dp,
-                        bottom = if (classicTheme) 24.dp else 18.dp
+                            else if (classicTheme) 32.dp else 22.dp,
+                        top = if (classicTheme && !lyricsOpen) 0.dp else 28.dp,
+                        bottom = if (classicTheme && !playerLandscape) 28.dp
+                            else if (classicTheme) 24.dp else 18.dp
                     )
             ) {
                 if (classicTheme) {
                     ClassicControls(
                         song = song, pb = pb,
                         lyricsOpen = lyricsOpen,
+                        queueOpen = queueOpen,
                         lyricsEnabled = lyricsEnabled,
                         favorite = favorite,
                         controlsVisible = controlsVisible,
@@ -1461,85 +1484,295 @@ internal fun androidx.compose.foundation.layout.BoxScope.GrooveLayerPhoto(
 
 
 /**
- * Fundo do tema classico, da previa aprovada: capa do album bem
- * desfocada ocupando a tela, cores fluindo devagar com deriva e
- * zoom leve, veu de 28% no reprodutor e 42% na letra. O contraste
- * da letra fecha o veu mais um pouco, como no moderno. Sem capa,
- * vale a cor profunda do album.
+ * Fundo do tema classico no jeito Apple Music aprovado na previa:
+ * quatro copias da propria capa, de 125, 80, 50 e 25 por cento da
+ * largura da tela, saturadas antes do desfoque forte e empilhadas.
+ * O bitmap pequeno ja nasce saturado e pre-desfocado uma vez so,
+ * fora da thread principal; na tela as copias so se movem por
+ * transformacao, girando nos periodos medidos, as duas menores em
+ * orbita continua e os centros vagando devagar, entao a cor
+ * escorre e se mistura sem girar como imagem rigida. O relogio da
+ * cena anda a 1,7 vez no reprodutor, perceptivel em poucos
+ * segundos, a 2,4 vezes com a letra aberta, bem mais vivo, e a
+ * 2,0 vezes com a fila aberta, deslizando entre os estados sem
+ * corte seco. Pausado o movimento para junto. Troca de faixa faz
+ * crossfade do ambiente de cor em 750ms. Player mais escuro e
+ * menos saturado, a capa manda; letra mais saturada, mais
+ * brilhante e com o veu aberto. Sem capa, vale a cor profunda.
  */
+private val classicCoverCache = mutableMapOf<String, ImageBitmap?>()
+
+private fun classicCoverBitmap(context: Context, song: Song): ImageBitmap? {
+    synchronized(classicCoverCache) {
+        if (classicCoverCache.containsKey(song.albumKey)) {
+            return classicCoverCache[song.albumKey]
+        }
+    }
+    var result: ImageBitmap? = null
+    try {
+        val bytes: ByteArray? = song.albumArtUri?.let { uri ->
+            context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+        } ?: run {
+            val retriever = MediaMetadataRetriever()
+            try {
+                retriever.setDataSource(context, song.uri)
+                retriever.embeddedPicture
+            } catch (_: Exception) { null } finally {
+                try { retriever.release() } catch (_: Exception) {}
+            }
+        }
+        if (bytes != null) {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+            var sample = 1
+            while (bounds.outWidth / (sample * 2) >= 192 &&
+                bounds.outHeight / (sample * 2) >= 192
+            ) sample *= 2
+            val decoded = BitmapFactory.decodeByteArray(
+                bytes, 0, bytes.size,
+                BitmapFactory.Options().apply { inSampleSize = sample }
+            )
+            if (decoded != null) {
+                // Quadrado central reduzido a 96px: ampliar depois
+                // com filtro nao traz detalhe de volta.
+                val side = minOf(decoded.width, decoded.height)
+                val square = Bitmap.createBitmap(
+                    decoded,
+                    (decoded.width - side) / 2, (decoded.height - side) / 2,
+                    side, side
+                )
+                val small = Bitmap.createScaledBitmap(square, 96, 96, true)
+                if (small !== square) square.recycle()
+                if (square !== decoded) decoded.recycle()
+                var pixels = IntArray(96 * 96)
+                small.getPixels(pixels, 0, 96, 0, 0, 96, 96)
+                small.recycle()
+                // Satura a arte antes do desfoque, 1,55 como na
+                // previa: e por isso que as cores do fundo parecem
+                // mais vivas que as da capa.
+                for (i in pixels.indices) {
+                    val px = pixels[i]
+                    val r = android.graphics.Color.red(px).toFloat()
+                    val g = android.graphics.Color.green(px).toFloat()
+                    val b = android.graphics.Color.blue(px).toFloat()
+                    val luma = 0.299f * r + 0.587f * g + 0.114f * b
+                    fun sat(v: Float) = (luma + (v - luma) * 1.55f)
+                        .roundToInt().coerceIn(0, 255)
+                    pixels[i] = android.graphics.Color.rgb(sat(r), sat(g), sat(b))
+                }
+                // Desfoque forte do conjunto, uma vez so.
+                repeat(3) {
+                    pixels = boxBlurPass(pixels, 96, 96, horizontal = true)
+                    pixels = boxBlurPass(pixels, 96, 96, horizontal = false)
+                }
+                // Borda macia assada no bitmap: a copia quadrada
+                // dissolve no fundo sem canto aparecendo.
+                for (y in 0 until 96) {
+                    for (x in 0 until 96) {
+                        val d = maxOf(
+                            kotlin.math.abs(x - 47.5f),
+                            kotlin.math.abs(y - 47.5f)
+                        ) / 48f
+                        val fade = ((1f - d) / 0.22f).coerceIn(0f, 1f)
+                        val alpha = (fade * fade * (3f - 2f * fade) * 255f)
+                            .roundToInt()
+                        val px = pixels[y * 96 + x]
+                        pixels[y * 96 + x] = android.graphics.Color.argb(
+                            alpha,
+                            android.graphics.Color.red(px),
+                            android.graphics.Color.green(px),
+                            android.graphics.Color.blue(px)
+                        )
+                    }
+                }
+                val blurred = Bitmap.createBitmap(96, 96, Bitmap.Config.ARGB_8888)
+                blurred.setPixels(pixels, 0, 96, 0, 0, 96, 96)
+                result = blurred.asImageBitmap()
+            }
+        }
+    } catch (_: Exception) {
+        result = null
+    }
+    synchronized(classicCoverCache) {
+        if (classicCoverCache.size > 24) classicCoverCache.clear()
+        classicCoverCache[song.albumKey] = result
+    }
+    return result
+}
+
+/** Matriz de cor da cena: saturacao extra sobre a arte ja
+ *  saturada, brilho e contraste dos numeros medidos na previa. */
+private fun classicSceneMatrix(sat: Float, brightness: Float, contrast: Float): ColorMatrix {
+    val lr = 0.213f; val lg = 0.715f; val lb = 0.072f
+    val scale = brightness * contrast
+    val offset = (0.5f - 0.5f * contrast) * 255f
+    return ColorMatrix(
+        floatArrayOf(
+            (lr + (1f - lr) * sat) * scale, lg * (1f - sat) * scale,
+            lb * (1f - sat) * scale, 0f, offset,
+            lr * (1f - sat) * scale, (lg + (1f - lg) * sat) * scale,
+            lb * (1f - sat) * scale, 0f, offset,
+            lr * (1f - sat) * scale, lg * (1f - sat) * scale,
+            (lb + (1f - lb) * sat) * scale, 0f, offset,
+            0f, 0f, 0f, 1f, 0f
+        )
+    )
+}
+
+// Copia do fundo: tamanho, centro, periodo de giro, fase, orbita,
+// periodos da orbita, respiro da escala, vagar do centro, alfa.
+private data class ClassicBgCopy(
+    val size: Float, val cx: Float, val cy: Float,
+    val spinPeriod: Float, val phase: Float,
+    val orbitX: Float, val orbitY: Float,
+    val orbitPeriodX: Float, val orbitPeriodY: Float,
+    val breathePeriod: Float, val wanderPeriod: Float,
+    val alpha: Float
+)
+
 @Composable
 internal fun ClassicAlbumBackground(
     song: Song,
     lyricsOpen: Boolean,
-    contrast: Boolean,
-    lyricsAlpha: Float
+    queueOpen: Boolean,
+    playing: Boolean,
+    contrast: Boolean
 ) {
     val context = LocalContext.current
-    val cover by produceState<ImageBitmap?>(
-        synchronized(lyricsCoverCache) { lyricsCoverCache[song.albumKey] }, song.albumKey
-    ) {
-        value = withContext(Dispatchers.IO) { blurredLyricsCover(context, song) }
+    // A cena anterior fica ate a nova estar pronta, e o crossfade
+    // de 750ms atravessa o ambiente de cor sem corte seco.
+    var scene by remember {
+        mutableStateOf<Pair<String, ImageBitmap?>?>(null)
     }
-    val flow = rememberInfiniteTransition(label = "fundo-classico")
-    val drift by flow.animateFloat(
-        initialValue = 0f, targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(18000, easing = CubicBezierEasing(0.42f, 0f, 0.58f, 1f)),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "deriva-classica"
+    LaunchedEffect(song.albumKey) {
+        val bmp = withContext(Dispatchers.IO) { classicCoverBitmap(context, song) }
+        scene = song.albumKey to bmp
+    }
+    // Relogio lento da cena, 15 quadros por segundo como na web da
+    // Apple. O tempo e lido so dentro das camadas graficas das
+    // copias, entao nao recompõe a tela a cada quadro.
+    val sceneTime = remember { mutableFloatStateOf(0f) }
+    val sceneSpeed = remember { mutableFloatStateOf(1.7f) }
+    LaunchedEffect(playing, lyricsOpen, queueOpen) {
+        if (!playing) return@LaunchedEffect
+        val target = when {
+            lyricsOpen -> 2.4f
+            queueOpen -> 2.0f
+            else -> 1.7f
+        }
+        var last = System.nanoTime()
+        while (true) {
+            delay(66)
+            val now = System.nanoTime()
+            val dt = ((now - last) / 1_000_000_000f).coerceAtMost(0.1f)
+            last = now
+            sceneSpeed.floatValue += (target - sceneSpeed.floatValue) *
+                (1f - exp(-dt * 2f))
+            sceneTime.floatValue += dt * sceneSpeed.floatValue
+        }
+    }
+    val satExtra by animateFloatAsState(
+        targetValue = when {
+            lyricsOpen -> 2.05f / 1.55f
+            queueOpen -> 1.8f / 1.55f
+            else -> 1f
+        },
+        animationSpec = tween(1100), label = "fundo-saturacao"
     )
-    val veil by animateFloatAsState(
-        targetValue = 0.28f + lyricsAlpha * 0.14f +
-            if (lyricsOpen && contrast) 0.14f else 0f,
-        animationSpec = tween(650), label = "veu-classico"
+    val brightness by animateFloatAsState(
+        targetValue = when {
+            lyricsOpen -> 0.74f
+            queueOpen -> 0.66f
+            else -> 0.58f
+        },
+        animationSpec = tween(1100), label = "fundo-brilho"
     )
+    val contrastValue by animateFloatAsState(
+        targetValue = when {
+            lyricsOpen -> 1.12f
+            queueOpen -> 1.09f
+            else -> 1.06f
+        },
+        animationSpec = tween(1100), label = "fundo-contraste"
+    )
+    val veilOpacity by animateFloatAsState(
+        targetValue = (when {
+            lyricsOpen -> 0.38f
+            queueOpen -> 0.62f
+            else -> 1f
+        } + if (lyricsOpen && contrast) 0.25f else 0f).coerceAtMost(1f),
+        animationSpec = tween(1100), label = "fundo-veu"
+    )
+    val copies = remember {
+        listOf(
+            ClassicBgCopy(1.25f, 0.52f, 0.507f, 349f, 0f, 0f, 0f, 242f, 349f, 61f, 71f, 1f),
+            ClassicBgCopy(0.80f, 0.40f, 0.590f, -175f, 2.1f, 0f, 0f, 157f, 190f, 53f, 59f, 0.92f),
+            ClassicBgCopy(0.50f, 0.62f, 0.397f, 123f, 4.0f, 0.15f, 0.125f, 134f, 157f, 43f, 47f, 0.94f),
+            ClassicBgCopy(0.25f, 0.50f, 0.498f, -95f, 5.6f, 0.17f, 0.138f, 110f, 134f, 37f, 41f, 0.96f)
+        )
+    }
     Box(modifier = Modifier.fillMaxSize().background(TintState.deep)) {
-        Crossfade(targetState = cover, animationSpec = tween(650), label = "fundo-capa") { bmp ->
+        Crossfade(
+            targetState = scene,
+            animationSpec = tween(750),
+            label = "fundo-ambiente"
+        ) { current ->
+            val bmp = current?.second
             if (bmp != null) {
-                Image(
-                    bitmap = bmp,
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    filterQuality = FilterQuality.High,
-                    modifier = Modifier.fillMaxSize().graphicsLayer {
-                        val zoom = 1.28f + drift * 0.14f
-                        scaleX = zoom; scaleY = zoom
-                        translationX = (drift - 0.5f) * 72f
-                        translationY = (0.5f - drift) * 48f
+                BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                    val density = LocalDensity.current
+                    val widthPx = with(density) { maxWidth.toPx() }
+                    val heightPx = with(density) { maxHeight.toPx() }
+                    val filter = ColorFilter.colorMatrix(
+                        classicSceneMatrix(satExtra, brightness, contrastValue)
+                    )
+                    copies.forEach { copy ->
+                        val copySize = maxWidth * copy.size
+                        Image(
+                            bitmap = bmp,
+                            contentDescription = null,
+                            contentScale = ContentScale.FillBounds,
+                            filterQuality = FilterQuality.Low,
+                            colorFilter = filter,
+                            modifier = Modifier.size(copySize)
+                                .offset(
+                                    x = maxWidth * copy.cx - copySize / 2,
+                                    y = maxHeight * copy.cy - copySize / 2
+                                )
+                                .graphicsLayer {
+                                    val t = sceneTime.floatValue
+                                    val twoPi = 6.28318f
+                                    // Orbita continua das menores e
+                                    // centro vagando devagar: a cor
+                                    // escorre sem inverter o sentido.
+                                    translationX = widthPx * (
+                                        copy.orbitX * sin(twoPi * t / copy.orbitPeriodX + copy.phase) +
+                                            0.03f * sin(twoPi * t / copy.wanderPeriod + copy.phase)
+                                        )
+                                    translationY = heightPx * (
+                                        copy.orbitY * sin(twoPi * t / copy.orbitPeriodY + copy.phase * 1.7f) +
+                                            0.02f * cos(twoPi * t / (copy.wanderPeriod * 1.31f) + copy.phase * 1.4f)
+                                        )
+                                    rotationZ = 360f * t / copy.spinPeriod +
+                                        copy.phase * 57.2958f
+                                    val breathe = 1f + 0.045f *
+                                        sin(twoPi * t / copy.breathePeriod + copy.phase * 2.3f)
+                                    scaleX = breathe; scaleY = breathe
+                                    alpha = copy.alpha
+                                }
+                        )
                     }
-                )
-            } else {
-                Box(modifier = Modifier.fillMaxSize().background(TintState.deep))
+                }
             }
         }
-        // Manchas de cor do album derivando por cima, como os
-        // borroes da previa, sem arte legivel.
+        // Veu para leitura: fechado no player, aberto na letra,
+        // sem apagar a cor.
         Box(
-            modifier = Modifier.size(440.dp)
-                .offset(x = (-150 + drift * 90).dp, y = (-170 + drift * 70).dp)
-                .background(
-                    Brush.radialGradient(
-                        listOf(TintState.accent.copy(alpha = 0.34f), Color.Transparent)
-                    )
-                )
-        )
-        Box(
-            modifier = Modifier.size(480.dp).align(Alignment.BottomEnd)
-                .offset(x = (170 - drift * 90).dp, y = (180 - drift * 70).dp)
-                .background(
-                    Brush.radialGradient(
-                        listOf(TintState.deep.copy(alpha = 0.55f), Color.Transparent)
-                    )
-                )
-        )
-        Box(modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = veil)))
-        Box(
-            modifier = Modifier.fillMaxSize().background(
+            modifier = Modifier.fillMaxSize().alpha(veilOpacity).background(
                 Brush.verticalGradient(
-                    0f to Color.Transparent,
-                    0.72f to Color.Transparent,
-                    1f to Color.Black.copy(alpha = 0.26f)
+                    0f to Color.Black.copy(alpha = 0.30f),
+                    0.52f to Color.Black.copy(alpha = 0.38f),
+                    1f to Color.Black.copy(alpha = 0.66f)
                 )
             )
         )
@@ -1547,49 +1780,57 @@ internal fun ClassicAlbumBackground(
 }
 
 /** Circulo de vidro do classico: coracao e mais opcoes ao lado do
- *  titulo, 38dp, fundo branco translucido com borda fina. */
+ *  titulo, 32dp como na previa, fundo branco translucido com borda
+ *  fina e area de toque maior que o desenho. O coracao fica,
+ *  nunca estrela. */
 @Composable
 internal fun ClassicGlassButton(
     paths: List<String>,
     color: Color,
     enabled: Boolean,
+    iconSize: Dp = 17.dp,
     onClick: () -> Unit
 ) {
-    Box(
-        modifier = Modifier.size(38.dp).clip(CircleShape)
-            .background(Color.White.copy(alpha = 0.16f))
-            .border(1.dp, Color.White.copy(alpha = 0.14f), CircleShape)
-            .tap(enabled = enabled) { onClick() },
-        contentAlignment = Alignment.Center
-    ) { LineIcon(paths, color, Modifier.size(19.dp), 1.9f) }
+    Box(modifier = Modifier.size(32.dp), contentAlignment = Alignment.Center) {
+        Box(
+            modifier = Modifier.size(32.dp).clip(CircleShape)
+                .background(Color.White.copy(alpha = 0.16f))
+                .border(1.dp, Color.White.copy(alpha = 0.10f), CircleShape)
+        )
+        Box(
+            modifier = Modifier.requiredSize(46.dp).clip(CircleShape)
+                .tap(enabled = enabled) { onClick() }
+        )
+        LineIcon(paths, color, Modifier.size(iconSize), 1.9f)
+    }
 }
 
-/** Play e pausa preenchidos grandes do classico, como no Apple
- *  Music da previa, sem contorno. */
+/** Play e pausa preenchidos do classico, desenho de 36 por 44
+ *  como no Apple Music da previa, sem contorno. */
 @Composable
 internal fun ClassicPlayPause(playing: Boolean, modifier: Modifier = Modifier) {
     Canvas(modifier = modifier) {
         if (playing) {
-            val w = size.width * 0.19f
-            val h = size.height * 0.62f
+            val w = size.width * 0.333f
+            val h = size.height * 0.909f
             val top = (size.height - h) / 2f
             drawRoundRect(
                 Color.White,
-                topLeft = Offset(size.width * 0.23f, top),
+                topLeft = Offset(size.width * 0.056f, top),
                 size = androidx.compose.ui.geometry.Size(w, h),
-                cornerRadius = androidx.compose.ui.geometry.CornerRadius(w * 0.32f, w * 0.32f)
+                cornerRadius = androidx.compose.ui.geometry.CornerRadius(w * 0.29f, w * 0.29f)
             )
             drawRoundRect(
                 Color.White,
-                topLeft = Offset(size.width * 0.58f, top),
+                topLeft = Offset(size.width * 0.611f, top),
                 size = androidx.compose.ui.geometry.Size(w, h),
-                cornerRadius = androidx.compose.ui.geometry.CornerRadius(w * 0.32f, w * 0.32f)
+                cornerRadius = androidx.compose.ui.geometry.CornerRadius(w * 0.29f, w * 0.29f)
             )
         } else {
             val path = Path().apply {
-                moveTo(size.width * 0.29f, size.height * 0.19f)
-                lineTo(size.width * 0.79f, size.height * 0.50f)
-                lineTo(size.width * 0.29f, size.height * 0.81f)
+                moveTo(size.width * 0.139f, size.height * 0.073f)
+                lineTo(size.width * 0.878f, size.height * 0.50f)
+                lineTo(size.width * 0.139f, size.height * 0.927f)
                 close()
             }
             drawPath(path, Color.White)
@@ -1597,25 +1838,26 @@ internal fun ClassicPlayPause(playing: Boolean, modifier: Modifier = Modifier) {
     }
 }
 
-/** Anterior e proxima preenchidos do classico, barra e triangulo. */
+/** Anterior e proxima preenchidos do classico, desenho largo e
+ *  baixo de 44 por 27: barra fina e triangulo, como na previa. */
 @Composable
 internal fun ClassicSkip(next: Boolean, modifier: Modifier = Modifier) {
     Canvas(modifier = modifier) {
         fun x(v: Float) = if (next) size.width * v else size.width * (1f - v)
-        val barW = size.width * 0.11f
+        val barW = size.width * 0.10f
         drawRoundRect(
             Color.White,
             topLeft = Offset(
-                if (next) size.width * 0.72f else size.width * 0.17f,
-                size.height * 0.21f
+                if (next) size.width * 0.89f else size.width * 0.01f,
+                size.height * 0.04f
             ),
-            size = androidx.compose.ui.geometry.Size(barW, size.height * 0.58f),
-            cornerRadius = androidx.compose.ui.geometry.CornerRadius(barW * 0.4f, barW * 0.4f)
+            size = androidx.compose.ui.geometry.Size(barW, size.height * 0.92f),
+            cornerRadius = androidx.compose.ui.geometry.CornerRadius(barW * 0.45f, barW * 0.45f)
         )
         val path = Path().apply {
-            moveTo(x(0.17f), size.height * 0.23f)
-            lineTo(x(0.63f), size.height * 0.50f)
-            lineTo(x(0.17f), size.height * 0.77f)
+            moveTo(x(0.07f), size.height * 0.09f)
+            lineTo(x(0.65f), size.height * 0.50f)
+            lineTo(x(0.07f), size.height * 0.91f)
             close()
         }
         drawPath(path, Color.White)
@@ -1623,10 +1865,11 @@ internal fun ClassicSkip(next: Boolean, modifier: Modifier = Modifier) {
 }
 
 /**
- * Progresso do classico: trilha de 6dp e bolinha de 15dp que
- * engrossam para 12dp e 21dp ao arrastar, tempos crescendo junto,
- * como no Apple Music da previa. Padrao e a minutagem total,
- * toque alterna para o restante, igual ao moderno.
+ * Progresso do classico: trilha fina de 5dp que engrossa para
+ * 10dp ao arrastar, bolinha de 20dp so ao arrastar, tempos de
+ * 12dp apagados crescendo junto, como no Apple Music da previa.
+ * Padrao e a minutagem total, toque alterna para o restante,
+ * igual ao moderno.
  */
 @Composable
 internal fun ClassicSeekBar(
@@ -1644,16 +1887,16 @@ internal fun ClassicSeekBar(
     } else 0f
     val scrubbing = seeking != null
     val trackHeight by animateDpAsState(
-        if (scrubbing) 12.dp else 6.dp,
+        if (scrubbing) 10.dp else 5.dp,
         spring(dampingRatio = 0.85f, stiffness = 420f), label = "trilha-classica"
     )
-    val thumbSize by animateDpAsState(
-        if (scrubbing) 21.dp else 15.dp,
-        spring(dampingRatio = 0.85f, stiffness = 420f), label = "bolinha-classica"
+    val thumbAlpha by animateFloatAsState(
+        if (scrubbing) 1f else 0f,
+        tween(180), label = "bolinha-classica"
     )
-    val timesScale by animateFloatAsState(
-        if (scrubbing) 1.06f else 1f,
-        tween(200), label = "tempos-classicos"
+    val thumbScale by animateFloatAsState(
+        if (scrubbing) 1f else 0.6f,
+        tween(180), label = "bolinha-escala"
     )
     Box(
         modifier = Modifier.fillMaxWidth().height(28.dp)
@@ -1687,7 +1930,7 @@ internal fun ClassicSeekBar(
         Box(
             modifier = Modifier.fillMaxWidth().height(trackHeight)
                 .clip(RoundedCornerShape(999.dp))
-                .background(Color.White.copy(alpha = 0.30f))
+                .background(Color.White.copy(alpha = 0.28f))
         )
         Box(
             modifier = Modifier.fillMaxWidth(progress).height(trackHeight)
@@ -1698,53 +1941,62 @@ internal fun ClassicSeekBar(
             modifier = Modifier.fillMaxWidth(progress).height(24.dp),
             contentAlignment = Alignment.CenterEnd
         ) {
-            // Circulo branco limpo, sem sombra: a sombra depois do
-            // fundo desenhava uma luz estranha dentro da bolinha,
-            // como nos prints do Emerson.
+            // Bolinha so ao arrastar, circulo branco limpo, sem
+            // sombra: a sombra desenhava uma luz estranha dentro
+            // dela, como nos prints do Emerson.
             Box(
-                modifier = Modifier.size(thumbSize).clip(CircleShape)
+                modifier = Modifier.size(20.dp)
+                    .graphicsLayer {
+                        alpha = thumbAlpha
+                        scaleX = thumbScale; scaleY = thumbScale
+                    }
+                    .clip(CircleShape)
                     .background(Color.White)
             )
         }
     }
     Row(
-        modifier = Modifier.fillMaxWidth().graphicsLayer {
-            scaleX = timesScale; scaleY = timesScale
-        }
+        modifier = Modifier.fillMaxWidth().height(27.dp),
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        val timeColor = if (scrubbing) Color.White else Color.White.copy(alpha = 0.58f)
+        val timeColor = if (scrubbing) Color.White.copy(alpha = 0.92f)
+            else Color.White.copy(alpha = 0.55f)
         Text(
             formatDuration((progress * durationMs).toLong()),
-            color = timeColor, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold,
+            color = timeColor, fontSize = 12.sp, fontWeight = FontWeight.Medium,
             fontFamily = EmeryFont
         )
         Spacer(Modifier.weight(1f))
         Text(
             if (showTotal) formatDuration(durationMs)
             else "-" + formatDuration((durationMs - progress * durationMs).toLong().coerceAtLeast(0)),
-            color = timeColor, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold,
+            color = timeColor, fontSize = 12.sp, fontWeight = FontWeight.Medium,
             fontFamily = EmeryFont,
             modifier = Modifier.tap(enabled = controlsVisible) {
                 onTouch(); showTotal = !showTotal
-            }.padding(start = 12.dp, top = 4.dp, bottom = 4.dp)
+            }.padding(start = 12.dp)
         )
     }
 }
 
 /**
- * Controles do tema classico, da previa aprovada: titulo e artista
- * a esquerda com coracao e mais opcoes em circulos de vidro,
- * progresso que engrossa ao arrastar, transporte grande preenchido
- * e fileira de baixo so com aspas e fila. Sem barra de volume, sem
- * Lossless e sem AirPlay. Na letra os controles encolhem e a
- * fileira de baixo continua, combinando com o reprodutor.
- * Aleatorio e repetir moram na folha da fila, como no Apple Music.
+ * Controles do tema classico no padrao Apple Music da previa
+ * aprovada: titulo 20 semibold e artista 20 regular a esquerda,
+ * coracao e mais opcoes em circulos de vidro de 32dp, progresso
+ * fino, transporte largo e baixo com centros a 112dp e fileira
+ * de baixo com aspas e fila de 25dp, centros a 84dp das bordas e
+ * circulo claro atras do botao ativo. Sem barra de volume, sem
+ * Lossless e sem AirPlay. Com a letra aberta o bloco do titulo
+ * sai, mas o espaco dele fica reservado: progresso, transporte e
+ * fileira de baixo nao mudam de lugar. Aleatorio e repetir moram
+ * na folha da fila, como no Apple Music.
  */
 @Composable
 internal fun ClassicControls(
     song: Song,
     pb: PlaybackState,
     lyricsOpen: Boolean,
+    queueOpen: Boolean = false,
     lyricsEnabled: Boolean,
     favorite: Boolean,
     controlsVisible: Boolean,
@@ -1761,16 +2013,18 @@ internal fun ClassicControls(
     onArtist: () -> Unit,
     onAlbum: () -> Unit
 ) {
+    val titleBlock = if (landscape) 44.dp else 50.dp
+    val gapAfterTitle = if (landscape) 14.dp else 48.dp
     if (!lyricsOpen) {
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().height(titleBlock),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     song.title, color = Color.White,
-                    fontSize = if (landscape) 21.sp else 25.sp,
-                    fontWeight = FontWeight.Bold, letterSpacing = (-0.25).sp,
+                    fontSize = 20.sp, lineHeight = if (landscape) 24.sp else 25.sp,
+                    fontWeight = FontWeight.SemiBold, letterSpacing = (-0.2).sp,
                     fontFamily = EmeryFont, maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.tap(enabled = controlsVisible) {
@@ -1778,13 +2032,14 @@ internal fun ClassicControls(
                     }
                 )
                 Text(
-                    song.artist, color = Color.White.copy(alpha = 0.62f),
+                    song.artist, color = Color.White.copy(alpha = 0.58f),
                     fontSize = if (landscape) 16.sp else 20.sp,
-                    fontWeight = FontWeight.Medium, fontFamily = EmeryFont,
+                    lineHeight = if (landscape) 20.sp else 25.sp,
+                    fontWeight = FontWeight.Normal, fontFamily = EmeryFont,
                     maxLines = 1, overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.tap(enabled = controlsVisible) {
                         onTouch(); onArtist()
-                    }.padding(top = 2.dp)
+                    }
                 )
             }
             Spacer(Modifier.width(12.dp))
@@ -1793,76 +2048,113 @@ internal fun ClassicControls(
                 color = if (favorite) Color(0xFFFF375F) else Color.White,
                 enabled = controlsVisible
             ) { onTouch(); onFavorite() }
-            Spacer(Modifier.width(9.dp))
+            Spacer(Modifier.width(8.dp))
             ClassicGlassButton(
                 paths = LineIcons.pointsH,
                 color = Color.White,
-                enabled = controlsVisible
+                enabled = controlsVisible,
+                iconSize = 18.dp
             ) { onTouch(); onMore() }
         }
-        Spacer(Modifier.height(if (landscape) 14.dp else 22.dp))
+        Spacer(Modifier.height(gapAfterTitle))
+    } else if (!landscape) {
+        // Reserva do titulo: os controles de baixo ficam parados
+        // nas mesmas posicoes com a letra aberta ou fechada.
+        Spacer(Modifier.height(titleBlock + gapAfterTitle))
     }
     ClassicSeekBar(
         song = song, pb = pb, controlsVisible = controlsVisible,
         onTouch = onTouch, onSeek = onSeek
     )
-    Spacer(Modifier.height(if (lyricsOpen) 4.dp else if (landscape) 10.dp else 16.dp))
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.Center
+    Spacer(Modifier.height(if (landscape) 8.dp else 32.dp))
+    Box(
+        modifier = Modifier.fillMaxWidth().height(if (landscape) 56.dp else 64.dp)
     ) {
         Box(
-            modifier = Modifier.size(if (lyricsOpen) 50.dp else 56.dp).clip(CircleShape)
+            modifier = Modifier.align(Alignment.Center).offset(x = (-112).dp)
+                .size(width = 72.dp, height = if (landscape) 56.dp else 64.dp)
+                .clip(CircleShape)
                 .tap(enabled = controlsVisible) { onTouch(); onPrevious() },
             contentAlignment = Alignment.Center
-        ) { ClassicSkip(next = false, modifier = Modifier.size(if (lyricsOpen) 27.dp else 36.dp)) }
-        Spacer(Modifier.width(if (lyricsOpen) 26.dp else 34.dp))
+        ) {
+            ClassicSkip(
+                next = false,
+                modifier = Modifier.size(width = 44.dp, height = 27.dp)
+            )
+        }
         Box(
-            modifier = Modifier.size(if (lyricsOpen) 58.dp else 68.dp).clip(CircleShape)
+            modifier = Modifier.align(Alignment.Center)
+                .size(width = 72.dp, height = if (landscape) 56.dp else 64.dp)
+                .clip(CircleShape)
                 .tap(enabled = controlsVisible) { onTouch(); onToggle() },
             contentAlignment = Alignment.Center
-        ) { ClassicPlayPause(pb.playing, Modifier.size(if (lyricsOpen) 36.dp else 52.dp)) }
-        Spacer(Modifier.width(if (lyricsOpen) 26.dp else 34.dp))
+        ) {
+            ClassicPlayPause(
+                pb.playing,
+                Modifier.size(width = 36.dp, height = 44.dp)
+            )
+        }
         Box(
-            modifier = Modifier.size(if (lyricsOpen) 50.dp else 56.dp).clip(CircleShape)
+            modifier = Modifier.align(Alignment.Center).offset(x = 112.dp)
+                .size(width = 72.dp, height = if (landscape) 56.dp else 64.dp)
+                .clip(CircleShape)
                 .tap(enabled = controlsVisible) { onTouch(); onNext() },
             contentAlignment = Alignment.Center
-        ) { ClassicSkip(next = true, modifier = Modifier.size(if (lyricsOpen) 27.dp else 36.dp)) }
+        ) {
+            ClassicSkip(
+                next = true,
+                modifier = Modifier.size(width = 44.dp, height = 27.dp)
+            )
+        }
     }
-    Spacer(Modifier.height(if (lyricsOpen) 4.dp else if (landscape) 10.dp else 16.dp))
-    Row(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 36.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween
+    Spacer(Modifier.height(if (landscape) 8.dp else 34.dp))
+    Box(
+        modifier = Modifier.fillMaxWidth().height(48.dp)
     ) {
         if (lyricsEnabled) {
+            val activeAlpha by animateFloatAsState(
+                targetValue = if (lyricsOpen) 1f else 0f,
+                animationSpec = tween(300), label = "aspas-ativas"
+            )
             Box(
-                modifier = Modifier.size(48.dp).clip(CircleShape)
-                    .background(
-                        if (lyricsOpen) Color.White.copy(alpha = 0.92f)
-                        else Color.Transparent
-                    )
+                modifier = Modifier.align(Alignment.CenterStart)
+                    .offset(x = if (landscape) 0.dp else 28.dp)
+                    .size(48.dp).clip(CircleShape)
                     .tap(enabled = controlsVisible) { onTouch(); onLyrics() },
                 contentAlignment = Alignment.Center
             ) {
+                Box(
+                    modifier = Modifier.size(42.dp).clip(CircleShape)
+                        .background(Color.White.copy(alpha = 0.94f * activeAlpha))
+                )
                 LineIcon(
                     LineIcons.quotes,
-                    if (lyricsOpen) Color(0xFF241233) else Color.White.copy(alpha = 0.92f),
-                    Modifier.size(30.dp), 1.7f
+                    if (lyricsOpen) Color(0xFF241233)
+                    else Color.White.copy(alpha = 0.92f),
+                    Modifier.size(25.dp), 1.7f
                 )
             }
-        } else {
-            Spacer(Modifier.size(48.dp))
         }
+        val queueAlpha by animateFloatAsState(
+            targetValue = if (queueOpen) 1f else 0f,
+            animationSpec = tween(300), label = "fila-ativa"
+        )
         Box(
-            modifier = Modifier.size(48.dp).clip(CircleShape)
+            modifier = Modifier.align(Alignment.CenterEnd)
+                .offset(x = if (landscape) 0.dp else (-28).dp)
+                .size(48.dp).clip(CircleShape)
                 .tap(enabled = controlsVisible) { onTouch(); onQueue() },
             contentAlignment = Alignment.Center
         ) {
+            Box(
+                modifier = Modifier.size(42.dp).clip(CircleShape)
+                    .background(Color.White.copy(alpha = 0.94f * queueAlpha))
+            )
             LineIcon(
-                LineIcons.listPlay, Color.White.copy(alpha = 0.92f),
-                Modifier.size(27.dp), 1.9f
+                LineIcons.listPlay,
+                if (queueOpen) Color(0xFF241233)
+                else Color.White.copy(alpha = 0.92f),
+                Modifier.size(25.dp), 1.9f
             )
         }
     }

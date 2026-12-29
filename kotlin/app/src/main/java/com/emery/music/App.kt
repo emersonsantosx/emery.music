@@ -1899,6 +1899,7 @@ internal fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                 contrast = config.contrast,
                 favorite = currentSong.id in favorites,
                 lyricsOpen = lyricsOpen,
+                queueOpen = queueOpen,
                 grooveState = grooveGalleryState,
                 onClose = { playerOpen = false; lyricsOpen = false; playerDrag = 0f },
                 onToggle = { togglePlay() },
