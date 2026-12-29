@@ -317,8 +317,16 @@ internal fun HomeScreen(
                         contentPadding = PaddingValues(horizontal = 20.dp),
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        items(recents, key = { it.id }) { song ->
-                        Column(modifier = Modifier.width(cardWidth).clip(RoundedCornerShape(16.dp)).press(onClick = { onPlay(recents, song, null) }, onLongPress = { onMore?.invoke(song) })) {
+                        itemsIndexed(recents, key = { _, song -> song.id }) { index, song ->
+                        // Quatro cartoes encaixados sem a quinta
+                        // espiando: com margens de 20 e vaos de 12,
+                        // a quinta nasceria 8dp dentro da tela. O
+                        // respiro extra antes dela empurra a quinta
+                        // para fora; arrastando, ela entra normal.
+                        // O recorte arredondado vale so no topo, o
+                        // da capa: embaixo ele comia o comecinho da
+                        // primeira letra do artista, no canto curvo.
+                        Column(modifier = Modifier.width(cardWidth + if (index == 4) 9.dp else 0.dp).padding(start = if (index == 4) 9.dp else 0.dp).clip(RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp)).press(onClick = { onPlay(recents, song, null) }, onLongPress = { onMore?.invoke(song) })) {
                             SizedImage(
                                 song.albumArtUri, 360,
                                 Modifier.fillMaxWidth().aspectRatio(1f)
