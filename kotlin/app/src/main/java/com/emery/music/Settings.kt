@@ -544,7 +544,7 @@ internal fun SettingsScreen(
                             withStyle(SpanStyle(color = if (ThemeState.light) Color.Black else Color.White, fontWeight = FontWeight.Medium)) { append(".") }
                             withStyle(SpanStyle(color = Color(0xFF999999).copy(alpha = if (cursorVisible) 1f else 0f), fontWeight = FontWeight.Light, fontSize = 29.14.sp)) { append("\u2009|") }
                         },
-                        fontSize = 34.sp, letterSpacing = (-1.19).sp, fontFamily = EmeryFont
+                        fontSize = 34.sp, letterSpacing = (-1.19).sp, fontFamily = BrandFont
                     )
                     Text("Versão " + BuildConfig.VERSION_NAME, color = c.muted, fontSize = 13.5.sp, fontWeight = FontWeight.Medium, fontFamily = EmeryFont, modifier = Modifier.padding(top = 10.dp))
                 }

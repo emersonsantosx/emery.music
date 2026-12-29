@@ -281,7 +281,7 @@ internal fun Header(searchOpen: Boolean = false, settingsOpen: Boolean = false, 
                 withStyle(SpanStyle(color = Blue, fontWeight = FontWeight.Medium)) { append(".") }
                 withStyle(SpanStyle(color = ThemeState.colors.muted, fontWeight = FontWeight.Light, fontSize = 21.sp)) { append(" music") }
             },
-            fontSize = 26.sp, lineHeight = 32.sp, letterSpacing = (-0.91).sp, fontFamily = EmeryFont,
+            fontSize = 26.sp, lineHeight = 32.sp, letterSpacing = (-0.91).sp, fontFamily = BrandFont,
             modifier = Modifier.weight(1f)
         )
         // Ativo so iluminado na cor do album, sem circulo generico e

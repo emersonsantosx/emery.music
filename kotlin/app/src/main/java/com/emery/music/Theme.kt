@@ -457,6 +457,15 @@ internal val EmeryFont = FontFamily(
     Font(googleFont = Manrope, fontProvider = ManropeProvider, weight = FontWeight.Bold),
     Font(googleFont = Manrope, fontProvider = ManropeProvider, weight = FontWeight.ExtraBold)
 )
+// Inter Tight, a tipografia da identidade visual emery., so para o
+// cabecalho e. music e a marca emery.| do Sobre. O resto do app
+// continua na Manrope aprovada.
+internal val InterTight = GoogleFont("Inter Tight")
+internal val BrandFont = FontFamily(
+    Font(googleFont = InterTight, fontProvider = ManropeProvider, weight = FontWeight.Light),
+    Font(googleFont = InterTight, fontProvider = ManropeProvider, weight = FontWeight.Normal),
+    Font(googleFont = InterTight, fontProvider = ManropeProvider, weight = FontWeight.Medium)
+)
 
 /**
  * Estado de reproducao isolado: quem le a posicao e so a barra de progresso,
