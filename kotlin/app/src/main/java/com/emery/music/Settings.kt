@@ -524,14 +524,25 @@ internal fun SettingsScreen(
                     modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 30.dp, bottom = 26.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
+                    var cursorVisible by remember { mutableStateOf(true) }
+                    LaunchedEffect(Unit) {
+                        while (true) {
+                            delay(400)
+                            cursorVisible = !cursorVisible
+                        }
+                    }
                     Text(
                         buildAnnotatedString {
-                            // Sobre mostra so a marca: emery. no
-                            // desenho aprovado, eme leve, ry azul e
-                            // o ponto preto no claro, branco no escuro.
+                            // Sobre mostra so a marca: emery.| no
+                            // desenho da identidade, eme leve, ry azul,
+                            // ponto preto no claro e branco no escuro, e
+                            // o cursor cinza #999, leve e um pouco menor,
+                            // depois de um espaco fino proporcional,
+                            // piscando no ciclo de 0,8 s da identidade.
                             withStyle(SpanStyle(color = c.text, fontWeight = FontWeight.Light)) { append("eme") }
                             withStyle(SpanStyle(color = Blue, fontWeight = FontWeight.Medium)) { append("ry") }
                             withStyle(SpanStyle(color = if (ThemeState.light) Color.Black else Color.White, fontWeight = FontWeight.Medium)) { append(".") }
+                            withStyle(SpanStyle(color = Color(0xFF999999).copy(alpha = if (cursorVisible) 1f else 0f), fontWeight = FontWeight.Light, fontSize = 29.14.sp)) { append("\u2009|") }
                         },
                         fontSize = 34.sp, letterSpacing = (-1.19).sp, fontFamily = EmeryFont
                     )
