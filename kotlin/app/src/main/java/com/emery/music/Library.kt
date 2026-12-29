@@ -415,7 +415,7 @@ internal fun AlbumsScreen(
         }
         items(albums, key = { it.first().albumKey }) { albumSongs ->
             val first = albumSongs.first()
-            Column(modifier = Modifier.clip(RoundedCornerShape(18.dp)).press(onClick = { onAlbum(first.albumKey) }, onLongPress = { onAlbumOptions(first.albumKey) })) {
+            Column(modifier = Modifier.clip(RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp)).press(onClick = { onAlbum(first.albumKey) }, onLongPress = { onAlbumOptions(first.albumKey) })) {
                 SizedImage(first.albumArtUri, 540, Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(18.dp)).background(ThemeState.colors.surface2), first.album)
                 Text(first.album, color = ThemeState.colors.text, fontWeight = FontWeight.Bold, fontSize = 15.sp, letterSpacing = (-0.15).sp, fontFamily = EmeryFont, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 11.dp))
                 Text(
@@ -452,7 +452,7 @@ internal fun ArtistsScreen(
             SortPill(artistSortOptions.firstOrNull { it.id == sort }?.short ?: "Nome A a Z", onSort)
         }
         items(artists, key = { it.first }) { (artist, songCount, albumCount) ->
-            Column(modifier = Modifier.clip(RoundedCornerShape(18.dp)).press(onClick = { onArtist(artist) }, onLongPress = { onArtistOptions(artist) })) {
+            Column(modifier = Modifier.clip(RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp)).press(onClick = { onArtist(artist) }, onLongPress = { onArtistOptions(artist) })) {
                 ArtistPhoto(
                     artist,
                     songs,

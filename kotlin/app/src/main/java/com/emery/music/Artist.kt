@@ -386,7 +386,7 @@ internal fun ArtistScreen(
                     horizontalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
                     items(albums, key = { it.albumKey }) { song ->
-                        Column(modifier = Modifier.width(158.dp).clip(RoundedCornerShape(14.dp)).press(onClick = { onAlbum(song.albumKey) }, onLongPress = { onAlbumOptions(song.albumKey) })) {
+                        Column(modifier = Modifier.width(158.dp).clip(RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp)).press(onClick = { onAlbum(song.albumKey) }, onLongPress = { onAlbumOptions(song.albumKey) })) {
                             SizedImage(
                                 song.albumArtUri, 480,
                                 Modifier.size(158.dp).clip(RoundedCornerShape(14.dp)).background(c.surface2),

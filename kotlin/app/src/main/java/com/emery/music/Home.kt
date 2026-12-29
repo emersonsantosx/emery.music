@@ -310,23 +310,20 @@ internal fun HomeScreen(
                 SectionHead("Tocadas recentemente")
                 Spacer(Modifier.height(12.dp))
                 BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-                    // Largura exata do cartao de antes: tela menos
-                    // as margens de 20 e os tres vaos de 12, por 4.
-                    val cardWidth = (maxWidth - 40.dp - 36.dp) / 4
+                    // Quatro cartoes encaixados sem a quinta
+                    // espiando e sem vao desigual: margens e vaos
+                    // todos de 20, largura uniforme. A quinta
+                    // nasce fora da tela e so entra arrastando.
+                    // O recorte arredondado vale so no topo, o
+                    // da capa: embaixo ele comia o comecinho da
+                    // primeira letra do artista, no canto curvo.
+                    val cardWidth = (maxWidth - 40.dp - 60.dp) / 4
                     LazyRow(
                         contentPadding = PaddingValues(horizontal = 20.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        horizontalArrangement = Arrangement.spacedBy(20.dp)
                     ) {
-                        itemsIndexed(recents, key = { _, song -> song.id }) { index, song ->
-                        // Quatro cartoes encaixados sem a quinta
-                        // espiando: com margens de 20 e vaos de 12,
-                        // a quinta nasceria 8dp dentro da tela. O
-                        // respiro extra antes dela empurra a quinta
-                        // para fora; arrastando, ela entra normal.
-                        // O recorte arredondado vale so no topo, o
-                        // da capa: embaixo ele comia o comecinho da
-                        // primeira letra do artista, no canto curvo.
-                        Column(modifier = Modifier.width(cardWidth + if (index == 4) 9.dp else 0.dp).padding(start = if (index == 4) 9.dp else 0.dp).clip(RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp)).press(onClick = { onPlay(recents, song, null) }, onLongPress = { onMore?.invoke(song) })) {
+                        items(recents, key = { it.id }) { song ->
+                        Column(modifier = Modifier.width(cardWidth).clip(RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp)).press(onClick = { onPlay(recents, song, null) }, onLongPress = { onMore?.invoke(song) })) {
                             SizedImage(
                                 song.albumArtUri, 360,
                                 Modifier.fillMaxWidth().aspectRatio(1f)
@@ -359,7 +356,7 @@ internal fun HomeScreen(
             Column(modifier = Modifier.padding(horizontal = 20.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                     rowAlbums.forEach { song ->
-                        Column(modifier = Modifier.weight(1f).clip(RoundedCornerShape(18.dp)).press(onClick = { onAlbum(song.albumKey) }, onLongPress = { onAlbumOptions(song.albumKey) })) {
+                        Column(modifier = Modifier.weight(1f).clip(RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp)).press(onClick = { onAlbum(song.albumKey) }, onLongPress = { onAlbumOptions(song.albumKey) })) {
                             SizedImage(
                                 song.albumArtUri, 540,
                                 Modifier.fillMaxWidth().aspectRatio(1f)
@@ -387,7 +384,7 @@ internal fun HomeScreen(
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     rowArtists.forEach { artist ->
                         Column(
-                            modifier = Modifier.weight(1f).clip(RoundedCornerShape(18.dp)).press(onClick = { onArtist(artist) }, onLongPress = { onArtistOptions(artist) }),
+                            modifier = Modifier.weight(1f).clip(RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp)).press(onClick = { onArtist(artist) }, onLongPress = { onArtistOptions(artist) }),
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
                             ArtistPhoto(
@@ -417,7 +414,7 @@ internal fun HomeScreen(
                 Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                     rowCards.forEach { (key, open) ->
                         val pl = playlists.firstOrNull { "pl-${it.id}" == key }
-                        Column(modifier = Modifier.weight(1f).clip(RoundedCornerShape(18.dp)).press(onClick = open, onLongPress = { onPlaylistOptions(pl?.id) })) {
+                        Column(modifier = Modifier.weight(1f).clip(RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp)).press(onClick = open, onLongPress = { onPlaylistOptions(pl?.id) })) {
                             if (pl == null) {
                                 Box(
                                     modifier = Modifier.fillMaxWidth().aspectRatio(1.55f)
