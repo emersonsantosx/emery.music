@@ -301,19 +301,24 @@ internal fun HomeScreen(
         contentPadding = PaddingValues(top = LayoutState.topPad + LayoutState.fixedBlock, bottom = LayoutState.bottomPad + 18.dp)
     ) {
         item {
-            // Tocadas recentemente do aprovado: grade de 4 capas que
-            // cabe na largura, sem rolagem lateral, so quando ha
-            // recentes de verdade guardados.
+            // Tocadas recentemente: os mesmos 4 cartoes cabendo na
+            // largura, mas a fileira arrasta para a esquerda para
+            // ver as outras alem das 4, como o dedo espera. So
+            // quando ha recentes de verdade guardados.
             if (recents.isNotEmpty()) {
                 Spacer(Modifier.height(28.dp))
                 SectionHead("Tocadas recentemente")
                 Spacer(Modifier.height(12.dp))
-                Row(
-                    modifier = Modifier.padding(horizontal = 20.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    recents.take(4).forEach { song ->
-                        Column(modifier = Modifier.weight(1f).clip(RoundedCornerShape(16.dp)).press(onClick = { onPlay(recents, song, null) }, onLongPress = { onMore?.invoke(song) })) {
+                BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                    // Largura exata do cartao de antes: tela menos
+                    // as margens de 20 e os tres vaos de 12, por 4.
+                    val cardWidth = (maxWidth - 40.dp - 36.dp) / 4
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = 20.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        items(recents, key = { it.id }) { song ->
+                        Column(modifier = Modifier.width(cardWidth).clip(RoundedCornerShape(16.dp)).press(onClick = { onPlay(recents, song, null) }, onLongPress = { onMore?.invoke(song) })) {
                             SizedImage(
                                 song.albumArtUri, 360,
                                 Modifier.fillMaxWidth().aspectRatio(1f)
@@ -324,8 +329,8 @@ internal fun HomeScreen(
                             Text(song.title, color = if (song.id == currentId) TintState.accent else ThemeState.colors.text, fontWeight = FontWeight.Bold, fontSize = 13.5.sp, letterSpacing = (-0.01).sp, fontFamily = EmeryFont, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 9.dp))
                             Text(song.artist, color = ThemeState.colors.muted, fontSize = 12.5.sp, fontWeight = FontWeight.Medium, fontFamily = EmeryFont, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 1.dp))
                         }
+                        }
                     }
-                    repeat(4 - recents.take(4).size) { Spacer(Modifier.weight(1f)) }
                 }
             }
             Spacer(Modifier.height(30.dp))

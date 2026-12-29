@@ -453,7 +453,9 @@ internal fun SettingsScreen(
             }
 
             SettingsGroup("Modo carro") {
-                SettingsRow(Color(0xFF2E6E5E), LineIcons.car, "Abrir modo carro", "Paisagem") {
+                // Sem valor: modo carro ja e paisagem, a setinha
+                // sozinha ja diz que e um botao.
+                SettingsRow(Color(0xFF2E6E5E), LineIcons.car, "Abrir modo carro", "") {
                     onCarMode()
                 }
                 SettingsDivider()
@@ -831,8 +833,10 @@ internal fun SettingsRow(color: Color, paths: List<String>, name: String, value:
     ) {
         SettingsIcon(color, paths)
         Text(name, color = c.text, fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.16).sp, fontFamily = EmeryFont, modifier = Modifier.weight(1f))
-        Text(value, color = c.muted, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, fontFamily = EmeryFont)
-        Spacer(Modifier.size(6.dp))
+        if (value.isNotEmpty()) {
+            Text(value, color = c.muted, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, fontFamily = EmeryFont)
+            Spacer(Modifier.size(6.dp))
+        }
         LineIcon(LineIcons.chevronRight, c.faint, Modifier.size(17.dp), 2f)
     }
 }
