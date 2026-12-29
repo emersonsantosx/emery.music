@@ -1533,60 +1533,49 @@ private fun classicCoverBitmap(context: Context, song: Song): ImageBitmap? {
                 BitmapFactory.Options().apply { inSampleSize = sample }
             )
             if (decoded != null) {
-                // Quadrado central reduzido a 96px: ampliar depois
-                // com filtro nao traz detalhe de volta.
+                // Quadrado central reduzido a 48px: ampliar depois
+                // com filtro nao traz detalhe de volta. Pequeno de
+                // proposito, para a copia virar so mancha de cor.
                 val side = minOf(decoded.width, decoded.height)
                 val square = Bitmap.createBitmap(
                     decoded,
                     (decoded.width - side) / 2, (decoded.height - side) / 2,
                     side, side
                 )
-                val small = Bitmap.createScaledBitmap(square, 96, 96, true)
+                val small = Bitmap.createScaledBitmap(square, 48, 48, true)
                 if (small !== square) square.recycle()
                 if (square !== decoded) decoded.recycle()
-                var pixels = IntArray(96 * 96)
-                small.getPixels(pixels, 0, 96, 0, 0, 96, 96)
+                var pixels = IntArray(48 * 48)
+                small.getPixels(pixels, 0, 48, 0, 0, 48, 48)
                 small.recycle()
-                // Satura a arte antes do desfoque, 1,55 como na
-                // previa: e por isso que as cores do fundo parecem
-                // mais vivas que as da capa.
+                // Satura a arte antes do desfoque, 2,4, perto dos
+                // 2,75 da cena da Apple: e por isso que as cores
+                // do fundo parecem mais vivas que as da capa.
                 for (i in pixels.indices) {
                     val px = pixels[i]
                     val r = android.graphics.Color.red(px).toFloat()
                     val g = android.graphics.Color.green(px).toFloat()
                     val b = android.graphics.Color.blue(px).toFloat()
                     val luma = 0.299f * r + 0.587f * g + 0.114f * b
-                    fun sat(v: Float) = (luma + (v - luma) * 1.55f)
+                    fun sat(v: Float) = (luma + (v - luma) * 2.4f)
                         .roundToInt().coerceIn(0, 255)
                     pixels[i] = android.graphics.Color.rgb(sat(r), sat(g), sat(b))
                 }
-                // Desfoque forte do conjunto, uma vez so.
-                repeat(3) {
-                    pixels = boxBlurPass(pixels, 96, 96, horizontal = true)
-                    pixels = boxBlurPass(pixels, 96, 96, horizontal = false)
+                // Desfoque muito forte, uma vez so: seis passadas
+                // sobre 48px dao sigma perto de 13 por cento da
+                // copia, a mancha eterea da previa. Com tres
+                // passadas sobre 96px o quadrado girado aparecia
+                // como losango no aparelho.
+                repeat(6) {
+                    pixels = boxBlurPass(pixels, 48, 48, horizontal = true)
+                    pixels = boxBlurPass(pixels, 48, 48, horizontal = false)
                 }
-                // Borda macia assada no bitmap: a copia quadrada
-                // dissolve no fundo sem canto aparecendo.
-                for (y in 0 until 96) {
-                    for (x in 0 until 96) {
-                        val d = maxOf(
-                            kotlin.math.abs(x - 47.5f),
-                            kotlin.math.abs(y - 47.5f)
-                        ) / 48f
-                        val fade = ((1f - d) / 0.22f).coerceIn(0f, 1f)
-                        val alpha = (fade * fade * (3f - 2f * fade) * 255f)
-                            .roundToInt()
-                        val px = pixels[y * 96 + x]
-                        pixels[y * 96 + x] = android.graphics.Color.argb(
-                            alpha,
-                            android.graphics.Color.red(px),
-                            android.graphics.Color.green(px),
-                            android.graphics.Color.blue(px)
-                        )
-                    }
-                }
-                val blurred = Bitmap.createBitmap(96, 96, Bitmap.Config.ARGB_8888)
-                blurred.setPixels(pixels, 0, 96, 0, 0, 96, 96)
+                // Sem mascara assada: a borda da copia dissolve
+                // no desenho, em disco macio, e o mesmo bitmap
+                // serve de base em tela cheia sem vazar cor
+                // solida nos cantos.
+                val blurred = Bitmap.createBitmap(48, 48, Bitmap.Config.ARGB_8888)
+                blurred.setPixels(pixels, 0, 48, 0, 0, 48, 48)
                 result = blurred.asImageBitmap()
             }
         }
@@ -1673,17 +1662,17 @@ internal fun ClassicAlbumBackground(
     }
     val satExtra by animateFloatAsState(
         targetValue = when {
-            lyricsOpen -> 2.05f / 1.55f
-            queueOpen -> 1.8f / 1.55f
+            lyricsOpen -> 1.15f
+            queueOpen -> 1.08f
             else -> 1f
         },
         animationSpec = tween(1100), label = "fundo-saturacao"
     )
     val brightness by animateFloatAsState(
         targetValue = when {
-            lyricsOpen -> 0.74f
-            queueOpen -> 0.66f
-            else -> 0.58f
+            lyricsOpen -> 1.02f
+            queueOpen -> 0.95f
+            else -> 0.88f
         },
         animationSpec = tween(1100), label = "fundo-brilho"
     )
@@ -1698,17 +1687,17 @@ internal fun ClassicAlbumBackground(
     val veilOpacity by animateFloatAsState(
         targetValue = (when {
             lyricsOpen -> 0.38f
-            queueOpen -> 0.62f
-            else -> 1f
+            queueOpen -> 0.50f
+            else -> 0.55f
         } + if (lyricsOpen && contrast) 0.25f else 0f).coerceAtMost(1f),
         animationSpec = tween(1100), label = "fundo-veu"
     )
     val copies = remember {
         listOf(
-            ClassicBgCopy(1.25f, 0.52f, 0.507f, 349f, 0f, 0f, 0f, 242f, 349f, 61f, 71f, 1f),
-            ClassicBgCopy(0.80f, 0.40f, 0.590f, -175f, 2.1f, 0f, 0f, 157f, 190f, 53f, 59f, 0.92f),
-            ClassicBgCopy(0.50f, 0.62f, 0.397f, 123f, 4.0f, 0.15f, 0.125f, 134f, 157f, 43f, 47f, 0.94f),
-            ClassicBgCopy(0.25f, 0.50f, 0.498f, -95f, 5.6f, 0.17f, 0.138f, 110f, 134f, 37f, 41f, 0.96f)
+            ClassicBgCopy(1.25f, 0.52f, 0.507f, 349f, 0f, 0f, 0f, 242f, 349f, 61f, 71f, 0.85f),
+            ClassicBgCopy(0.80f, 0.40f, 0.590f, -175f, 2.1f, 0f, 0f, 157f, 190f, 53f, 59f, 0.75f),
+            ClassicBgCopy(0.50f, 0.62f, 0.397f, 123f, 4.0f, 0.15f, 0.125f, 134f, 157f, 43f, 47f, 0.80f),
+            ClassicBgCopy(0.25f, 0.50f, 0.498f, -95f, 5.6f, 0.17f, 0.138f, 110f, 134f, 37f, 41f, 0.85f)
         )
     }
     Box(modifier = Modifier.fillMaxSize().background(TintState.deep)) {
@@ -1726,13 +1715,35 @@ internal fun ClassicAlbumBackground(
                     val filter = ColorFilter.colorMatrix(
                         classicSceneMatrix(satExtra, brightness, contrastValue)
                     )
+                    // Base: a capa inteira espalhada pela tela,
+                    // desfocada, respirando devagar. Sem ela os
+                    // cantos vazavam a cor solida de tras e o
+                    // quadrado girado virava losango sobre ela.
+                    Image(
+                        bitmap = bmp,
+                        contentDescription = null,
+                        contentScale = ContentScale.FillBounds,
+                        filterQuality = FilterQuality.High,
+                        colorFilter = filter,
+                        modifier = Modifier.fillMaxSize()
+                            .graphicsLayer {
+                                val t = sceneTime.floatValue
+                                val breathe = 1.14f + 0.03f *
+                                    sin(6.28318f * t / 61f)
+                                scaleX = breathe; scaleY = breathe
+                                translationX = widthPx * 0.02f *
+                                    sin(6.28318f * t / 71f)
+                                translationY = heightPx * 0.015f *
+                                    cos(6.28318f * t / 93f)
+                            }
+                    )
                     copies.forEach { copy ->
                         val copySize = maxWidth * copy.size
                         Image(
                             bitmap = bmp,
                             contentDescription = null,
                             contentScale = ContentScale.FillBounds,
-                            filterQuality = FilterQuality.Low,
+                            filterQuality = FilterQuality.High,
                             colorFilter = filter,
                             modifier = Modifier.size(copySize)
                                 .offset(
@@ -1759,6 +1770,27 @@ internal fun ClassicAlbumBackground(
                                         sin(twoPi * t / copy.breathePeriod + copy.phase * 2.3f)
                                     scaleX = breathe; scaleY = breathe
                                     alpha = copy.alpha
+                                    compositingStrategy =
+                                        CompositingStrategy.Offscreen
+                                }
+                                // Mascara em disco macio: a copia
+                                // dissolve do centro para fora, sem
+                                // ponta de quadrado nem miniatura
+                                // reconhecivel, como a nevoa da previa.
+                                .drawWithContent {
+                                    drawContent()
+                                    drawRect(
+                                        brush = Brush.radialGradient(
+                                            0f to Color.Black,
+                                            0.35f to Color.Black.copy(alpha = 0.82f),
+                                            0.65f to Color.Black.copy(alpha = 0.38f),
+                                            0.85f to Color.Black.copy(alpha = 0.12f),
+                                            1f to Color.Transparent,
+                                            center = center,
+                                            radius = size.minDimension / 2f
+                                        ),
+                                        blendMode = BlendMode.DstIn
+                                    )
                                 }
                         )
                     }
