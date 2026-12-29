@@ -512,21 +512,21 @@ internal fun CarModeScreen(
                 )
             )
         )
-        // Com a letra aberta, o mesmo efeito escuro dos dois
-        // lados, a pedido do Emerson: o esquerdo espelha o
-        // direito que ja existia, para a letra ler sobre a foto
-        // sem o lado claro brigando com o texto. Entra e sai
+        // Lado esquerdo da tela como era antes da 0.3.58: veu
+        // leve fixo, sem escurecer junto da letra. O escuro
+        // novo mora na parte esquerda das letras, onde o texto
+        // comeca, com o mesmo nivel que ja existia no lado
+        // direito: a rampa sobe logo antes do painel da letra
+        // e ja esta cheia quando a primeira palavra aparece,
+        // seguindo escura ate a borda direita. Entra e sai
         // junto do desvanecer da letra, sem corte seco.
         Box(
             modifier = Modifier.fillMaxSize().background(
                 Brush.horizontalGradient(
-                    0f to Color(0xFF04060A).copy(
-                        alpha = 0.34f + 0.44f * lyricsAlpha
-                    ),
-                    0.28f to Color(0xFF04060A).copy(
-                        alpha = 0.11f + 0.51f * lyricsAlpha
-                    ),
-                    0.52f to Color.Transparent,
+                    0f to Color(0xFF04060A).copy(alpha = 0.34f),
+                    0.28f to Color(0xFF04060A).copy(alpha = 0.11f),
+                    0.44f to Color.Transparent,
+                    0.54f to Color(0xFF04060A).copy(alpha = 0.62f * lyricsAlpha),
                     0.72f to Color(0xFF04060A).copy(alpha = 0.62f * lyricsAlpha),
                     1f to Color(0xFF04060A).copy(alpha = 0.78f * lyricsAlpha)
                 )
