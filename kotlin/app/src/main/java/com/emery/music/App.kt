@@ -1684,25 +1684,38 @@ internal fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                         )
                     )
             )
-            // Veu longo da previa aprovada: 250dp derretendo, opaco na
-            // zona da marca e sumindo embaixo, so materializa ao rolar.
-            // Em repouso nao existe, a primeira fileira nasce inteira.
+            // Veu do topo, so materializa ao rolar: em repouso nao
+            // existe e a primeira fileira nasce inteira.
             if (LayoutState.topVeil > 0f) {
                 val veilAlpha = LayoutState.topVeil
-                // Com titulo fixo, o veu fica opaco ate abaixo da
-                // contagem e derrete nos 120dp seguintes, para o
-                // titulo ficar legivel e o cartao nao passar legivel
-                // atras dele nem cortar seco. Sem titulo fixo, o veu
-                // de 250dp da previa aprovada fica como estava.
-                val veilHeight = if (fixedTitle != null) 320.dp else 250.dp
-                val veilStops = if (fixedTitle != null) arrayOf(
-                    0f to scrimBase.copy(alpha = veilAlpha),
-                    0.55f to scrimBase.copy(alpha = 0.98f * veilAlpha),
-                    0.625f to scrimBase.copy(alpha = 0.95f * veilAlpha),
-                    0.75f to scrimBase.copy(alpha = 0.68f * veilAlpha),
-                    0.875f to scrimBase.copy(alpha = 0.32f * veilAlpha),
-                    1f to Color.Transparent
-                ) else arrayOf(
+                // Com titulo fixo, o veu fica opaco so ate logo
+                // abaixo do titulo e da contagem e derrete numa
+                // cauda curta de 40dp, terminando perto da frase:
+                // a cauda longa anterior descia ate 320dp e lavava
+                // os cartoes bem abaixo do titulo. A saudacao do
+                // Inicio nao tem contagem, entao o veu dela e 43dp
+                // mais curto, a diferenca exata dos blocos fixos.
+                // Sem titulo fixo, o veu de 250dp da previa aprovada
+                // fica como estava.
+                val veilHeight = when {
+                    fixedTitle == null -> 250.dp
+                    fixedTitle.greeting -> 184.dp
+                    else -> 227.dp
+                }
+                val veilStops = if (fixedTitle != null) {
+                    val h = veilHeight.value
+                    val tail = 40f
+                    arrayOf(
+                        0f to scrimBase.copy(alpha = veilAlpha),
+                        (h - tail) / h to scrimBase.copy(alpha = 0.98f * veilAlpha),
+                        (h - tail * 0.8f) / h to scrimBase.copy(alpha = 0.90f * veilAlpha),
+                        (h - tail * 0.6f) / h to scrimBase.copy(alpha = 0.72f * veilAlpha),
+                        (h - tail * 0.4f) / h to scrimBase.copy(alpha = 0.48f * veilAlpha),
+                        (h - tail * 0.2f) / h to scrimBase.copy(alpha = 0.22f * veilAlpha),
+                        (h - tail * 0.07f) / h to scrimBase.copy(alpha = 0.07f * veilAlpha),
+                        1f to Color.Transparent
+                    )
+                } else arrayOf(
                     0f to scrimBase.copy(alpha = veilAlpha),
                     0.52f to scrimBase.copy(alpha = 0.98f * veilAlpha),
                     0.64f to scrimBase.copy(alpha = 0.88f * veilAlpha),
