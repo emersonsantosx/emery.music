@@ -725,7 +725,7 @@ internal fun PlayerScreen(
                 song = song,
                 lyricsOpen = lyricsOpen,
                 queueOpen = queueOpen,
-                playing = pb.playing && screenActive && !queueOpen,
+                playing = screenActive && !queueOpen,
                 contrast = contrast
             )
         } else {
@@ -1919,31 +1919,106 @@ internal fun androidx.compose.foundation.layout.BoxScope.GrooveLayerPhoto(
 
 
 /**
- * Fundo do tema classico no jeito Apple Music aprovado na previa:
- * quatro copias da propria capa, de 125, 80, 50 e 25 por cento da
- * largura da tela, saturadas antes do desfoque forte e empilhadas.
- * O bitmap pequeno ja nasce saturado e pre-desfocado uma vez so,
- * fora da thread principal; na tela as copias so se movem por
- * transformacao, girando nos periodos medidos, as duas menores em
- * orbita continua e os centros vagando devagar, entao a cor
- * escorre e se mistura sem girar como imagem rigida. O relogio da
- * cena anda a 1,7 vez no reprodutor, perceptivel em poucos
- * segundos, a 2,4 vezes com a letra aberta, bem mais vivo, e a
- * 2,0 vezes com a fila aberta, deslizando entre os estados sem
- * corte seco. Pausado o movimento para junto. Troca de faixa faz
- * crossfade do ambiente de cor em 750ms. Player mais escuro e
- * menos saturado, a capa manda; letra mais saturada, mais
- * brilhante e com o veu aberto. Sem capa, vale a cor profunda.
+ * Fundo do tema classico no jeito Apple Music: poucas manchas
+ * grandes de cor tiradas da capa. A cor mais neutra fica no alto
+ * e a mais viva embaixo, e as manchas passeiam devagar no
+ * reprodutor e mais soltas com a letra aberta. Como no iPhone, o
+ * fundo continua se mexendo com a musica pausada. Sao degrades
+ * radiais, sem desfoque, entao vale em qualquer Android.
  */
-private val classicCoverCache = mutableMapOf<String, ImageBitmap?>()
+private class ClassicPalette(val colors: List<Color>, val light: Float)
 
-private fun classicCoverBitmap(context: Context, song: Song): ImageBitmap? {
-    synchronized(classicCoverCache) {
-        if (classicCoverCache.containsKey(song.albumKey)) {
-            return classicCoverCache[song.albumKey]
+private val classicPaletteCache = mutableMapOf<String, ClassicPalette?>()
+
+private fun classicLuma(c: FloatArray) = 0.299f * c[0] + 0.587f * c[1] + 0.114f * c[2]
+
+private fun classicChroma(c: FloatArray) =
+    maxOf(c[0], c[1], c[2]) - minOf(c[0], c[1], c[2])
+
+private fun classicDistance(a: FloatArray, b: FloatArray): Float {
+    val r = a[0] - b[0]; val g = a[1] - b[1]; val bl = a[2] - b[2]
+    return r * r + g * g + bl * bl
+}
+
+/** Cores principais da capa (k-means sobre 48x48), ja no tom do fundo. */
+private fun classicPaletteOf(pixels: IntArray): ClassicPalette {
+    val points = Array(pixels.size) { i ->
+        floatArrayOf(
+            android.graphics.Color.red(pixels[i]).toFloat(),
+            android.graphics.Color.green(pixels[i]).toFloat(),
+            android.graphics.Color.blue(pixels[i]).toFloat()
+        )
+    }
+    val mean = FloatArray(3)
+    for (pt in points) for (k in 0..2) mean[k] += pt[k] / points.size
+    // Sementes: a media e depois sempre o ponto mais distante.
+    val centers = mutableListOf(mean.copyOf())
+    repeat(5) {
+        var far = points[0]
+        var best = -1f
+        for (pt in points) {
+            var near = Float.MAX_VALUE
+            for (c in centers) near = minOf(near, classicDistance(pt, c))
+            if (near > best) { best = near; far = pt }
+        }
+        centers.add(far.copyOf())
+    }
+    val count = IntArray(centers.size)
+    repeat(10) {
+        val sums = Array(centers.size) { FloatArray(3) }
+        count.fill(0)
+        for (pt in points) {
+            var nearest = 0
+            for (i in 1 until centers.size) {
+                if (classicDistance(pt, centers[i]) <
+                    classicDistance(pt, centers[nearest])
+                ) nearest = i
+            }
+            count[nearest]++
+            for (k in 0..2) sums[nearest][k] += pt[k]
+        }
+        for (i in centers.indices) if (count[i] > 0) {
+            for (k in 0..2) centers[i][k] = sums[i][k] / count[i]
         }
     }
-    var result: ImageBitmap? = null
+    // Preto quase puro e cor rarissima ficam de fora.
+    var chosen = centers.indices.filter {
+        count[it] > points.size * 0.03f && classicLuma(centers[it]) > 32f
+    }
+    if (chosen.isEmpty()) chosen = listOf(centers.indices.maxByOrNull { count[it] } ?: 0)
+    chosen = chosen.sortedByDescending {
+        count[it] * (20f + classicChroma(centers[it]))
+    }.take(4)
+    val media = classicLuma(mean)
+    val light = ((media - 80f) / 60f).coerceIn(0f, 1f)
+    val toned = chosen.map { index ->
+        val c = centers[index]
+        val luma = classicLuma(c)
+        // Capa escura: fundo escuro, cor viva mais fechada. Capa
+        // clara: tudo claro e proximo, como na Apple.
+        val dark = (luma * (0.55f - 0.45f * classicChroma(c) / 255f)).coerceIn(28f, 85f)
+        val bright = 150f + (luma - media) * 0.25f
+        val target = dark + (bright - dark) * light
+        FloatArray(3) { k ->
+            (target + (c[k] - luma) * (0.8f - 0.2f * light)).coerceIn(0f, 255f)
+        }
+    }.sortedBy { classicChroma(it) }.toMutableList()
+    val top = toned.first()
+    val bottom = toned.last()
+    toned[0] = FloatArray(3) { k -> top[k] + (bottom[k] - top[k]) * 0.25f * light }
+    return ClassicPalette(
+        toned.map { Color(it[0] / 255f, it[1] / 255f, it[2] / 255f) },
+        light
+    )
+}
+
+private fun classicCoverPalette(context: Context, song: Song): ClassicPalette? {
+    synchronized(classicPaletteCache) {
+        if (classicPaletteCache.containsKey(song.albumKey)) {
+            return classicPaletteCache[song.albumKey]
+        }
+    }
+    var result: ClassicPalette? = null
     try {
         val bytes: ByteArray? = song.albumArtUri?.let { uri ->
             context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
@@ -1968,120 +2043,36 @@ private fun classicCoverBitmap(context: Context, song: Song): ImageBitmap? {
                 BitmapFactory.Options().apply { inSampleSize = sample }
             )
             if (decoded != null) {
-                // Quadrado central reduzido a 48px: ampliar depois
-                // com filtro nao traz detalhe de volta. Pequeno de
-                // proposito, para a copia virar so mancha de cor.
-                val side = minOf(decoded.width, decoded.height)
-                val square = Bitmap.createBitmap(
-                    decoded,
-                    (decoded.width - side) / 2, (decoded.height - side) / 2,
-                    side, side
-                )
-                val small = Bitmap.createScaledBitmap(square, 48, 48, true)
-                if (small !== square) square.recycle()
-                if (square !== decoded) decoded.recycle()
-                var pixels = IntArray(48 * 48)
+                val small = Bitmap.createScaledBitmap(decoded, 48, 48, true)
+                val pixels = IntArray(48 * 48)
                 small.getPixels(pixels, 0, 48, 0, 0, 48, 48)
-                small.recycle()
-                // Cor dominante da capa, pesada pelo croma: branco,
-                // preto e cinza quase nao contam.
-                var domR = 0f; var domG = 0f; var domB = 0f; var peso = 0f
-                for (px in pixels) {
-                    val r = android.graphics.Color.red(px).toFloat()
-                    val g = android.graphics.Color.green(px).toFloat()
-                    val b = android.graphics.Color.blue(px).toFloat()
-                    val luma = 0.299f * r + 0.587f * g + 0.114f * b
-                    val w = abs(r - luma) + abs(g - luma) + abs(b - luma)
-                    domR += (r - luma) * w
-                    domG += (g - luma) * w
-                    domB += (b - luma) * w
-                    peso += w
-                }
-                if (peso > 0f) { domR /= peso; domG /= peso; domB /= peso }
-                // Desfoque muito forte, uma vez so: seis passadas
-                // sobre 48px dao sigma perto de 13 por cento da
-                // copia, a mancha eterea da previa. Com tres
-                // passadas sobre 96px o quadrado girado aparecia
-                // como losango no aparelho.
-                repeat(6) {
-                    pixels = boxBlurPass(pixels, 48, 48, horizontal = true)
-                    pixels = boxBlurPass(pixels, 48, 48, horizontal = false)
-                }
-                // Sem mascara assada nem em disco: quem dissolve
-                // a borda quadrada da copia e o desfoque forte
-                // sobre a cena inteira, como na Apple. Mascara
-                // radial por copia desenhava circulos visiveis
-                // no fundo, o bug que o Emerson apontou.
-                // Tom como no Apple Music, ajustado DEPOIS da
-                // mistura: a luz e achatada em volta da media (capa
-                // clara fica clara e lisa, capa escura segue escura)
-                // e a cor dominante aquece as areas cinzentas.
-                var media = 0f
-                for (px in pixels) {
-                    media += 0.299f * android.graphics.Color.red(px) +
-                        0.587f * android.graphics.Color.green(px) +
-                        0.114f * android.graphics.Color.blue(px)
-                }
-                media /= pixels.size
-                val clara = ((media - 80f) / 60f).coerceIn(0f, 1f)
-                val alvo = media + (158f - media) * clara
-                for (i in pixels.indices) {
-                    val px = pixels[i]
-                    val r = android.graphics.Color.red(px).toFloat()
-                    val g = android.graphics.Color.green(px).toFloat()
-                    val b = android.graphics.Color.blue(px).toFloat()
-                    val luma = 0.299f * r + 0.587f * g + 0.114f * b
-                    val luz = alvo + (luma - media) * 0.4f
-                    fun tom(v: Float, dom: Float) =
-                        (luz + (v - luma) * 0.825f + dom * 0.5f)
-                            .roundToInt().coerceIn(0, 255)
-                    pixels[i] = android.graphics.Color.rgb(
-                        tom(r, domR), tom(g, domG), tom(b, domB)
-                    )
-                }
-                val blurred = Bitmap.createBitmap(48, 48, Bitmap.Config.ARGB_8888)
-                blurred.setPixels(pixels, 0, 48, 0, 0, 48, 48)
-                result = blurred.asImageBitmap()
+                if (small !== decoded) small.recycle()
+                decoded.recycle()
+                result = classicPaletteOf(pixels)
             }
         }
     } catch (_: Exception) {
         result = null
     }
-    synchronized(classicCoverCache) {
-        if (classicCoverCache.size > 24) classicCoverCache.clear()
-        classicCoverCache[song.albumKey] = result
+    synchronized(classicPaletteCache) {
+        if (classicPaletteCache.size > 24) classicPaletteCache.clear()
+        classicPaletteCache[song.albumKey] = result
     }
     return result
 }
 
-/** Matriz de cor da cena: saturacao extra sobre a arte ja
- *  saturada, brilho e contraste dos numeros medidos na previa. */
-private fun classicSceneMatrix(sat: Float, brightness: Float, contrast: Float): ColorMatrix {
-    val lr = 0.213f; val lg = 0.715f; val lb = 0.072f
-    val scale = brightness * contrast
-    val offset = (0.5f - 0.5f * contrast) * 255f
-    return ColorMatrix(
-        floatArrayOf(
-            (lr + (1f - lr) * sat) * scale, lg * (1f - sat) * scale,
-            lb * (1f - sat) * scale, 0f, offset,
-            lr * (1f - sat) * scale, (lg + (1f - lg) * sat) * scale,
-            lb * (1f - sat) * scale, 0f, offset,
-            lr * (1f - sat) * scale, lg * (1f - sat) * scale,
-            (lb + (1f - lb) * sat) * scale, 0f, offset,
-            0f, 0f, 0f, 1f, 0f
-        )
-    )
-}
+// Mancha: centro, raio (em larguras da tela), periodos e fase.
+private class ClassicBlob(
+    val cx: Float, val cy: Float, val radius: Float,
+    val periodX: Float, val periodY: Float, val phase: Float
+)
 
-// Copia do fundo: tamanho, centro, periodo de giro, fase, orbita,
-// periodos da orbita, respiro da escala, vagar do centro, alfa.
-private data class ClassicBgCopy(
-    val size: Float, val cx: Float, val cy: Float,
-    val spinPeriod: Float, val phase: Float,
-    val orbitX: Float, val orbitY: Float,
-    val orbitPeriodX: Float, val orbitPeriodY: Float,
-    val breathePeriod: Float, val wanderPeriod: Float,
-    val alpha: Float
+private val classicBlobs = listOf(
+    ClassicBlob(0.65f, 0.10f, 1.00f, 17f, 23f, 0f),
+    ClassicBlob(0.95f, 0.44f, 0.70f, 13f, 18f, 2.1f),
+    ClassicBlob(0.08f, 0.72f, 0.95f, 15f, 21f, 4.0f),
+    ClassicBlob(0.25f, 0.33f, 0.60f, 19f, 14f, 5.3f),
+    ClassicBlob(0.95f, 0.90f, 0.85f, 21f, 16f, 1.2f)
 )
 
 @Composable
@@ -2096,27 +2087,21 @@ internal fun ClassicAlbumBackground(
     // A cena anterior fica ate a nova estar pronta, e o crossfade
     // de 750ms atravessa o ambiente de cor sem corte seco.
     var scene by remember {
-        mutableStateOf<Pair<String, ImageBitmap?>?>(null)
+        mutableStateOf<Pair<String, ClassicPalette?>?>(null)
     }
     LaunchedEffect(song.albumKey) {
-        val bmp = withContext(Dispatchers.IO) { classicCoverBitmap(context, song) }
-        scene = song.albumKey to bmp
+        val palette = withContext(Dispatchers.IO) { classicCoverPalette(context, song) }
+        scene = song.albumKey to palette
     }
-    // Relogio lento da cena, 15 quadros por segundo como na web da
-    // Apple. O tempo e lido so dentro das camadas graficas das
-    // copias, entao nao recompõe a tela a cada quadro.
+    // O tempo e lido so no desenho, entao nao recompoe a tela.
     val sceneTime = remember { mutableFloatStateOf(0f) }
-    val sceneSpeed = remember { mutableFloatStateOf(5f) }
-    LaunchedEffect(playing, lyricsOpen, queueOpen) {
+    val sceneSpeed = remember { mutableFloatStateOf(1f) }
+    LaunchedEffect(playing, lyricsOpen) {
         if (!playing) return@LaunchedEffect
-        val target = when {
-            lyricsOpen -> 10f
-            queueOpen -> 5.5f
-            else -> 5f
-        }
+        val target = if (lyricsOpen) 2f else 1f
         var last = System.nanoTime()
         while (true) {
-            delay(66)
+            delay(33)
             val now = System.nanoTime()
             val dt = ((now - last) / 1_000_000_000f).coerceAtMost(0.1f)
             last = now
@@ -2125,206 +2110,92 @@ internal fun ClassicAlbumBackground(
             sceneTime.floatValue += dt * sceneSpeed.floatValue
         }
     }
-    // Intensidade por estado, equilibrada no aparelho: a letra
-    // continua mais viva que o player, mas sem brigar com o texto;
-    // a fila fica no meio do caminho e tudo desliza em 1,1 segundo.
-    val satExtraState = animateFloatAsState(
-        targetValue = when {
-            lyricsOpen -> 1.5f
-            queueOpen -> 1.08f
-            else -> 1f
-        },
-        animationSpec = tween(1100), label = "fundo-saturacao"
+    // Com a letra as manchas andam mais longe e a cor fica mais forte.
+    val travel = animateFloatAsState(
+        targetValue = if (lyricsOpen) 0.24f else 0.10f,
+        animationSpec = tween(1100), label = "fundo-passeio"
     )
-    val brightnessState = animateFloatAsState(
-        targetValue = when {
-            lyricsOpen -> 0.97f
-            queueOpen -> 0.98f
-            else -> 1f
-        },
-        animationSpec = tween(1100), label = "fundo-brilho"
-    )
-    val contrastValueState = animateFloatAsState(
-        targetValue = when {
-            lyricsOpen -> 1.04f
-            queueOpen -> 1f
-            else -> 1f
-        },
-        animationSpec = tween(1100), label = "fundo-contraste"
+    val boost = animateFloatAsState(
+        targetValue = if (lyricsOpen) 1.2f else 1f,
+        animationSpec = tween(1100), label = "fundo-cor"
     )
     val veilOpacityState = animateFloatAsState(
         // Quase sem veu, como na Apple. So o modo de alto
         // contraste da letra escurece de verdade.
         targetValue = when {
             lyricsOpen && contrast -> 0.75f
-            lyricsOpen -> 0.2f
+            queueOpen -> 0.2f
             else -> 0.12f
         },
         animationSpec = tween(1100), label = "fundo-veu"
     )
-    // Desfoque forte sobre o conjunto, o passo que faltava:
-    // na previa aprovada a cena inteira leva blur de 84px no
-    // player e 72px na letra, com a cena ampliada para a franja
-    // ficar fora da tela. Aqui o bitmap ja nasce pre-desfocado,
-    // entao o raio da cena e um pouco menor e o resultado e o
-    // mesmo: nenhuma forma geometrica reconhecivel, so nevoa.
-    val sceneBlurState = animateFloatAsState(
-        targetValue = when {
-            lyricsOpen -> 64f
-            queueOpen -> 84f
-            else -> 90f
-        },
-        animationSpec = tween(1100), label = "fundo-desfoque"
-    )
-    // Matriz e raio quantizados: a transicao de 1,1s nao recompõe
-    // a cena a cada quadro so para ajustar cor e blur em passos
-    // invisiveis. O veu anda na camada grafica.
-    val satExtra by remember {
-        derivedStateOf { (satExtraState.value * 50f).roundToInt() / 50f }
-    }
-    val brightness by remember {
-        derivedStateOf { (brightnessState.value * 50f).roundToInt() / 50f }
-    }
-    val contrastValue by remember {
-        derivedStateOf { (contrastValueState.value * 50f).roundToInt() / 50f }
-    }
-    val sceneBlur by remember {
-        derivedStateOf { (sceneBlurState.value / 2f).roundToInt() * 2f }
-    }
-    val copies = remember {
-        listOf(
-            ClassicBgCopy(1.25f, 0.52f, 0.507f, 349f, 0f, 0f, 0f, 242f, 349f, 61f, 71f, 0.85f),
-            ClassicBgCopy(0.80f, 0.40f, 0.590f, -175f, 2.1f, 0f, 0f, 157f, 190f, 53f, 59f, 0.75f),
-            ClassicBgCopy(0.50f, 0.62f, 0.397f, 123f, 4.0f, 0.15f, 0.125f, 134f, 157f, 43f, 47f, 0.80f),
-            ClassicBgCopy(0.25f, 0.50f, 0.498f, -95f, 5.6f, 0.17f, 0.138f, 110f, 134f, 37f, 41f, 0.85f)
-        )
-    }
     Box(modifier = Modifier.fillMaxSize().background(TintState.deep)) {
         Crossfade(
             targetState = scene,
             animationSpec = tween(750),
             label = "fundo-ambiente"
         ) { current ->
-            val bmp = current?.second
-            if (bmp != null) {
-                BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-                  // Cena 44 por cento maior que a tela, como o
-                  // inset de menos 22 por cento da previa: o
-                  // desfoque do conjunto dissolve as copias
-                  // quadradas e a franja transparente fica fora.
-                  // Cena montada em um quarto do tamanho e ampliada
-                  // por escala depois do blur: o desfoque forte
-                  // renderiza numa superficie bem menor e o visual
-                  // final e o mesmo, nevoa de cor sem forma.
-                  Box(
-                      modifier = Modifier
-                          .requiredSize(maxWidth * 0.36f, maxHeight * 0.36f)
-                          .offset(x = -maxWidth * 0.22f, y = -maxHeight * 0.22f)
-                          .graphicsLayer {
-                              scaleX = 4f; scaleY = 4f
-                              transformOrigin = TransformOrigin(0f, 0f)
-                          }
-                          .blur((sceneBlur / 4f).dp)
-                  ) {
-                    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-                    val density = LocalDensity.current
-                    val widthPx = with(density) { maxWidth.toPx() }
-                    val heightPx = with(density) { maxHeight.toPx() }
-                    val filter = ColorFilter.colorMatrix(
-                        classicSceneMatrix(satExtra, brightness, contrastValue)
+            val palette = current?.second
+            if (palette != null) {
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    val t = sceneTime.floatValue
+                    val amp = travel.value
+                    val strength = boost.value
+                    fun vivid(c: Color): Color {
+                        val luma = 0.299f * c.red + 0.587f * c.green + 0.114f * c.blue
+                        fun channel(v: Float) =
+                            (luma + (v - luma) * strength).coerceIn(0f, 1f)
+                        return Color(channel(c.red), channel(c.green), channel(c.blue))
+                    }
+                    fun scaled(c: Color, f: Float) = Color(
+                        (c.red * f).coerceIn(0f, 1f),
+                        (c.green * f).coerceIn(0f, 1f),
+                        (c.blue * f).coerceIn(0f, 1f)
                     )
-                    // Base: a capa inteira espalhada pela tela,
-                    // desfocada, respirando devagar. Sem ela os
-                    // cantos vazavam a cor solida de tras e o
-                    // quadrado girado virava losango sobre ela.
-                    Image(
-                        bitmap = bmp,
-                        contentDescription = null,
-                        contentScale = ContentScale.FillBounds,
-                        filterQuality = FilterQuality.High,
-                        colorFilter = filter,
-                        modifier = Modifier.fillMaxSize()
-                            .graphicsLayer {
-                                val t = sceneTime.floatValue
-                                val breathe = 1.14f + 0.03f *
-                                    sin(6.28318f * t / 61f)
-                                scaleX = breathe; scaleY = breathe
-                                translationX = widthPx * 0.02f *
-                                    sin(6.28318f * t / 71f)
-                                translationY = heightPx * 0.015f *
-                                    cos(6.28318f * t / 93f)
-                            }
+                    val colors = palette.colors.map { vivid(it) }
+                    val top = colors.first()
+                    val bottom = colors.last()
+                    val middle = colors[colors.size / 2]
+                    drawRect(
+                        Brush.verticalGradient(
+                            0f to top, 0.2f to top,
+                            0.9f to bottom, 1f to bottom,
+                            startY = 0f, endY = size.height
+                        )
                     )
-                    copies.forEach { copy ->
-                        val copySize = maxWidth * copy.size
-                        Image(
-                            bitmap = bmp,
-                            contentDescription = null,
-                            contentScale = ContentScale.FillBounds,
-                            filterQuality = FilterQuality.High,
-                            colorFilter = filter,
-                            modifier = Modifier.requiredSize(copySize)
-                                .offset(
-                                    x = maxWidth * copy.cx - copySize / 2,
-                                    y = maxHeight * copy.cy - copySize / 2
-                                )
-                                .graphicsLayer {
-                                    val t = sceneTime.floatValue
-                                    val twoPi = 6.28318f
-                                    // Orbita continua das menores e
-                                    // centro vagando devagar: a cor
-                                    // escorre sem inverter o sentido.
-                                    translationX = widthPx * (
-                                        copy.orbitX * sin(twoPi * t / copy.orbitPeriodX + copy.phase) +
-                                            0.03f * sin(twoPi * t / copy.wanderPeriod + copy.phase)
-                                        )
-                                    translationY = heightPx * (
-                                        copy.orbitY * sin(twoPi * t / copy.orbitPeriodY + copy.phase * 1.7f) +
-                                            0.02f * cos(twoPi * t / (copy.wanderPeriod * 1.31f) + copy.phase * 1.4f)
-                                        )
-                                    rotationZ = 360f * t / copy.spinPeriod +
-                                        copy.phase * 57.2958f
-                                    val breathe = 1f + 0.045f *
-                                        sin(twoPi * t / copy.breathePeriod + copy.phase * 2.3f)
-                                    scaleX = breathe; scaleY = breathe
-                                    alpha = copy.alpha
-                                    compositingStrategy =
-                                        CompositingStrategy.Offscreen
-                                }
-                                // Sem mascara em disco: ela desenhava
-                                // circulos reconheciveis sobre a base.
-                                // Quem dissolve a copia quadrada e o
-                                // desfoque da cena inteira. A mascara
-                                // so fica de reserva abaixo do
-                                // Android 12, onde o blur da cena nao
-                                // existe e o quadrado apareceria.
-                                .then(
-                                    if (Build.VERSION.SDK_INT >= 31) Modifier
-                                    else Modifier.drawWithContent {
-                                    drawContent()
-                                    drawRect(
-                                        brush = Brush.radialGradient(
-                                            0f to Color.Black,
-                                            0.35f to Color.Black.copy(alpha = 0.82f),
-                                            0.65f to Color.Black.copy(alpha = 0.38f),
-                                            0.85f to Color.Black.copy(alpha = 0.12f),
-                                            1f to Color.Transparent,
-                                            center = center,
-                                            radius = size.minDimension / 2f
-                                        ),
-                                        blendMode = BlendMode.DstIn
-                                    )
-                                    }
-                                )
+                    val blobColors = listOf(
+                        top,
+                        scaled(top, 1.2f),
+                        bottom,
+                        middle,
+                        scaled(bottom, 0.4f + 0.55f * palette.light)
+                    )
+                    classicBlobs.forEachIndexed { i, blob ->
+                        val twoPi = 6.28318f
+                        val center = Offset(
+                            size.width *
+                                (blob.cx + amp * sin(twoPi * t / blob.periodX + blob.phase)),
+                            size.height *
+                                (blob.cy + amp * 0.7f * cos(twoPi * t / blob.periodY + blob.phase))
+                        )
+                        val color = blobColors[i]
+                        val radius = size.width * blob.radius
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                0f to color.copy(alpha = 0.85f),
+                                0.5f to color.copy(alpha = 0.45f),
+                                1f to color.copy(alpha = 0f),
+                                center = center,
+                                radius = radius
+                            ),
+                            radius = radius,
+                            center = center
                         )
                     }
-                    }
-                  }
                 }
             }
         }
-        // Veu para leitura: fechado no player, aberto na letra,
-        // sem apagar a cor.
+        // Veu para leitura, so de leve.
         Box(
             modifier = Modifier.fillMaxSize()
                 .graphicsLayer { alpha = veilOpacityState.value }
