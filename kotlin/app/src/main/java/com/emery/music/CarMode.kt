@@ -119,8 +119,11 @@ internal fun CarModeScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
-    // Letra aberta no reprodutor atravessa para o carro.
-    var lyricsOpen by remember { mutableStateOf(SeekDisplayHolder.lyricsCarry) }
+    // Letra aberta no reprodutor atravessa para o carro, se a
+    // letra estiver ligada nas configuracoes.
+    var lyricsOpen by remember {
+        mutableStateOf(lyricsEnabled && SeekDisplayHolder.lyricsCarry)
+    }
     var queueOpen by remember { mutableStateOf(false) }
     var controlsVisible by remember { mutableStateOf(true) }
     var lastTouchMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
@@ -357,6 +360,17 @@ internal fun CarModeScreen(
     val latestQueueOpen by rememberUpdatedState(queueOpen)
     val latestLyricsOpen by rememberUpdatedState(lyricsOpen)
     val latestControlsVisible by rememberUpdatedState(controlsVisible)
+
+    // Sair do carro devolve a letra ao reprodutor: grava o estado
+    // final aqui, mesmo se a ultima troca ainda nao tinha passado
+    // pelo efeito, e marca o retorno pendente para o reprodutor
+    // reaplicar ao abrir, aberta ou fechada como ficou no carro.
+    DisposableEffect(Unit) {
+        onDispose {
+            SeekDisplayHolder.lyricsCarry = latestLyricsOpen
+            SeekDisplayHolder.lyricsReturnPending = true
+        }
+    }
     val latestSwipeAnimating by rememberUpdatedState(swipeAnimating)
 
     // Navegar na musica segurando um segundo e arrastando,

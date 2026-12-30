@@ -66,6 +66,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -250,6 +251,12 @@ internal fun rememberScreenActive(): State<Boolean> {
 internal object SeekDisplayHolder {
     var showTotal by mutableStateOf(true)
     var lyricsCarry by mutableStateOf(false)
+    // Saida do modo carro aguardando o reprodutor: o carro grava
+    // aqui o estado da letra ao sair, e o reprodutor reaplica na
+    // primeira composicao dele, mesmo que o aplicativo volte antes
+    // para as configuracoes ou para a tela inicial. Sem esta marca,
+    // abrir o reprodutor com o estado velho apagava o retorno.
+    var lyricsReturnPending by mutableStateOf(false)
 }
 
 /** Posicao otimista da barra: ao soltar a busca, ou trocar de
@@ -441,8 +448,32 @@ internal fun PlayerScreen(
         seekDisplay.optimistic = target
         onSeek(target)
     }
-    // Letra aberta atravessa para o modo carro.
-    LaunchedEffect(lyricsOpen) { SeekDisplayHolder.lyricsCarry = lyricsOpen }
+    // Letra aberta atravessa para o modo carro e volta dele. Na
+    // primeira composicao, se a saida do carro deixou retorno
+    // pendente, o estado que vale e o do carro: alterna uma vez
+    // pelo proprio botao da letra quando o aplicativo ainda guarda
+    // o estado velho, sem gravar esse estado velho por cima do
+    // retorno. Sem retorno pendente, espelha o estado atual para
+    // a entrada no carro, e cada troca depois disso atualiza.
+    val onLyricsNow by rememberUpdatedState(onLyrics)
+    var lyricsEntryHandled by remember { mutableStateOf(false) }
+    LaunchedEffect(lyricsOpen) {
+        if (!lyricsEntryHandled) {
+            lyricsEntryHandled = true
+            if (SeekDisplayHolder.lyricsReturnPending) {
+                SeekDisplayHolder.lyricsReturnPending = false
+                // Letra desligada nas configuracoes nao reabre
+                // pelo retorno, mas fechar pelo retorno vale.
+                if (SeekDisplayHolder.lyricsCarry != lyricsOpen &&
+                    (lyricsEnabled || !SeekDisplayHolder.lyricsCarry)
+                ) onLyricsNow()
+            } else {
+                SeekDisplayHolder.lyricsCarry = lyricsOpen
+            }
+        } else {
+            SeekDisplayHolder.lyricsCarry = lyricsOpen
+        }
+    }
     var interfaceVisible by remember { mutableStateOf(true) }
     // Controles da letra: somem depois de 5s sem toque, nos dois temas. Com eles
     // ocultos, tocar na faixa de cima, onde moram capa, informacoes
@@ -506,6 +537,20 @@ internal fun PlayerScreen(
     // juntos e o album volta com eles, mesma mola nos dois sentidos.
     val playerLandscape = LocalConfiguration.current.screenWidthDp >
         LocalConfiguration.current.screenHeightDp
+    // Classico no paisagem: capa ou letra a esquerda e controles
+    // na coluna da direita, com a letra aberta ou fechada, como no
+    // retrato eles nao mudam de lugar ao abrir a letra. Antes, com
+    // a letra aberta, a coluna descia para a base em largura total.
+    val classicLandscape = classicTheme && playerLandscape
+    // Com a letra aberta o cabecalho classico cresce, a miniatura
+    // de 54dp no lugar do botao de 44dp, e a caixa abaixo dele
+    // encolhe: o centro dela desceria metade dessa diferenca e
+    // arrastaria a coluna centrada junto. Compensar metade do
+    // crescimento mantem os controles parados no ponto aprovado
+    // sem letra. Medido do cabecalho de verdade, nao de um valor
+    // fixo, para valer tambem com fonte maior, e lido na camada
+    // grafica de cada peca para a compensacao entrar no mesmo
+    // quadro em que o cabecalho muda de altura, sem salto.
     val infoBottomState = animateDpAsState(
         // Oculto um pouco mais baixo, perto da margem sem colar nela,
         // no retrato e no paisagem. Lido so na camada grafica: a
@@ -528,6 +573,13 @@ internal fun PlayerScreen(
     val scrubState = remember(song.id) { LongPressScrubState() }
     scrubStateRef[0] = scrubState
     val scrubDensity = LocalDensity.current.density
+    // Compensacao do cabecalho classico no paisagem, lida na
+    // camada grafica: metade do crescimento dele com a letra.
+    val classicHeaderShiftPx = {
+        if (classicLandscape && headerHeightPx > 0) {
+            (headerHeightPx - 64f * scrubDensity) / 2f
+        } else 0f
+    }
     // Minimizar arrastando para baixo, do topo ou da foto: o cartao
     // segue o dedo com a velocidade do gesto, encolhe, arredonda e
     // ganha sombra enquanto mini player e barra reaparecem atras com
@@ -622,15 +674,18 @@ internal fun PlayerScreen(
                 state = scrubState,
                 canArm = { pos, width, height ->
                     val topLimit = headerHeightPx + 44f * scrubDensity
-                    val bottomLimit = if (controlsHeightPx > 0) {
-                        height - controlsHeightPx
-                    } else (height * 0.78f).toInt()
-                    pos.y > topLimit && pos.y < bottomLimit &&
-                        // Classico no paisagem: controles moram a
-                        // direita, a navegacao arma na capa e no
-                        // fundo a esquerda deles.
-                        !(classicTheme && playerLandscape && !lyricsOpen &&
-                            pos.x > width * 0.46f)
+                    if (classicLandscape) {
+                        // Controles moram na coluna da direita com
+                        // e sem letra: a navegacao arma na capa, no
+                        // fundo e nas linhas a esquerda deles, em
+                        // qualquer altura abaixo do cabecalho.
+                        pos.y > topLimit && pos.x <= width * 0.46f
+                    } else {
+                        val bottomLimit = if (controlsHeightPx > 0) {
+                            height - controlsHeightPx
+                        } else (height * 0.78f).toInt()
+                        pos.y > topLimit && pos.y < bottomLimit
+                    }
                 },
                 durationMs = {
                     if (pb.durationMs > 0) pb.durationMs else song.durationMs
@@ -797,8 +852,17 @@ internal fun PlayerScreen(
             // bordas, e os controles flutuam sobre ela.
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             if (lyricsOpen || lyricsBgAlpha > 0.01f) {
+                // Classico no paisagem a letra mora a esquerda, no
+                // lugar da capa, e os controles ficam parados na
+                // coluna da direita: a linha nao passa por tras
+                // deles nem o escudo deles cobre a letra. Nos
+                // outros casos ela segue em tela cheia por baixo
+                // dos controles da base, como aprovado.
                 Box(
-                    modifier = Modifier.fillMaxSize()
+                    modifier = (if (classicLandscape) {
+                        Modifier.align(Alignment.CenterStart)
+                            .fillMaxHeight().fillMaxWidth(0.46f)
+                    } else Modifier.fillMaxSize())
                         .alpha(lyricsBgAlpha)
                         .graphicsLayer {
                             translationY = (1f - lyricsBgAlpha) * 42f
@@ -828,6 +892,12 @@ internal fun PlayerScreen(
                 ) {
                     LyricsView(
                         song = song, pb = pb, contrast = contrast,
+                        // Altura real acima da caixa da letra,
+                        // cabecalho medido mais a barra de status:
+                        // e dela que a ancora sai, igual no
+                        // classico e no moderno.
+                        topOffsetPx = headerHeightPx +
+                            WindowInsets.statusBars.getTop(LocalDensity.current),
                         onSeek = { userTouched(); seekTo(it) },
                         onUserTouch = { userTouched() },
                         onCloseLyrics = { userTouched(); onLyrics() },
@@ -1025,8 +1095,18 @@ internal fun PlayerScreen(
                     with(shieldDensity) { controlsHeightPx.toDp() }
                 } else 196.dp
                 Box(
-                    modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                    // O escudo acompanha a coluna: na base em
+                    // largura total, ou centrado a direita no
+                    // classico em paisagem, com a mesma compensacao
+                    // do cabecalho, sem cobrir a letra a esquerda.
+                    modifier = Modifier.align(
+                        if (classicLandscape) Alignment.CenterEnd
+                        else Alignment.BottomCenter
+                    ).fillMaxWidth(if (classicLandscape) 0.54f else 1f)
                         .height(shieldHeight)
+                        .graphicsLayer {
+                            translationY = -classicHeaderShiftPx()
+                        }
                         .pointerInput(song.id) {
                             awaitPointerEventScope {
                                 var downPos: Offset? = null
@@ -1101,26 +1181,31 @@ internal fun PlayerScreen(
             }
             Column(
                 modifier = Modifier
+                    // Classico no paisagem a coluna fica centrada a
+                    // direita com e sem letra, mesmos respiros e
+                    // mesma altura: abrir a letra nao move nenhum
+                    // controle, igual ao retrato.
                     .align(
-                        if (classicTheme && playerLandscape && !lyricsOpen) Alignment.CenterEnd
+                        if (classicLandscape) Alignment.CenterEnd
                         else Alignment.BottomCenter
                     )
-                    .fillMaxWidth(
-                        if (classicTheme && playerLandscape && !lyricsOpen) 0.54f else 1f
-                    )
+                    .fillMaxWidth(if (classicLandscape) 0.54f else 1f)
                     .graphicsLayer {
                         alpha = controlsAlphaState.value *
                             if (classicTheme) 1f else interfaceAlphaState.value
+                        translationY = -classicHeaderShiftPx()
                     }
                     .onSizeChanged { controlsHeightPx = it.height }
                     .then(if (!controlsVisible) Modifier.tap { userTouched() } else Modifier)
                     .navigationBarsPadding()
                     .padding(
-                        start = if (classicTheme && playerLandscape && !lyricsOpen) 10.dp
+                        start = if (classicLandscape) 10.dp
                             else if (classicTheme) 32.dp else 22.dp,
-                        end = if (classicTheme && playerLandscape) 40.dp
+                        end = if (classicLandscape) 40.dp
                             else if (classicTheme) 32.dp else 22.dp,
-                        top = if (classicTheme && !lyricsOpen) 0.dp else 28.dp,
+                        top = if (classicLandscape ||
+                            (classicTheme && !lyricsOpen)
+                        ) 0.dp else 28.dp,
                         bottom = if (classicTheme && !playerLandscape) 28.dp
                             else if (classicTheme) 24.dp else 18.dp
                     )
@@ -1231,8 +1316,23 @@ internal fun PlayerScreen(
                     .tap { userTouched() }
             )
             Box(
-                modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                // A faixa de baixo acompanha os controles: na base
+                // em largura total, ou sobre a coluna da direita
+                // no classico em paisagem, centrada nela e com a
+                // compensacao do cabecalho. A letra a esquerda
+                // continua tocavel e rolavel com eles ocultos.
+                modifier = Modifier.align(
+                    if (classicLandscape) Alignment.CenterEnd
+                    else Alignment.BottomCenter
+                ).fillMaxWidth(if (classicLandscape) 0.54f else 1f)
                     .height(controlsZone)
+                    .graphicsLayer {
+                        if (classicLandscape) {
+                            translationY = with(zoneDensity) {
+                                headerZone.toPx()
+                            } / 2f - classicHeaderShiftPx()
+                        }
+                    }
                     .pointerInput(song.id) {
                         // Consome na passagem inicial, antes da
                         // linha atras: nem o toque nem a rolagem
@@ -2561,9 +2661,11 @@ internal fun ClassicControls(
             ) { onTouch(); onMore() }
         }
         Spacer(Modifier.height(gapAfterTitle))
-    } else if (!landscape) {
-        // Reserva do titulo: os controles de baixo ficam parados
-        // nas mesmas posicoes com a letra aberta ou fechada.
+    } else {
+        // Reserva do titulo nas duas orientacoes: progresso,
+        // transporte e fileira de baixo ficam parados nas mesmas
+        // posicoes com a letra aberta ou fechada, e a coluna do
+        // paisagem mantem a altura, sem recentrar ao abrir.
         Spacer(Modifier.height(titleBlock + gapAfterTitle))
     }
     ClassicSeekBar(

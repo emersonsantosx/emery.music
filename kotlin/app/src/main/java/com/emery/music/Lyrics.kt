@@ -387,6 +387,10 @@ internal fun LyricsView(
     pb: PlaybackState,
     contrast: Boolean,
     carMode: Boolean = false,
+    // Altura real acima da caixa da letra, cabecalho medido mais
+    // barra de status, para a ancora nascer no mesmo ponto da
+    // tela no classico e no moderno.
+    topOffsetPx: Int = 0,
     onSeek: (Long) -> Unit,
     onUserTouch: () -> Unit,
     onCloseLyrics: () -> Unit,
@@ -455,15 +459,22 @@ internal fun LyricsView(
     val density = LocalDensity.current.density
     var viewportHeightPx by remember(song.id) { mutableIntStateOf(0) }
     // Ancora a 32% da altura da TELA, como na previa, nao da caixa
-    // abaixo do cabecalho: a caixa comeca 64dp abaixo do topo, entao
-    // dentro dela a ancora fica 44dp mais alta que 32% da caixa.
+    // abaixo do cabecalho: desconta a altura real acima da caixa,
+    // medida por quem chama. Antes o desconto era fixo em 44dp,
+    // que pressupunha cabecalho de 64dp: no moderno ele e mesmo
+    // 64dp, mas no classico a miniatura da letra faz 74dp e a
+    // linha atual nascia uns 7dp mais baixa que no moderno. Sem
+    // piso fixo tambem: no paisagem a ancora dentro da caixa fica
+    // perto do topo dela, e o piso antigo de 72dp empurrava a
+    // linha para baixo do ponto da previa justamente ali.
     fun anchorPx(): Float = if (carMode) {
         // Painel do modo carro ocupa a altura inteira da direita:
         // a linha atual ancora a 34% dele, como na previa, e as
         // vizinhas passam por tras dos controles sem corte.
         viewportHeightPx * 0.34f
     } else {
-        (viewportHeightPx * 0.32f - 44f * density).coerceAtLeast(72f * density)
+        ((viewportHeightPx + topOffsetPx) * 0.32f - topOffsetPx)
+            .coerceAtLeast(0f)
     }
 
     // Posicao interpolada quadro a quadro: a posicao do reprodutor
@@ -735,7 +746,10 @@ internal fun LyricsView(
             val screenHeightDp = LocalConfiguration.current.screenHeightDp
             val anchorDp = if (viewportHeightPx > 0) {
                 (anchorPx() / density).dp
-            } else (screenHeightDp * 0.32f - 64f).dp
+            } else maxOf(
+                0.dp,
+                (screenHeightDp * 0.32f - topOffsetPx / density).dp
+            )
             val bottomDp = if (viewportHeightPx > 0) {
                 ((viewportHeightPx - anchorPx()) / density).dp
             } else (screenHeightDp * 0.68f).dp

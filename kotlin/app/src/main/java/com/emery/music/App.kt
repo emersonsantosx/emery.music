@@ -361,6 +361,10 @@ internal fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
     val detailScrollState = detailScrollStates.lastOrNull()
     var playerOpen by remember { mutableStateOf(false) }
     var carOpen by remember { mutableStateOf(false) }
+    // Sair do carro volta ao reprodutor so se ele estava aberto
+    // antes de entrar; pelas Configuracoes, volta as Configuracoes.
+    // A letra em si atravessa pelo retorno pendente (item 66).
+    var returnToPlayerAfterCar by remember { mutableStateOf(false) }
     // Estado da galeria do reprodutor mora fora dele: minimizar e
     // voltar pelo mini na mesma musica continua a foto que estava
     // rolando, no mesmo ponto do movimento, sem voltar a primeira.
@@ -551,7 +555,13 @@ internal fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
             renameTarget != null -> renameTarget = null
             deleteTarget != null -> deleteTarget = null
             lyricsOpen -> lyricsOpen = false
-            carOpen -> carOpen = false
+            carOpen -> {
+                carOpen = false
+                if (returnToPlayerAfterCar) {
+                    playerOpen = true; playerDrag = 0f
+                }
+                returnToPlayerAfterCar = false
+            }
             playerOpen -> { playerOpen = false; playerDrag = 0f }
             // Pagina aberta a partir da busca volta para a busca, com o
             // texto mantido. Fechar a busca vem depois do detalhe.
@@ -1731,6 +1741,7 @@ internal fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                 if (deviceClass == BluetoothClass.Device.AUDIO_VIDEO_CAR_AUDIO &&
                     latestCurrentSong != null
                 ) {
+                    returnToPlayerAfterCar = playerOpen
                     playerOpen = false
                     lyricsOpen = false
                     playerDrag = 0f
@@ -1999,6 +2010,7 @@ internal fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                         if (currentSong == null) {
                             notice = "Toque uma música para abrir o modo carro"
                         } else {
+                            returnToPlayerAfterCar = playerOpen
                             playerOpen = false
                             lyricsOpen = false
                             playerDrag = 0f
@@ -2477,7 +2489,13 @@ internal fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                 favorite = currentSong.id in favorites,
                 keepAwake = config.carKeepAwake,
                 grooveState = grooveGalleryState,
-                onExit = { carOpen = false },
+                onExit = {
+                    carOpen = false
+                    if (returnToPlayerAfterCar) {
+                        playerOpen = true; playerDrag = 0f
+                    }
+                    returnToPlayerAfterCar = false
+                },
                 onToggle = { togglePlay() },
                 onNext = { nextManual() },
                 onPreviousDirect = { previousDirect() },
