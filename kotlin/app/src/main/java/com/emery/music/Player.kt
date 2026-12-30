@@ -725,7 +725,8 @@ internal fun PlayerScreen(
                 song = song,
                 lyricsOpen = lyricsOpen,
                 queueOpen = queueOpen,
-                playing = screenActive && !queueOpen,
+                playing = pb.playing,
+                visible = screenActive && !queueOpen,
                 contrast = contrast
             )
         } else {
@@ -1923,7 +1924,7 @@ internal fun androidx.compose.foundation.layout.BoxScope.GrooveLayerPhoto(
  * grandes de cor tiradas da capa. A cor mais neutra fica no alto
  * e a mais viva embaixo, e as manchas passeiam devagar no
  * reprodutor e mais soltas com a letra aberta. Como no iPhone, o
- * fundo continua se mexendo com a musica pausada. Sao degrades
+ * fundo continua se mexendo por um tempo com a musica pausada. Sao degrades
  * radiais, sem desfoque, entao vale em qualquer Android.
  */
 private class ClassicPalette(val colors: List<Color>, val light: Float)
@@ -2081,6 +2082,7 @@ internal fun ClassicAlbumBackground(
     lyricsOpen: Boolean,
     queueOpen: Boolean,
     playing: Boolean,
+    visible: Boolean,
     contrast: Boolean
 ) {
     val context = LocalContext.current
@@ -2096,12 +2098,15 @@ internal fun ClassicAlbumBackground(
     // O tempo e lido so no desenho, entao nao recompoe a tela.
     val sceneTime = remember { mutableFloatStateOf(0f) }
     val sceneSpeed = remember { mutableFloatStateOf(1f) }
-    LaunchedEffect(playing, lyricsOpen) {
-        if (!playing) return@LaunchedEffect
+    // Pausado, o fundo ainda anda por 20 segundos e depois
+    // descansa, para nao gastar bateria com a tela parada.
+    LaunchedEffect(playing, lyricsOpen, visible) {
+        if (!visible) return@LaunchedEffect
         val target = if (lyricsOpen) 2f else 1f
         var last = System.nanoTime()
-        while (true) {
-            delay(33)
+        val stopAt = last + 20_000_000_000L
+        while (playing || last < stopAt) {
+            delay(50)
             val now = System.nanoTime()
             val dt = ((now - last) / 1_000_000_000f).coerceAtMost(0.1f)
             last = now

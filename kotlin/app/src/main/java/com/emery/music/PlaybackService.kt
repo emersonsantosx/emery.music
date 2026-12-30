@@ -462,7 +462,7 @@ class PlaybackService : MediaSessionService() {
         queueVersion * 31 + if (includeRepeat) player.repeatMode else 0
 
     private fun crossfadeSeconds(): Int =
-        (prefs?.getInt("crossfade-segundos", 5) ?: 5).coerceIn(0, 10)
+        (prefs?.getInt("crossfade-segundos", 0) ?: 0).coerceIn(0, 10)
 
     private fun scheduleMonitor(delayMs: Long) {
         handler.removeCallbacks(monitorRunnable)

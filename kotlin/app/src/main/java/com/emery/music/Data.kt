@@ -2,6 +2,7 @@ package com.emery.music
 
 import android.content.ContentUris
 import android.content.Context
+import android.content.SharedPreferences
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
@@ -14,6 +15,8 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.security.MessageDigest
 import java.text.Normalizer
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -104,6 +107,36 @@ private fun shortHash(text: String): String =
     MessageDigest.getInstance("SHA-256").digest(text.toByteArray())
         .joinToString("") { "%02x".format(it) }.take(24)
 
+private val QUEUE_PREF_KEYS = listOf(
+    "retomar-fila", "retomar-fila-chaves",
+    "retomar-fila-origem", "retomar-fila-origem-chaves"
+)
+
+/** A fila mora em arquivo proprio: o Android regrava o arquivo de
+ *  preferencias inteiro a cada mudanca, e a posicao da musica e
+ *  salva o tempo todo. Na primeira leitura traz o que estava no
+ *  arquivo principal. */
+@Synchronized
+internal fun queuePrefs(context: Context): SharedPreferences {
+    val queue = context.getSharedPreferences("emery-fila", Context.MODE_PRIVATE)
+    val main = context.getSharedPreferences("emery", Context.MODE_PRIVATE)
+    val old = QUEUE_PREF_KEYS.filter { main.contains(it) }
+    if (old.isNotEmpty()) {
+        val editor = queue.edit()
+        for (key in old) editor.putString(key, main.getString(key, null))
+        // So apaga do principal depois que a copia estiver no disco.
+        if (editor.commit()) {
+            val cleanup = main.edit()
+            for (key in old) cleanup.remove(key)
+            cleanup.apply()
+        }
+    }
+    return queue
+}
+
+/** Uma thread so: as gravacoes da fila saem na ordem pedida. */
+internal val queueSaver: ExecutorService = Executors.newSingleThreadExecutor()
+
 /** Migracao unica dos ids antigos do modo pasta, que eram a posicao
  *  na listagem, para os ids estaveis. A ordem antiga e a mesma ordem
  *  de caminhada da pasta, reconstruida na primeira leitura apos a
@@ -139,12 +172,13 @@ private fun migrateFolderIds(context: Context, oldToNew: Map<Long, Long>) {
                 .map { mapId(it) }.joinToString(",")
         )
     }
-    prefs.getString("retomar-fila", null)?.let { queue ->
-        editor.putString(
+    val queueStore = queuePrefs(context)
+    queueStore.getString("retomar-fila", null)?.let { queue ->
+        queueStore.edit().putString(
             "retomar-fila",
             queue.split(",").mapNotNull { it.toLongOrNull() }
                 .map { mapId(it) }.joinToString(",")
-        )
+        ).apply()
     }
     if (prefs.contains("retomar-musica")) {
         editor.putLong("retomar-musica", mapId(prefs.getLong("retomar-musica", Long.MIN_VALUE)))
