@@ -71,7 +71,7 @@ class PlaybackService : MediaSessionService() {
     private var fade: FadeState? = null
     private var armedSignature: Int? = null
     private var armedTargetIndex: Int = -1
-    private var armErrorSignature: Int? = null
+    private var armErrorSignature: Pair<Int, Int>? = null
 
     // Timer de sono mora no servico: na tela ele dependia de
     // recomposicao, que para com a tela apagada ou o app em segundo
@@ -183,6 +183,7 @@ class PlaybackService : MediaSessionService() {
         Eq.attach(this, standby.audioSessionId)
         armedSignature = signature
         armedTargetIndex = targetIndex
+        if (armErrorSignature?.second != targetIndex) armErrorSignature = null
     }
 
     private fun applyFadeVolumes(progress: Float) {
@@ -367,7 +368,7 @@ class PlaybackService : MediaSessionService() {
         // na hora certa e nao quando o arquivo resolver abrir.
         val signature = queueHash(active, includeRepeat = true)
         if (armedSignature != signature || armedTargetIndex != targetIndex) {
-            if (armErrorSignature == signature) {
+            if (armErrorSignature == (signature to targetIndex)) {
                 // A proxima musica nao abriu no reserva: sem fade
                 // nessa troca, a troca natural e o tratamento de
                 // erro de sempre cuidam dela.
@@ -397,6 +398,7 @@ class PlaybackService : MediaSessionService() {
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                 if (player !== activePlayer) return
                 handler.removeCallbacks(clearErrorsRunnable)
+                armErrorSignature = null
                 if (player.playWhenReady) recordRecent(mediaItem)
                 scheduleMonitor(0)
             }
@@ -453,7 +455,7 @@ class PlaybackService : MediaSessionService() {
                     // volta do monitor e deixa a troca natural
                     // tratar o erro como sempre tratou.
                     if (player === standbyPlayer) {
-                        armErrorSignature = armedSignature
+                        armErrorSignature = armedSignature?.let { it to armedTargetIndex }
                         disarm()
                     }
                     return
