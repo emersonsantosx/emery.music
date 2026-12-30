@@ -33,10 +33,13 @@ data class Song(
     // MediaStore, ou a data do arquivo no modo pasta. Sustenta
     // as secoes de adicionadas recentemente e a ordenacao.
     val addedAt: Long = 0,
+    // Artista do album: coletanea e participacao nao despedaçam o disco.
+    val albumArtist: String = "",
 ) {
     // Chaves prontas, calculadas uma vez na leitura (thread de IO).
     // Antes normalize() com regex rodava em cada linha, busca e agrupamento.
-    val albumKey: String = normalize(album) + "|" + normalize(artist)
+    val albumKey: String = if (albumId > 0) "id:$albumId"
+        else normalize(album) + "|" + normalize(albumArtist.ifBlank { artist })
     val searchKey: String = normalize("$title $artist $album")
     val artistKey: String = normalize(artist)
     val titleKey: String = normalize(title)
@@ -153,7 +156,10 @@ object Library {
             MediaStore.Audio.Media.DURATION,
             MediaStore.Audio.Media.DATE_ADDED,
         )
-        if (Build.VERSION.SDK_INT >= 30) projection += MediaStore.Audio.Media.GENRE
+        if (Build.VERSION.SDK_INT >= 30) {
+            projection += MediaStore.Audio.Media.GENRE
+            projection += "album_artist"
+        }
         val selection = "${MediaStore.Audio.Media.IS_MUSIC} != 0 AND ${MediaStore.Audio.Media.DURATION} > 10000"
         try {
             context.contentResolver.query(
@@ -169,6 +175,7 @@ object Library {
                 val trackCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.TRACK)
                 val durationCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DURATION)
                 val genreCol = cursor.getColumnIndex(MediaStore.Audio.Media.GENRE)
+                val albumArtistCol = cursor.getColumnIndex("album_artist")
                 val addedCol = cursor.getColumnIndex(MediaStore.Audio.Media.DATE_ADDED)
                 while (cursor.moveToNext()) {
                     val id = cursor.getLong(idCol)
@@ -187,6 +194,8 @@ object Library {
                         durationMs = cursor.getLong(durationCol),
                         uri = ContentUris.withAppendedId(collection, id),
                         addedAt = if (addedCol >= 0) cursor.getLong(addedCol) else 0,
+                        albumArtist = (if (albumArtistCol >= 0) cursor.getString(albumArtistCol) else null)
+                            ?.takeIf { it.isNotBlank() && it != "<unknown>" } ?: "",
                     )
                 }
             }
@@ -251,6 +260,7 @@ object Library {
                     artworkUri = coverFile?.takeIf { it.exists() && it.length() > 0 }
                         ?.let { CacheStore.touch(it); Uri.fromFile(it) },
                     addedAt = file.lastModified() / 1000,
+                    albumArtist = hit.optString("artistaAlbum"),
                 )
                 continue
             }
@@ -262,9 +272,11 @@ object Library {
                 val rawTitle = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE)
                     ?.takeIf { it.isNotBlank() }
                     ?: file.name?.substringBeforeLast('.') ?: "Sem título"
+                val albumArtist = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUMARTIST)
+                    ?.takeIf { it.isNotBlank() } ?: ""
                 val album = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM)
                     ?.takeIf { it.isNotBlank() } ?: "Álbum desconhecido"
-                val coverKey = normalize(album) + "|" + normalize(artist)
+                val coverKey = normalize(album) + "|" + normalize(albumArtist.ifBlank { artist })
                 val artworkUri = if (covers.containsKey(coverKey)) {
                     covers[coverKey]
                 } else {
@@ -300,6 +312,7 @@ object Library {
                     uri = file.uri,
                     artworkUri = artworkUri,
                     addedAt = file.lastModified() / 1000,
+                    albumArtist = albumArtist,
                 )
                 songs += song
                 tagsCache.put(cacheKey, JSONObject().apply {
@@ -307,6 +320,7 @@ object Library {
                     put("data", file.lastModified())
                     put("titulo", song.title)
                     put("artista", song.artist)
+                    put("artistaAlbum", song.albumArtist)
                     put("album", song.album)
                     put("genero", song.genre)
                     put("ano", song.year)
