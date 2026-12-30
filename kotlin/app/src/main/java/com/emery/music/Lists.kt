@@ -326,8 +326,10 @@ internal fun SongRow(
         }
     }
     val playClick = remember(song.id) { { latestOnPlay() } }
-    val moreClick = remember(song.id) { { latestOnMore?.invoke() } }
-    val removeClick = remember(song.id) { { latestOnRemove?.invoke() } }
+    // Tipo explicito: sem ele a lambda infere Unit anulavel do
+    // invoke seguro e o press, que espera Unit, nao compila.
+    val moreClick: () -> Unit = remember(song.id) { { latestOnMore?.invoke() } }
+    val removeClick: () -> Unit = remember(song.id) { { latestOnRemove?.invoke() } }
     // Grade fixa da linha: capa alinhada a 20 da esquerda, duracao
     // numa coluna de 40 alinhada a direita, respiro de 4, coracao e
     // tres pontos em caixas iguais de 36, icone dos pontos terminando
