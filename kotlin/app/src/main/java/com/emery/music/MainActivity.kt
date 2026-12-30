@@ -210,14 +210,29 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        // Downloads antigos saem dos dados para o cache do Android,
-        // uma unica vez. Renomear arquivo no mesmo aparelho e
-        // instantaneo, nao segura a abertura.
-        CacheStore.migrate(this)
+        // Tema e barras antes da primeira tela: tema claro nao
+        // nasce escuro nem com barra preta por um instante.
+        val light = applyInitialTheme(this)
+        applySystemBars(this, light)
+        // Downloads antigos saem dos dados para o cache do
+        // Android, uma unica vez, fora da thread principal:
+        // varrer pasta na abertura segurava a primeira tela.
+        // Destino ja existente vence e download se refaz, entao
+        // rodar atras nao perde nada do usuario.
+        Thread {
+            try {
+                CacheStore.migrate(applicationContext)
+            } catch (_: Exception) {}
+        }.start()
         // Cache de imagens do Coil com teto proprio, no cache do
         // Android: sem isto ele crescia sem limite combinado.
         Coil.setImageLoader(
             ImageLoader.Builder(this)
+                .memoryCache {
+                    coil.memory.MemoryCache.Builder(this)
+                        .maxSizePercent(0.15)
+                        .build()
+                }
                 .diskCache {
                     DiskCache.Builder()
                         .directory(cacheDir.resolve("image_cache"))
@@ -229,6 +244,11 @@ class MainActivity : ComponentActivity() {
         val token = SessionToken(this, ComponentName(this, PlaybackService::class.java))
         controllerFuture = MediaController.Builder(this, token).buildAsync()
         setContent {
+            // Barras acompanham a troca de tema nas configuracoes
+            // e o tema do sistema, sem esperar reabrir.
+            LaunchedEffect(ThemeState.light) {
+                applySystemBars(this@MainActivity, ThemeState.light)
+            }
             MaterialTheme(
                 typography = Typography().let { base ->
                     Typography(

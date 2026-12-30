@@ -213,7 +213,12 @@ internal data class SearchAlbum(val first: Song, val tracks: Int)
 internal data class SearchData(
     val artists: List<SearchArtist>,
     val albums: List<SearchAlbum>,
-    val songs: List<Song>
+    val songs: List<Song>,
+    // Totais reais de cada secao: a contagem do cabecalho nao
+    // pode dizer 12 quando a busca achou 80 e so mostrou 12.
+    val artistsTotal: Int = artists.size,
+    val albumsTotal: Int = albums.size,
+    val songsTotal: Int = songs.size
 )
 
 /** Indice da busca, montado uma vez por biblioteca: artistas e
@@ -228,29 +233,28 @@ internal class SearchIndex(
 )
 
 internal fun buildSearchIndex(songs: List<Song>): SearchIndex {
-    val artistOrder = LinkedHashMap<String, Int>()
-    val artistGenre = ArrayList<String>()
-    val artistSongs = ArrayList<Int>()
-    val artistAlbums = ArrayList<HashSet<String>>()
-    val albumOrder = LinkedHashMap<String, SearchAlbum>()
-    val albumTracks = HashMap<String, Int>()
+    // Artista agrupado pela chave normalizada, grafia e genero
+    // mais frequentes: acento ou caixa diferente nao divide o
+    // artista em dois resultados.
+    val byArtist = LinkedHashMap<String, MutableList<Song>>()
+    val byAlbum = LinkedHashMap<String, MutableList<Song>>()
     for (song in songs) {
-        val ai = artistOrder.getOrPut(song.artist) {
-            artistGenre.add("")
-            artistSongs.add(0)
-            artistAlbums.add(HashSet<String>())
-            artistOrder.size
-        }
-        if (artistGenre[ai].isEmpty() && song.genre.isNotBlank()) artistGenre[ai] = song.genre
-        artistSongs[ai] = artistSongs[ai] + 1
-        artistAlbums[ai].add(song.albumKey)
-        if (song.albumKey !in albumOrder) albumOrder[song.albumKey] = SearchAlbum(song, 0)
-        albumTracks[song.albumKey] = (albumTracks[song.albumKey] ?: 0) + 1
+        byArtist.getOrPut(song.artistKey) { mutableListOf() } += song
+        byAlbum.getOrPut(song.albumKey) { mutableListOf() } += song
     }
-    val artists = artistOrder.entries.map { (name, ai) ->
-        SearchArtist(name, artistGenre[ai], artistSongs[ai], artistAlbums[ai].size)
+    val artists = byArtist.values.map { group ->
+        SearchArtist(
+            name = mostFrequent(group.map { it.artist }) ?: group.first().artist,
+            genre = mostFrequent(
+                group.map { it.genre }.filter { it.isNotBlank() }
+            ) ?: "",
+            songs = group.size,
+            albums = group.distinctBy { it.albumKey }.size
+        )
     }
-    val albums = albumOrder.values.map { SearchAlbum(it.first, albumTracks[it.first.albumKey] ?: 0) }
+    val albums = byAlbum.values.map { group ->
+        SearchAlbum(albumRepresentative(group), group.size)
+    }
     return SearchIndex(artists, artists.map { normalize(it.name) }, albums, songs)
 }
 
@@ -299,40 +303,72 @@ internal fun buildSearch(index: SearchIndex, query: String): SearchData {
     val q = normalize(query)
     if (q.isEmpty()) return SearchData(emptyList(), emptyList(), emptyList())
     val qwords = q.split(QUERY_SPLIT).filter { it.isNotEmpty() }
-    val artists = index.artists.indices
-        .map { i -> i to searchScore(index.artistKeys[i], q, qwords) }
-        .filter { it.second != Float.POSITIVE_INFINITY }
-        .sortedWith(compareBy<Pair<Int, Float>> { it.second }.thenBy { index.artistKeys[it.first] })
-        .take(6).map { index.artists[it.first] }
-    val albums = index.albums
-        .map { album ->
-            val first = album.first
-            // Titulo casa antes do nome do artista, como na previa.
-            val score = minOf(
-                searchScore(first.albumTitleKey, q, qwords),
-                searchScore(first.artistKey, q, qwords).let {
-                    if (it == Float.POSITIVE_INFINITY) it else it + 0.4f
-                }
-            )
-            album to score
+    // So quem casa entra na lista ordenada: antes cada letra
+    // montava pares para a biblioteca inteira e ordenava tudo.
+    // A tela mostra o comeco e expande ate o teto daqui; o total
+    // guardado e o de verdade, mesmo acima do teto.
+    val artistMatches = ArrayList<Pair<Int, Float>>()
+    for (i in index.artists.indices) {
+        val score = searchScore(index.artistKeys[i], q, qwords)
+        if (score != Float.POSITIVE_INFINITY) artistMatches += i to score
+    }
+    artistMatches.sortWith(
+        compareBy<Pair<Int, Float>> { it.second }
+            .thenBy { index.artistKeys[it.first] }
+    )
+    val albumMatches = ArrayList<Pair<SearchAlbum, Float>>()
+    for (album in index.albums) {
+        val first = album.first
+        // Titulo casa antes do nome do artista, como na previa.
+        val score = minOf(
+            searchScore(first.albumTitleKey, q, qwords),
+            searchScore(first.artistKey, q, qwords).let {
+                if (it == Float.POSITIVE_INFINITY) it else it + 0.4f
+            }
+        )
+        if (score != Float.POSITIVE_INFINITY) albumMatches += album to score
+    }
+    albumMatches.sortWith(
+        compareBy<Pair<SearchAlbum, Float>> { it.second }
+            .thenBy { it.first.first.albumTitleKey }
+    )
+    val songMatches = ArrayList<Pair<Song, Float>>()
+    for (song in index.songs) {
+        val score = minOf(
+            searchScore(song.titleKey, q, qwords),
+            searchScore(song.artistKey, q, qwords).let {
+                if (it == Float.POSITIVE_INFINITY) it else it + 0.4f
+            }
+        )
+        if (score != Float.POSITIVE_INFINITY) songMatches += song to score
+    }
+    songMatches.sortWith(
+        compareBy<Pair<Song, Float>> { it.second }.thenBy { it.first.titleKey }
+    )
+    return SearchData(
+        artists = artistMatches.take(48).map { index.artists[it.first] },
+        albums = albumMatches.take(64).map { it.first },
+        songs = songMatches.take(120).map { it.first },
+        artistsTotal = artistMatches.size,
+        albumsTotal = albumMatches.size,
+        songsTotal = songMatches.size
+    )
+}
+
+/** Secoes expandidas por texto buscado, guardadas fora da tela:
+ *  abrir um artista do resultado e voltar nao recolhe a secao. */
+internal object SearchExpandState {
+    private val expanded = mutableMapOf<String, MutableSet<String>>()
+    fun isExpanded(query: String, section: String): Boolean =
+        expanded[normalize(query)]?.contains(section) == true
+    fun toggle(query: String, section: String): Boolean {
+        val set = expanded.getOrPut(normalize(query)) { mutableSetOf() }
+        return if (section in set) {
+            set.remove(section); false
+        } else {
+            set.add(section); true
         }
-        .filter { it.second != Float.POSITIVE_INFINITY }
-        .sortedWith(compareBy<Pair<SearchAlbum, Float>> { it.second }.thenBy { it.first.first.albumTitleKey })
-        .take(8).map { it.first }
-    val foundSongs = index.songs
-        .map { song ->
-            val score = minOf(
-                searchScore(song.titleKey, q, qwords),
-                searchScore(song.artistKey, q, qwords).let {
-                    if (it == Float.POSITIVE_INFINITY) it else it + 0.4f
-                }
-            )
-            song to score
-        }
-        .filter { it.second != Float.POSITIVE_INFINITY }
-        .sortedWith(compareBy<Pair<Song, Float>> { it.second }.thenBy { it.first.titleKey })
-        .take(12).map { it.first }
-    return SearchData(artists, albums, foundSongs)
+    }
 }
 
 @Composable
@@ -373,13 +409,35 @@ internal fun SearchScreen(
     listState: LazyListState = rememberLazyListState()
 ) {
     ReportTopVeil(listState)
+    var artistsExpanded by remember(query) {
+        mutableStateOf(SearchExpandState.isExpanded(query, "artistas"))
+    }
+    var albumsExpanded by remember(query) {
+        mutableStateOf(SearchExpandState.isExpanded(query, "albuns"))
+    }
+    var songsExpanded by remember(query) {
+        mutableStateOf(SearchExpandState.isExpanded(query, "musicas"))
+    }
+    // Resultado vazio so vira "nada encontrado" depois da busca
+    // ter tido tempo de responder: no primeiro instante de cada
+    // texto a tela ainda nao sabe, e nao pode afirmar que nao ha.
+    var emptyReady by remember(query) { mutableStateOf(query.isBlank()) }
+    LaunchedEffect(query) {
+        if (query.isNotBlank()) {
+            delay(320)
+            emptyReady = true
+        }
+    }
+    val visibleArtists = if (artistsExpanded) data.artists else data.artists.take(6)
+    val visibleAlbums = if (albumsExpanded) data.albums else data.albums.take(8)
+    val visibleSongs = if (songsExpanded) data.songs else data.songs.take(12)
     LazyColumn(
         state = listState,
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(top = LayoutState.topPad, bottom = LayoutState.bottomPad + 18.dp)
     ) {
-        if (data.artists.isEmpty() && data.albums.isEmpty() && data.songs.isEmpty()) {
-            item {
+        if (data.artists.isEmpty() && data.albums.isEmpty() && data.songs.isEmpty() && emptyReady) {
+            item(contentType = "vazio") {
                 Column(
                     modifier = Modifier.fillMaxWidth().padding(start = 32.dp, end = 32.dp, top = 64.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
@@ -392,14 +450,22 @@ internal fun SearchScreen(
                         LineIcon(LineIcons.search, ThemeState.colors.faint, Modifier.size(30.dp), 1.8f)
                     }
                     Text(
-                        "Nada encontrado para \u201C${query.trim()}\u201D",
+                        if (query.isBlank()) {
+                            "Busque por música, álbum ou artista"
+                        } else {
+                            "Nada encontrado para \u201C${query.trim()}\u201D"
+                        },
                         color = ThemeState.colors.text, fontSize = 19.sp, lineHeight = 25.sp,
                         fontWeight = FontWeight.Bold, fontFamily = EmeryFont,
                         textAlign = TextAlign.Center,
                         modifier = Modifier.padding(top = 20.dp)
                     )
                     Text(
-                        "Confira a grafia ou tente só o primeiro nome do artista.",
+                        if (query.isBlank()) {
+                            "Os resultados aparecem aqui, por artista, álbum e música."
+                        } else {
+                            "Confira a grafia ou tente só o primeiro nome do artista."
+                        },
                         color = ThemeState.colors.muted, fontSize = 14.5.sp, lineHeight = 21.sp,
                         fontWeight = FontWeight.Medium, fontFamily = EmeryFont,
                         textAlign = TextAlign.Center,
@@ -409,8 +475,8 @@ internal fun SearchScreen(
             }
         }
         if (data.artists.isNotEmpty()) {
-            item { SearchSectionHead("Artistas", data.artists.size) }
-            items(data.artists, key = { "artista-" + it.name }) { artist ->
+            item(contentType = "cabeca") { SearchSectionHead("Artistas", data.artistsTotal) }
+            items(visibleArtists, key = { "artista-" + normalize(it.name) }, contentType = { "artista" }) { artist ->
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp)
                         .clip(RoundedCornerShape(16.dp)).press(onClick = { onArtist(artist.name) }, onLongPress = { onArtistOptions(artist.name) })
@@ -430,8 +496,8 @@ internal fun SearchScreen(
                         Text(
                             listOf(
                                 "Artista", artist.genre,
-                                if (artist.songs == 1) "1 música" else "${artist.songs} músicas",
-                                if (artist.albums == 1) "1 álbum" else "${artist.albums} álbuns"
+                                songsLabel(artist.songs),
+                                albumsLabel(artist.albums)
                             ).filter { it.isNotBlank() }.joinToString(" · "),
                             color = ThemeState.colors.muted, fontSize = 13.sp,
                             fontWeight = FontWeight.Medium, fontFamily = EmeryFont,
@@ -442,10 +508,21 @@ internal fun SearchScreen(
                     LineIcon(LineIcons.chevronRight, ThemeState.colors.faint, Modifier.size(17.dp), 2f)
                 }
             }
+            if (data.artistsTotal > 6) {
+                item(contentType = "expandir") {
+                    SearchExpandRow(
+                        expanded = artistsExpanded,
+                        total = data.artistsTotal,
+                        shown = visibleArtists.size
+                    ) {
+                        artistsExpanded = SearchExpandState.toggle(query, "artistas")
+                    }
+                }
+            }
         }
         if (data.albums.isNotEmpty()) {
-            item { SearchSectionHead("Álbuns", data.albums.size) }
-            items(data.albums, key = { "album-" + it.first.albumKey }) { album ->
+            item(contentType = "cabeca") { SearchSectionHead("Álbuns", data.albumsTotal) }
+            items(visibleAlbums, key = { "album-" + it.first.albumKey }, contentType = { "album" }) { album ->
                 val first = album.first
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp)
@@ -480,17 +557,73 @@ internal fun SearchScreen(
                     LineIcon(LineIcons.chevronRight, ThemeState.colors.faint, Modifier.size(17.dp), 2f)
                 }
             }
+            if (data.albumsTotal > 8) {
+                item(contentType = "expandir") {
+                    SearchExpandRow(
+                        expanded = albumsExpanded,
+                        total = data.albumsTotal,
+                        shown = visibleAlbums.size
+                    ) {
+                        albumsExpanded = SearchExpandState.toggle(query, "albuns")
+                    }
+                }
+            }
         }
         if (data.songs.isNotEmpty()) {
-            item { SearchSectionHead("Músicas", data.songs.size) }
-            items(data.songs, key = { "musica-" + it.id }) { song ->
+            item(contentType = "cabeca") { SearchSectionHead("Músicas", data.songsTotal) }
+            items(visibleSongs, key = { "musica-" + it.id }, contentType = { "musica" }) { song ->
                 SongRow(
                     song, song.id == currentId, song.id in favorites,
                     { onFavorite(song) }, { onPlay(song) },
                     onMore = { onMore(song) }
                 )
             }
+            if (data.songsTotal > 12) {
+                item(contentType = "expandir") {
+                    SearchExpandRow(
+                        expanded = songsExpanded,
+                        total = data.songsTotal,
+                        shown = visibleSongs.size
+                    ) {
+                        songsExpanded = SearchExpandState.toggle(query, "musicas")
+                    }
+                }
+            }
         }
+    }
+}
+
+@Composable
+internal fun SearchExpandRow(
+    expanded: Boolean,
+    total: Int,
+    shown: Int,
+    onToggle: () -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp)
+            .clip(RoundedCornerShape(14.dp)).tap { onToggle() }
+            .padding(vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            when {
+                expanded && shown < total -> "Mostrando $shown de $total · Mostrar menos"
+                expanded -> "Mostrar menos"
+                else -> "Ver todos os $total"
+            },
+            color = TintState.accent, fontSize = 14.5.sp,
+            fontWeight = FontWeight.Bold, fontFamily = EmeryFont,
+            modifier = Modifier.weight(1f)
+        )
+        LineIcon(
+            if (expanded) LineIcons.chevronDown else LineIcons.chevronRight,
+            TintState.accent,
+            Modifier.size(16.dp).graphicsLayer {
+                rotationZ = if (expanded) 180f else 0f
+            },
+            2f
+        )
     }
 }
 

@@ -256,6 +256,46 @@ internal fun PlayButtons(onPlay: () -> Unit, onShuffle: () -> Unit, tall: Boolea
         }
     }
 }
+/** Mosaico de playlist preenchendo o cartao inteiro: duas capas
+ *  lado a lado em altura cheia, tres com a primeira em altura
+ *  cheia e as outras duas empilhadas, quatro em grade. Antes 2
+ *  ou 3 capas deixavam quartos cinza vazios no cartao. */
+@Composable
+internal fun PlaylistMosaic(covers: List<Song>, title: String, modifier: Modifier = Modifier) {
+    Box(
+        modifier = modifier.background(ThemeState.colors.surface2),
+        contentAlignment = Alignment.Center
+    ) {
+        when {
+            covers.isEmpty() ->
+                LineIcon(LineIcons.listPlay, ThemeState.colors.faint, Modifier.size(40.dp), 1.7f)
+            covers.size == 1 ->
+                SizedImage(covers[0].albumArtUri, 540, Modifier.fillMaxSize(), title)
+            covers.size == 2 -> Row(modifier = Modifier.fillMaxSize()) {
+                covers.forEach { cover ->
+                    SizedImage(cover.albumArtUri, 384, Modifier.weight(1f).fillMaxSize(), title)
+                }
+            }
+            covers.size == 3 -> Row(modifier = Modifier.fillMaxSize()) {
+                SizedImage(covers[0].albumArtUri, 384, Modifier.weight(1f).fillMaxSize(), title)
+                Column(modifier = Modifier.weight(1f).fillMaxSize()) {
+                    SizedImage(covers[1].albumArtUri, 384, Modifier.weight(1f).fillMaxSize(), title)
+                    SizedImage(covers[2].albumArtUri, 384, Modifier.weight(1f).fillMaxSize(), title)
+                }
+            }
+            else -> Column(modifier = Modifier.fillMaxSize()) {
+                covers.take(4).chunked(2).forEach { rowCovers ->
+                    Row(modifier = Modifier.weight(1f)) {
+                        rowCovers.forEach { cover ->
+                            SizedImage(cover.albumArtUri, 384, Modifier.weight(1f).fillMaxSize(), title)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 @Composable
 internal fun SongRow(
     song: Song,
@@ -267,6 +307,27 @@ internal fun SongRow(
     onRemove: (() -> Unit)? = null,
     showFavorite: Boolean = true
 ) {
+    // Chamadas estaveis por musica: lambda nova a cada
+    // recomposicao impedia a linha de ser pulada na rolagem.
+    val latestFavorite by rememberUpdatedState(favorite)
+    val latestOnFavorite by rememberUpdatedState(onFavorite)
+    val latestOnPlay by rememberUpdatedState(onPlay)
+    val latestOnMore by rememberUpdatedState(onMore)
+    val latestOnRemove by rememberUpdatedState(onRemove)
+    val favoriteClick = remember(song.id) {
+        {
+            val wasFavorite = latestFavorite
+            latestOnFavorite()
+            // Desfavoritar sem volta era toque perdido: aviso com
+            // desfazer, que favorita de novo pelo mesmo caminho.
+            if (wasFavorite) {
+                UndoState.show("Removida das Favoritas") { latestOnFavorite() }
+            }
+        }
+    }
+    val playClick = remember(song.id) { { latestOnPlay() } }
+    val moreClick = remember(song.id) { { latestOnMore?.invoke() } }
+    val removeClick = remember(song.id) { { latestOnRemove?.invoke() } }
     // Grade fixa da linha: capa alinhada a 20 da esquerda, duracao
     // numa coluna de 40 alinhada a direita, respiro de 4, coracao e
     // tres pontos em caixas iguais de 36, icone dos pontos terminando
@@ -276,7 +337,7 @@ internal fun SongRow(
         // Segurar abre a mesma folha dos tres pontinhos, como no
         // Apple Music e no YouTube Music, em toda tela com a linha.
         modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 12.dp).clip(RoundedCornerShape(16.dp))
-            .press(onClick = onPlay, onLongPress = { onMore?.invoke() })
+            .press(onClick = playClick, onLongPress = moreClick)
             .padding(vertical = 7.dp).height(52.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -312,7 +373,7 @@ internal fun SongRow(
         // sem dizer nada, toque que parecia nao fazer o que prometia.
         if (showFavorite) Box(
             modifier = Modifier.size(width = 36.dp, height = 44.dp).clip(CircleShape)
-                .press(haptic = false, onClick = onFavorite, onLongPress = {}),
+                .press(haptic = false, onClick = favoriteClick, onLongPress = {}),
             contentAlignment = Alignment.Center
         ) {
             LineIcon(
@@ -323,14 +384,14 @@ internal fun SongRow(
         }
         if (onMore != null) Box(
             modifier = Modifier.size(width = 36.dp, height = 44.dp).clip(CircleShape)
-                .press(haptic = false, onClick = onMore, onLongPress = {}),
+                .press(haptic = false, onClick = moreClick, onLongPress = {}),
             contentAlignment = Alignment.Center
         ) {
             LineIcon(LineIcons.points, ThemeState.colors.muted, Modifier.size(19.dp))
         }
         if (onRemove != null) Box(
             modifier = Modifier.size(width = 36.dp, height = 44.dp).clip(CircleShape)
-                .press(haptic = false, onClick = onRemove, onLongPress = {}),
+                .press(haptic = false, onClick = removeClick, onLongPress = {}),
             contentAlignment = Alignment.Center
         ) {
             LineIcon(LineIcons.close, ThemeState.colors.muted, Modifier.size(16.dp), 2f)
@@ -357,6 +418,9 @@ internal fun SongList(
 ) {
     val topVeilState = listState
     ReportTopVeil(topVeilState)
+    if (sortLabel != null) {
+        ScrollTopOnSortChange("musicas", sortLabel) { listState.scrollToItem(0) }
+    }
     LazyColumn(
         state = topVeilState,
         modifier = Modifier.fillMaxSize(),
@@ -364,7 +428,7 @@ internal fun SongList(
         // Tocar e Aleatorio rolam e derretem no veu como o resto.
         contentPadding = PaddingValues(top = LayoutState.topPad + LayoutState.fixedBlock, bottom = LayoutState.bottomPad + 18.dp)
     ) {
-        item {
+        item(contentType = "cabeca") {
             if (onPlayAll != null && onShuffle != null && songs.isNotEmpty()) {
                 PlayButtons(onPlayAll, onShuffle)
             }
@@ -374,7 +438,49 @@ internal fun SongList(
                 }
             }
         }
-        items(songs, key = { it.id }) { song ->
+        if (songs.isEmpty()) {
+            // Favoritas vazia era tela em branco sem saida: estado
+            // vazio dizendo como a primeira musica entra aqui. A
+            // barra de baixo continua sendo a saida da pagina.
+            item(contentType = "vazio") {
+                Column(
+                    modifier = Modifier.fillMaxWidth()
+                        .padding(start = 32.dp, end = 32.dp, top = 64.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Box(
+                        modifier = Modifier.size(76.dp).clip(CircleShape)
+                            .border(1.5.dp, ThemeState.colors.line, CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        LineIcon(LineIcons.heart, ThemeState.colors.faint, Modifier.size(30.dp), 1.8f)
+                    }
+                    Text(
+                        if (title == "Favoritas") {
+                            "Nenhuma música nas Favoritas ainda"
+                        } else {
+                            "Nada por aqui ainda"
+                        },
+                        color = ThemeState.colors.text, fontSize = 19.sp, lineHeight = 25.sp,
+                        fontWeight = FontWeight.Bold, fontFamily = EmeryFont,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(top = 20.dp)
+                    )
+                    Text(
+                        if (title == "Favoritas") {
+                            "Toque no coração de uma música para ela aparecer aqui."
+                        } else {
+                            "Volte pela barra de baixo para continuar ouvindo."
+                        },
+                        color = ThemeState.colors.muted, fontSize = 14.5.sp, lineHeight = 21.sp,
+                        fontWeight = FontWeight.Medium, fontFamily = EmeryFont,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(top = 8.dp)
+                    )
+                }
+            }
+        }
+        items(songs, key = { it.id }, contentType = { "musica" }) { song ->
             SongRow(song, song.id == currentId, song.id in favorites, { onFavorite(song) }, { onPlay(song) },
                 onMore = onMore?.let { more -> { more(song) } })
         }

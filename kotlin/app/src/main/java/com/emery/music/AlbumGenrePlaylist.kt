@@ -214,6 +214,8 @@ internal fun AlbumScreen(
     onPlay: (List<Song>, Song, Boolean?) -> Unit,
     onArtist: (String) -> Unit,
     onMore: ((Song) -> Unit)? = null,
+    favorites: Set<Long> = emptySet(),
+    onFavorite: (Song) -> Unit = {},
     onArtistOptions: (String) -> Unit = {},
     // Rolagem guardada na pilha do App, para voltar do artista
     // aberto daqui onde estava no album.
@@ -222,7 +224,57 @@ internal fun AlbumScreen(
     val albumSongs = remember(songs, albumKey) {
         songs.filter { it.albumKey == albumKey }.sortedBy { it.track }
     }
-    val first = albumSongs.firstOrNull() ?: return
+    if (albumSongs.isEmpty()) {
+        // Album que saiu da biblioteca era tela em branco sem
+        // saida: aviso e voltar no mesmo desenho da pagina.
+        Box(
+            modifier = Modifier.fillMaxSize().background(ThemeState.colors.bg)
+                .padding(32.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Box(
+                    modifier = Modifier.size(76.dp).clip(CircleShape)
+                        .border(1.5.dp, ThemeState.colors.line, CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    LineIcon(LineIcons.album, ThemeState.colors.faint, Modifier.size(30.dp), 1.8f)
+                }
+                Text(
+                    "Este álbum não está mais na biblioteca",
+                    color = ThemeState.colors.text, fontSize = 19.sp, lineHeight = 25.sp,
+                    fontWeight = FontWeight.Bold, fontFamily = EmeryFont,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.padding(top = 20.dp)
+                )
+                Row(
+                    modifier = Modifier.padding(top = 22.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(ThemeState.colors.text)
+                        .tap { onBack() }
+                        .padding(horizontal = 22.dp, vertical = 12.dp)
+                ) {
+                    Text(
+                        "Voltar", color = ThemeState.colors.bg, fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold, fontFamily = EmeryFont
+                    )
+                }
+            }
+        }
+        return
+    }
+    // Artista, genero e ano do album sao os mais frequentes das
+    // faixas: uma faixa com tag divergente nao renomeia o album.
+    val first = remember(albumSongs) { albumRepresentative(albumSongs) }
+    val albumGenre = remember(albumSongs) {
+        mostFrequent(albumSongs.map { it.genre }.filter { it.isNotBlank() }) ?: ""
+    }
+    val albumYear = remember(albumSongs) {
+        mostFrequent(albumSongs.map { it.year }.filter { it > 0 }) ?: 0
+    }
+    val albumDuration = remember(albumSongs) {
+        formatTotalDuration(albumSongs.sumOf { it.durationMs })
+    }
     // Pagina reformulada da previa aprovada: sem o cabecalho global,
     // fundo tingido pela cor da capa derretendo para o fundo da pagina,
     // como na pagina do artista, e so o voltar discreto por cima.
@@ -271,7 +323,7 @@ internal fun AlbumScreen(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(top = statusTop + 92.dp, bottom = LayoutState.bottomPad + 18.dp)
     ) {
-        item {
+        item(contentType = "topo") {
             Column(
                 modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, bottom = 20.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
@@ -294,10 +346,10 @@ internal fun AlbumScreen(
                 }
                 Text(
                     listOf(
-                        first.genre,
-                        if (first.year > 0) first.year.toString() else "",
-                        "${albumSongs.size} músicas",
-                        formatTotalDuration(albumSongs.sumOf { it.durationMs })
+                        albumGenre,
+                        if (albumYear > 0) albumYear.toString() else "",
+                        songsLabel(albumSongs.size),
+                        albumDuration
                     ).filter { it.isNotBlank() }.joinToString(" · "),
                     color = ThemeState.colors.muted, fontSize = 14.sp,
                     fontWeight = FontWeight.SemiBold, fontFamily = EmeryFont,
@@ -311,7 +363,7 @@ internal fun AlbumScreen(
             )
             Spacer(Modifier.height(8.dp))
         }
-        itemsIndexed(albumSongs, key = { _, song -> song.id }) { index, song ->
+        itemsIndexed(albumSongs, key = { _, song -> song.id }, contentType = { _, _ -> "faixa" }) { index, song ->
             Row(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)
                     .clip(RoundedCornerShape(14.dp))
@@ -319,7 +371,7 @@ internal fun AlbumScreen(
                     .padding(start = 8.dp, end = 0.dp, top = 7.dp, bottom = 7.dp).height(46.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("${index + 1}", color = ThemeState.colors.faint, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, fontFamily = EmeryFont, modifier = Modifier.size(width = 28.dp, height = 20.dp))
+                Text(if (song.disc > 1) "${song.disc}.${song.trackNumber}" else if (song.trackNumber > 0) "${song.trackNumber}" else "${index + 1}", color = ThemeState.colors.faint, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, fontFamily = EmeryFont, modifier = Modifier.size(width = 28.dp, height = 20.dp))
                 Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
                     Text(
                         song.title,
@@ -335,13 +387,23 @@ internal fun AlbumScreen(
                     modifier = Modifier.width(40.dp)
                 )
                 Spacer(Modifier.width(4.dp))
+                Box(
+                    modifier = Modifier.size(width = 36.dp, height = 44.dp).clip(CircleShape).press(haptic = false, onClick = { onFavorite(song) }, onLongPress = {}),
+                    contentAlignment = Alignment.Center
+                ) {
+                    LineIcon(
+                        if (song.id in favorites) LineIcons.heartFill else LineIcons.heart,
+                        if (song.id in favorites) Color(0xFFFF3B5C) else ThemeState.colors.muted,
+                        Modifier.size(19.dp)
+                    )
+                }
                 if (onMore != null) Box(
                     modifier = Modifier.size(width = 36.dp, height = 44.dp).clip(CircleShape).press(haptic = false, onClick = { onMore(song) }, onLongPress = {}),
                     contentAlignment = Alignment.Center
                 ) { LineIcon(LineIcons.points, ThemeState.colors.muted, Modifier.size(19.dp)) }
             }
         }
-        item {
+        item(contentType = "informacoes") {
             Spacer(Modifier.height(30.dp))
             SectionHead("Informações")
             Spacer(Modifier.height(12.dp))
@@ -351,10 +413,10 @@ internal fun AlbumScreen(
                     .border(1.dp, ThemeState.colors.line, RoundedCornerShape(20.dp))
             ) {
                 val infos = listOfNotNull(
-                    if (first.year > 0) "Lançamento" to first.year.toString() else null,
-                    if (first.genre.isNotBlank()) "Gênero" to first.genre else null,
+                    if (albumYear > 0) "Lançamento" to albumYear.toString() else null,
+                    if (albumGenre.isNotBlank()) "Gênero" to albumGenre else null,
                     "Faixas" to albumSongs.size.toString(),
-                    "Duração" to formatTotalDuration(albumSongs.sumOf { it.durationMs })
+                    "Duração" to albumDuration
                 )
                 infos.forEachIndexed { index, (label, value) ->
                     if (index > 0) Box(Modifier.fillMaxWidth().height(1.dp).background(ThemeState.colors.line))
@@ -417,7 +479,11 @@ internal fun GenreScreen(
     onMore: ((Song) -> Unit)? = null,
     listState: LazyListState = rememberLazyListState()
 ) {
-    val genreSongs = remember(songs, name) { songs.filter { it.genre == name } }
+    // Pela chave normalizada, igual ao agrupamento da aba.
+    val genreSongs = remember(songs, name) {
+        val key = normalize(name)
+        songs.filter { normalize(it.genre) == key }
+    }
     val topVeilState = listState
     ReportTopVeil(topVeilState)
     LazyColumn(
@@ -425,11 +491,11 @@ internal fun GenreScreen(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(top = LayoutState.topPad, bottom = LayoutState.bottomPad + 18.dp)
     ) {
-        item {
+        item(contentType = "topo") {
             Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
                 BackTitle(name, onBack)
                 Text(
-                    "${genreSongs.size} músicas · ${formatTotalDuration(genreSongs.sumOf { it.durationMs })}",
+                    "${songsLabel(genreSongs.size)} · ${formatTotalDuration(genreSongs.sumOf { it.durationMs })}",
                     color = ThemeState.colors.muted,
                     modifier = Modifier.padding(start = 8.dp, top = 6.dp)
                 )
@@ -439,9 +505,16 @@ internal fun GenreScreen(
                     onPlay = { onPlay(genreSongs, genreSongs.first(), false) },
                     onShuffle = { onPlay(genreSongs, genreSongs.random(), true) }
                 )
+            } else {
+                Text(
+                    "Este gênero não está mais na biblioteca.",
+                    color = ThemeState.colors.muted, fontSize = 14.5.sp, lineHeight = 21.sp,
+                    fontWeight = FontWeight.Medium, fontFamily = EmeryFont,
+                    modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 22.dp)
+                )
             }
         }
-        items(genreSongs, key = { it.id }) { song ->
+        items(genreSongs, key = { it.id }, contentType = { "musica" }) { song ->
             SongRow(song, song.id == currentId, song.id in favorites, { onFavorite(song) }, { onPlay(genreSongs, song, null) },
                 onMore = onMore?.let { more -> { more(song) } })
         }
@@ -462,9 +535,42 @@ internal fun PlaylistScreen(
     onDelete: () -> Unit,
     listState: LazyListState = rememberLazyListState()
 ) {
-    val playlistSongs = remember(songs, playlist.songIds) {
+    val allPlaylistSongs = remember(songs, playlist.songIds) {
         val songsById = songs.associateBy { it.id }
         playlist.songIds.mapNotNull { id -> songsById[id] }
+    }
+    // Remover espera a janela do desfazer antes de gravar: a
+    // musica some da tela na hora, desfazer traz de volta, e so
+    // depois do aviso a remocao vale de verdade. Sair da tela
+    // grava na hora, nada fica pendurado.
+    var pendingRemoval by remember(playlist.id) { mutableStateOf<Song?>(null) }
+    val latestOnRemove by rememberUpdatedState(onRemove)
+    LaunchedEffect(pendingRemoval) {
+        val pending = pendingRemoval ?: return@LaunchedEffect
+        delay(4200)
+        if (pendingRemoval == pending) {
+            pendingRemoval = null
+            latestOnRemove(pending)
+        }
+    }
+    DisposableEffect(playlist.id) {
+        onDispose {
+            pendingRemoval?.let { latestOnRemove(it) }
+            pendingRemoval = null
+        }
+    }
+    val playlistSongs = if (pendingRemoval == null) {
+        allPlaylistSongs
+    } else {
+        allPlaylistSongs.filter { it.id != pendingRemoval?.id }
+    }
+    fun removeWithUndo(song: Song) {
+        // Outra remocao na janela grava a anterior primeiro.
+        pendingRemoval?.takeIf { it.id != song.id }?.let { latestOnRemove(it) }
+        pendingRemoval = song
+        UndoState.show("Removida de ${playlist.name}") {
+            if (pendingRemoval?.id == song.id) pendingRemoval = null
+        }
     }
     val topVeilState = listState
     ReportTopVeil(topVeilState)
@@ -473,12 +579,12 @@ internal fun PlaylistScreen(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(top = LayoutState.topPad, bottom = LayoutState.bottomPad + 18.dp)
     ) {
-        item {
+        item(contentType = "topo") {
             Column(modifier = Modifier.padding(start = 12.dp, end = 20.dp, top = 8.dp)) {
                 BackTitle(playlist.name, onBack)
                 Text(
                     listOf(
-                        if (playlistSongs.size == 1) "1 música" else "${playlistSongs.size} músicas",
+                        songsLabel(playlistSongs.size),
                         formatTotalDuration(playlistSongs.sumOf { it.durationMs })
                     ).joinToString(" · "),
                     color = ThemeState.colors.muted,
@@ -522,10 +628,11 @@ internal fun PlaylistScreen(
                 )
             }
         }
-        items(playlistSongs, key = { it.id }) { song ->
+        items(playlistSongs, key = { it.id }, contentType = { "musica" }) { song ->
             SongRow(
                 song, song.id == currentId, false, {}, { onPlay(playlistSongs, song, null) },
-                onMore = { onMore(song) }, onRemove = { onRemove(song) }, showFavorite = false
+                onMore = { onMore(song) }, onRemove = { removeWithUndo(song) },
+                showFavorite = false
             )
         }
     }

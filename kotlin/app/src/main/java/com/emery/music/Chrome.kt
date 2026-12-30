@@ -207,6 +207,59 @@ import kotlin.math.roundToInt
 
 @Composable
 internal fun BottomBar(tab: Tab, detailOpen: Boolean, onSelect: (Tab) -> Unit) {
+    Box(modifier = Modifier.fillMaxWidth()) {
+        BottomBarContent(tab, detailOpen, onSelect)
+        // Pilula de desfazer sobre a barra: desfavoritar e
+        // remover da playlist nao sao mais caminho sem volta.
+        val undoMessage = UndoState.message
+        var lastUndoMessage by remember { mutableStateOf("") }
+        LaunchedEffect(undoMessage) {
+            if (undoMessage != null) lastUndoMessage = undoMessage
+        }
+        LaunchedEffect(UndoState.serial) {
+            if (UndoState.message != null) {
+                delay(4200)
+                UndoState.dismiss()
+            }
+        }
+        AnimatedVisibility(
+            visible = undoMessage != null,
+            enter = fadeIn(tween(260)) +
+                slideInVertically(spring(dampingRatio = 0.82f, stiffness = 340f)) { it / 2 },
+            exit = fadeOut(tween(220)) + slideOutVertically(tween(220)) { it / 2 },
+            modifier = Modifier.align(Alignment.TopCenter)
+                .offset(y = (-64).dp)
+        ) {
+            Row(
+                modifier = Modifier.clip(RoundedCornerShape(999.dp))
+                    .background(Color(0xEB16191F))
+                    .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(999.dp))
+                    .padding(start = 18.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    lastUndoMessage, color = Color.White, fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold, fontFamily = EmeryFont
+                )
+                Spacer(Modifier.size(10.dp))
+                Box(
+                    modifier = Modifier.clip(RoundedCornerShape(999.dp))
+                        .background(Color.White.copy(alpha = 0.14f))
+                        .tap { UndoState.undo() }
+                        .padding(horizontal = 14.dp, vertical = 7.dp)
+                ) {
+                    Text(
+                        "Desfazer", color = Color.White, fontSize = 13.5.sp,
+                        fontWeight = FontWeight.Bold, fontFamily = EmeryFont
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BottomBarContent(tab: Tab, detailOpen: Boolean, onSelect: (Tab) -> Unit) {
     // .barra-inferior + .nav-item do aprovado: vidro, linha no topo,
     // icone de linha 23dp, ativo sobe e cresce um fio na cor clara,
     // rotulo 11sp bold. Sem pilula do Material.
@@ -303,8 +356,18 @@ internal fun Header(searchOpen: Boolean = false, settingsOpen: Boolean = false, 
             if (settingsOpen) 1.12f else 1f,
             spring(dampingRatio = 0.62f, stiffness = 420f), label = "engrenagem-escala"
         )
+        // Toque duplo rapido nao alterna a busca duas vezes nem
+        // empilha configuracoes: a navegacao em si mora no App,
+        // aqui so o dedo repetido e ignorado por um instante.
+        var lastTapAt by remember { mutableLongStateOf(0L) }
+        fun guarded(action: () -> Unit) {
+            val now = System.currentTimeMillis()
+            if (now - lastTapAt < 350L) return
+            lastTapAt = now
+            action()
+        }
         Box(
-            modifier = Modifier.size(42.dp).clip(CircleShape).tap { onSearch() },
+            modifier = Modifier.size(42.dp).clip(CircleShape).tap { guarded(onSearch) },
             contentAlignment = Alignment.Center
         ) {
             LineIcon(
@@ -314,7 +377,7 @@ internal fun Header(searchOpen: Boolean = false, settingsOpen: Boolean = false, 
         }
         Spacer(Modifier.size(4.dp))
         Box(
-            modifier = Modifier.size(42.dp).clip(CircleShape).tap { onSettings() },
+            modifier = Modifier.size(42.dp).clip(CircleShape).tap { guarded(onSettings) },
             contentAlignment = Alignment.Center
         ) {
             LineIcon(
@@ -355,7 +418,7 @@ internal fun EmptyLibrary(onRetry: () -> Unit, onFolder: () -> Unit) {
         Button(onClick = onFolder, colors = ButtonDefaults.buttonColors(containerColor = ThemeState.colors.text, contentColor = ThemeState.colors.bg)) {
             Text("Selecionar pasta das músicas")
         }
-        TextButton(onClick = onRetry) { Text("Tentar de novo", color = ThemeState.colors.text) }
+        TextButton(onClick = onRetry) { Text("Permitir acesso às músicas", color = ThemeState.colors.text) }
     }
 }
 

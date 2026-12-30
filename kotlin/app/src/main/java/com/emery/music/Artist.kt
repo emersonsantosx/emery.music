@@ -209,11 +209,37 @@ import kotlin.math.roundToInt
  *  primeiro, sem ano no fim, faixas na ordem do disco. Segurar o
  *  artista usa a mesma ordem, sem inventar outra. */
 internal fun artistSongsOrdered(songs: List<Song>, name: String): List<Song> {
-    val albums = songs.filter { it.artist == name }.distinctBy { it.albumKey }
-        .sortedWith(compareByDescending<Song> { it.year }.thenBy { normalize(it.album) })
+    // Pela chave normalizada: grafia com ou sem acento e o mesmo
+    // artista, igual a grade e a busca agrupam.
+    val key = normalize(name)
+    val mine = songs.filter { it.artistKey == key }
+    val albumYear = mine.groupBy { it.albumKey }.mapValues { (_, group) ->
+        mostFrequent(group.map { it.year }.filter { it > 0 }) ?: 0
+    }
+    val albums = mine.distinctBy { it.albumKey }
+        .sortedWith(
+            compareByDescending<Song> { albumYear[it.albumKey] ?: 0 }
+                .thenBy { it.albumTitleKey }
+        )
     val order = albums.mapIndexed { index, song -> song.albumKey to index }.toMap()
-    return songs.filter { it.artist == name }.distinctBy { it.id }
+    return mine.distinctBy { it.id }
         .sortedWith(compareBy<Song> { order[it.albumKey] ?: 0 }.thenBy { it.track })
+}
+
+/** Ver todas e Sobre expandido guardados por artista, fora da
+ *  tela: abrir um album e voltar encontra a pagina como estava,
+ *  sem recolher as musicas nem perder a posicao. */
+internal object ArtistPageState {
+    private val allSongs = mutableMapOf<String, Boolean>()
+    private val expandedBio = mutableMapOf<String, Boolean>()
+    fun allSongs(name: String): Boolean = allSongs[normalize(name)] == true
+    fun setAllSongs(name: String, value: Boolean) {
+        allSongs[normalize(name)] = value
+    }
+    fun expandedBio(name: String): Boolean = expandedBio[normalize(name)] == true
+    fun setExpandedBio(name: String, value: Boolean) {
+        expandedBio[normalize(name)] = value
+    }
 }
 
 @Composable
@@ -237,26 +263,51 @@ internal fun ArtistScreen(
     val context = LocalContext.current
     // Album mais novo primeiro; sem ano fica no fim. Faixas na ordem do disco.
     val albums = remember(songs, name) {
-        songs.filter { it.artist == name }.distinctBy { it.albumKey }
-            .sortedWith(compareByDescending<Song> { it.year }.thenBy { normalize(it.album) })
+        val key = normalize(name)
+        val mine = songs.filter { it.artistKey == key }
+        val byAlbum = mine.groupBy { it.albumKey }
+        // Representante e ano frequente por album, nao a primeira
+        // faixa que aparecer com a tag divergente.
+        byAlbum.values.map { albumRepresentative(it) }
+            .sortedWith(
+                compareByDescending<Song> { song ->
+                    mostFrequent(
+                        byAlbum[song.albumKey].orEmpty()
+                            .map { it.year }.filter { it > 0 }
+                    ) ?: 0
+                }.thenBy { it.albumTitleKey }
+            )
+    }
+    val albumYears = remember(songs, name) {
+        val key = normalize(name)
+        songs.filter { it.artistKey == key }.groupBy { it.albumKey }
+            .mapValues { (_, group) ->
+                mostFrequent(group.map { it.year }.filter { it > 0 }) ?: 0
+            }
     }
     val artistSongs = remember(songs, name, albums) {
         artistSongsOrdered(songs, name)
     }
-    val identity = remember(songs, name) { artistIdentity(name, songs) }
+    val identity = remember(songs, name) {
+        ArtistIdentityCache.identity(name, songs)
+    }
     // Foto e biografia nunca derrubam a pagina: erro vira ausencia.
     // A pagina usa so a foto principal (thumb): baixar a galeria
     // inteira do reprodutor aqui gastava rede e bateria sem uso.
     // O cache ja guardado entra como reserva imediata, lido uma vez
     // por artista, nao a cada recomposicao na thread principal.
-    val cachedPhotos = remember(name) {
-        try { ArtistArt.cachedPhotos(context, name) } catch (_: Exception) { emptyList() }
+    // Cache lido fora da thread principal; a miniatura ja vista
+    // na grade entra na hora, sem piscar o fundo vazio.
+    val cachedPhotos by produceState<List<File>>(emptyList(), name) {
+        value = try {
+            withContext(Dispatchers.IO) { ArtistArt.cachedPhotos(context, name) }
+        } catch (_: Exception) { emptyList() }
     }
-    val mainPhoto by produceState<File?>(null, name, identity) {
-        value = null
+    val mainPhoto by produceState<File?>(ArtistThumbCache.get(name), name, identity) {
         value = try {
             withContext(Dispatchers.IO) { ArtistArt.thumb(context, name, identity) }
         } catch (_: Exception) { null }
+        ArtistThumbCache.put(name, value)
     }
     val hero = mainPhoto ?: cachedPhotos.firstOrNull()
     // Enquadramento ajustado da previa aprovada: a foto entra inteira
@@ -277,8 +328,12 @@ internal fun ArtistScreen(
             withContext(Dispatchers.IO) { Biography.fetch(context, name, identity) }
         } catch (_: Exception) { null }
     }
-    var expanded by remember(name) { mutableStateOf(false) }
-    var allSongs by remember(name) { mutableStateOf(false) }
+    var expanded by remember(name) {
+        mutableStateOf(ArtistPageState.expandedBio(name))
+    }
+    var allSongs by remember(name) {
+        mutableStateOf(ArtistPageState.allSongs(name))
+    }
 
     val c = ThemeState.colors
     val light = ThemeState.light
@@ -295,7 +350,7 @@ internal fun ArtistScreen(
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(bottom = LayoutState.bottomPad + 18.dp)
         ) {
-            item {
+            item(contentType = "topo") {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     // Foto inteira na largura, sem corte lateral, que se
                     // desfaz na cor dela mais embaixo, com o nome por cima.
@@ -326,9 +381,11 @@ internal fun ArtistScreen(
                     }
                     Text(
                         listOf(
-                            artistSongs.firstOrNull()?.genre ?: "",
-                            if (artistSongs.size == 1) "1 música" else "${artistSongs.size} músicas",
-                            if (albums.size == 1) "1 álbum" else "${albums.size} álbuns"
+                            mostFrequent(
+                                artistSongs.map { it.genre }.filter { it.isNotBlank() }
+                            ) ?: "",
+                            songsLabel(artistSongs.size),
+                            albumsLabel(albums.size)
                         ).filter { it.isNotBlank() }.joinToString(" · "),
                         color = c.muted, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold,
                         fontFamily = EmeryFont, modifier = Modifier.padding(top = 4.dp)
@@ -360,23 +417,40 @@ internal fun ArtistScreen(
                             ) { LineIcon(LineIcons.shuffle, c.text, Modifier.size(20.dp), 1.8f) }
                         }
                     }
+                    if (artistSongs.isEmpty()) {
+                        Text(
+                            "Este artista não está mais na biblioteca.",
+                            color = c.muted, fontSize = 14.5.sp, lineHeight = 21.sp,
+                            fontWeight = FontWeight.Medium, fontFamily = EmeryFont,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.padding(
+                                start = 32.dp, end = 32.dp, top = 16.dp
+                            )
+                        )
+                    }
                     Spacer(Modifier.height(28.dp))
                 }
             }
-            item {
+            item(contentType = "cabeca") {
                 SectionHead(
                     "Músicas",
                     actionLabel = if (allSongs) "Mostrar menos" else "Ver todas",
-                    onSeeAll = if (artistSongs.size > 5) ({ allSongs = !allSongs }) else null
+                    onSeeAll = if (artistSongs.size > 5) ({
+                        allSongs = !allSongs
+                        ArtistPageState.setAllSongs(name, allSongs)
+                    }) else null
                 )
                 Spacer(Modifier.height(8.dp))
             }
-            items(if (allSongs) artistSongs else artistSongs.take(5), key = { it.id }) { song ->
+            items(
+                if (allSongs) artistSongs else artistSongs.take(5),
+                key = { it.id }, contentType = { "musica" }
+            ) { song ->
                 SongRow(song, song.id == currentId, song.id in favorites, { onFavorite(song) },
                     { onPlay(artistSongs, song, null) },
                     onMore = onMore?.let { more -> { more(song) } })
             }
-            item {
+            item(contentType = "albuns") {
                 Spacer(Modifier.height(28.dp))
                 SectionHead("Álbuns")
                 Spacer(Modifier.height(12.dp))
@@ -385,7 +459,7 @@ internal fun ArtistScreen(
                     contentPadding = PaddingValues(horizontal = 20.dp),
                     horizontalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
-                    items(albums, key = { it.albumKey }) { song ->
+                    items(albums, key = { it.albumKey }, contentType = { "album" }) { song ->
                         Column(modifier = Modifier.width(158.dp).clip(RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp)).press(onClick = { onAlbum(song.albumKey) }, onLongPress = { onAlbumOptions(song.albumKey) })) {
                             SizedImage(
                                 song.albumArtUri, 480,
@@ -393,23 +467,30 @@ internal fun ArtistScreen(
                                 song.album
                             )
                             Text(song.album, color = c.text, fontWeight = FontWeight.Bold, fontSize = 14.sp, fontFamily = EmeryFont, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 9.dp))
-                            if (song.year > 0) Text(song.year.toString(), color = c.muted, fontSize = 12.5.sp, fontWeight = FontWeight.Medium, fontFamily = EmeryFont)
+                            val albumYear = albumYears[song.albumKey] ?: 0
+                            if (albumYear > 0) Text(albumYear.toString(), color = c.muted, fontSize = 12.5.sp, fontWeight = FontWeight.Medium, fontFamily = EmeryFont)
                         }
                     }
                 }
             }
-            item {
+            item(contentType = "sobre") {
                 val bio = biography
                 if (!bio.isNullOrBlank()) {
                     Column(
-                        modifier = Modifier.padding(top = 28.dp).tap { expanded = !expanded }
+                        modifier = Modifier.padding(top = 28.dp).tap {
+                            expanded = !expanded
+                            ArtistPageState.setExpandedBio(name, expanded)
+                        }
                     ) {
                         SectionHead("Sobre")
-                        Text(
+                        val bioText = remember(bio) {
                             bio.take(5000).split(Regex("\\n\\s*\\n"))
                                 .map { it.trim().replace(Regex("\\s*\\n\\s*"), " ") }
                                 .filter { it.isNotBlank() }
-                                .joinToString("\n\n"),
+                                .joinToString("\n\n")
+                        }
+                        Text(
+                            bioText,
                             color = c.muted, fontSize = 15.sp, lineHeight = 23.sp,
                             fontWeight = FontWeight.Medium, fontFamily = EmeryFont,
                             maxLines = if (expanded) Int.MAX_VALUE else 4,

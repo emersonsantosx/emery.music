@@ -339,6 +339,80 @@ internal object ThemeState {
     var colors by mutableStateOf(DarkColors)
     var light by mutableStateOf(false)
 }
+
+/** Aviso com desfazer, um por vez: desfavoritar e remover da
+ *  playlist mostram a pilula sobre a barra de baixo por alguns
+ *  segundos. Quem executa a volta e quem chamou, pelo mesmo
+ *  caminho da acao original. */
+internal object UndoState {
+    var message by mutableStateOf<String?>(null)
+        private set
+    var serial by mutableLongStateOf(0L)
+        private set
+    private var action: (() -> Unit)? = null
+
+    fun show(text: String, undo: () -> Unit) {
+        message = text
+        action = undo
+        serial += 1
+    }
+
+    fun undo() {
+        val pending = action
+        dismiss()
+        pending?.invoke()
+    }
+
+    fun dismiss() {
+        message = null
+        action = null
+    }
+}
+
+/** Tema inicial lido das preferencias antes da primeira tela:
+ *  sem isto o tema claro nascia escuro por um instante, porque o
+ *  estado comecava no escuro e so corrigia depois da composicao.
+ *  "sistema" le o uiMode atual do aparelho. */
+internal fun initialLightTheme(context: Context): Boolean {
+    val theme = try {
+        context.getSharedPreferences("emery", Context.MODE_PRIVATE)
+            .getString("tema", "escuro") ?: "escuro"
+    } catch (_: Exception) { "escuro" }
+    return when (theme) {
+        "claro" -> true
+        "sistema" -> {
+            val night = context.resources.configuration.uiMode and
+                android.content.res.Configuration.UI_MODE_NIGHT_MASK
+            night != android.content.res.Configuration.UI_MODE_NIGHT_YES
+        }
+        else -> false
+    }
+}
+
+internal fun applyInitialTheme(context: Context): Boolean {
+    val light = initialLightTheme(context)
+    ThemeState.light = light
+    ThemeState.colors = if (light) LightColors else DarkColors
+    return light
+}
+
+/** Barras do sistema na cor do tema, com icones claros ou
+ *  escuros conforme o fundo: barra preta sobre tema claro era o
+ *  resto do tema de abertura fixo. */
+internal fun applySystemBars(activity: Activity, light: Boolean) {
+    val window = activity.window
+    val bg = if (light) LightColors.bg else DarkColors.bg
+    val argb = android.graphics.Color.argb(
+        (bg.alpha * 255).toInt(), (bg.red * 255).toInt(),
+        (bg.green * 255).toInt(), (bg.blue * 255).toInt()
+    )
+    window.statusBarColor = argb
+    window.navigationBarColor = argb
+    window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(argb))
+    val controller = WindowCompat.getInsetsController(window, window.decorView)
+    controller.isAppearanceLightStatusBars = light
+    controller.isAppearanceLightNavigationBars = light
+}
 // Padrao da identidade emery.: azul, nao o laranja de antes.
 internal val EmeryDeep = Color(0xFF0047B3)
 internal val EmeryLight = Color(0xFF4D94FF)
@@ -419,7 +493,11 @@ internal fun extractAlbumColor(context: Context, song: Song): Color? {
     } catch (_: Exception) {
         result = null
     }
-    synchronized(albumTintCache) { albumTintCache[song.albumKey] = result }
+    // Falha nao entra no cache: capa indisponivel num instante
+    // nao pode condenar o album ao azul para sempre na sessao.
+    if (result != null) {
+        synchronized(albumTintCache) { albumTintCache[song.albumKey] = result }
+    }
     return result
 }
 
@@ -483,7 +561,10 @@ internal class PlaybackState {
 }
 
 /** Imagem sempre com tamanho alvo: capa de 3000px nao e decodificada
- *  inteira para uma linha de 52dp. */
+ *  inteira para uma linha de 52dp. O alvo cai num balde comum
+ *  (160, 256, 384...): a mesma capa na linha, na folha e na fila
+ *  compartilha uma decodificacao so, em vez de uma por tamanho
+ *  pedido, 144, 150, 156 e afins. */
 @Composable
 internal fun SizedImage(
     model: Any?, sizePx: Int, modifier: Modifier = Modifier, description: String? = null,
@@ -491,13 +572,17 @@ internal fun SizedImage(
     alignment: Alignment = Alignment.Center
 ) {
     val context = LocalContext.current
-    val request = remember(model, sizePx) {
+    val bucket = remember(sizePx) {
+        listOf(160, 256, 384, 512, 768, 960, 1280)
+            .minByOrNull { kotlin.math.abs(it - sizePx) } ?: sizePx
+    }
+    val request = remember(model, bucket) {
         ImageRequest.Builder(context)
             .data(model)
-            .size(sizePx, sizePx)
+            .size(bucket, bucket)
             .crossfade(false)
-            .memoryCacheKey("$model@$sizePx")
-            .diskCacheKey("$model@$sizePx")
+            .memoryCacheKey("$model@$bucket")
+            .diskCacheKey("$model@$bucket")
             .build()
     }
     AsyncImage(
@@ -518,10 +603,15 @@ internal fun photoAspect(file: File): Float {
     val aspect = try {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeFile(file.absolutePath, bounds)
-        if (bounds.outHeight > 0) bounds.outWidth.toFloat() / bounds.outHeight else 1f
-    } catch (_: Exception) { 1f }
-    synchronized(photoAspectCache) { photoAspectCache[cacheKey] = aspect }
-    return aspect
+        if (bounds.outHeight > 0) bounds.outWidth.toFloat() / bounds.outHeight else 0f
+    } catch (_: Exception) { 0f }
+    // Falha nao entra no cache: arquivo ainda chegando nao fixa a
+    // proporcao errada para a sessao inteira.
+    if (aspect > 0f) {
+        synchronized(photoAspectCache) { photoAspectCache[cacheKey] = aspect }
+        return aspect
+    }
+    return 1f
 }
 
 /** Galeria do reprodutor: fotos horizontais e quadradas nas duas
@@ -715,19 +805,13 @@ internal fun Modifier.press(
         spring(dampingRatio = 0.86f, stiffness = 520f),
         label = "segurar-escala"
     )
-    val shade by animateFloatAsState(
-        if (pressed) 0.10f else 0f,
-        tween(140),
-        label = "segurar-sombra"
-    )
+    // Sem veu escuro sobre o item inteiro: a linha ou o cartao
+    // aceso inteiro parecia selecionado. Fica so o encolher leve,
+    // com o recorte arredondado que cada item ja declara.
     return this
         .graphicsLayer {
             scaleX = scale
             scaleY = scale
-        }
-        .drawWithContent {
-            drawContent()
-            if (shade > 0f) drawRect(Color.Black.copy(alpha = shade))
         }
         .onGloballyPositioned { coordinates = it }
         // Mantem as acoes que o combinedClickable dava ao TalkBack,
@@ -1231,6 +1315,38 @@ internal object LineIcons {
     )
 }
 
+private class ParsedIconSpec(
+    val kind: Char,
+    val values: FloatArray,
+    val path: Path?
+)
+
+private val lineIconCache = mutableMapOf<List<String>, List<ParsedIconSpec>>()
+
+private fun parsedLineIcon(paths: List<String>): List<ParsedIconSpec> =
+    synchronized(lineIconCache) {
+        lineIconCache.getOrPut(paths) {
+            paths.map { spec ->
+                when {
+                    spec.startsWith("C ") -> ParsedIconSpec(
+                        'C', spec.drop(2).split(" ").map { it.toFloat() }.toFloatArray(), null
+                    )
+                    spec.startsWith("R ") -> ParsedIconSpec(
+                        'R', spec.drop(2).split(" ").map { it.toFloat() }.toFloatArray(), null
+                    )
+                    spec.startsWith("F ") -> ParsedIconSpec(
+                        'F', FloatArray(0),
+                        PathParser().parsePathString(spec.drop(2)).toPath()
+                    )
+                    else -> ParsedIconSpec(
+                        'P', FloatArray(0),
+                        PathParser().parsePathString(spec).toPath()
+                    )
+                }
+            }
+        }
+    }
+
 @Composable
 internal fun LineIcon(
     paths: List<String>,
@@ -1238,15 +1354,10 @@ internal fun LineIcon(
     modifier: Modifier = Modifier,
     strokeWidth: Float = 1.8f
 ) {
-    val parsed = remember(paths) {
-        paths.map { spec ->
-            when {
-                spec.startsWith("C ") || spec.startsWith("R ") -> null
-                spec.startsWith("F ") -> PathParser().parsePathString(spec.drop(2)).toPath()
-                else -> PathParser().parsePathString(spec).toPath()
-            }
-        }
-    }
+    // Especificacao analisada uma vez por icone: antes cada
+    // desenho fazia split e conversao de texto dos circulos e
+    // retangulos, em toda linha da lista, a cada quadro.
+    val parsed = remember(paths) { parsedLineIcon(paths) }
     Canvas(modifier = modifier) {
         val scale = size.minDimension / 24f
         val dx = (size.width - size.minDimension) / 2f
@@ -1259,32 +1370,34 @@ internal fun LineIcon(
         // fora do transform, ficavam finos. Era o icone bugado da 0.3.3.
         val pathStroke = DrawStroke(width = strokeWidth, cap = StrokeCap.Round, join = StrokeJoin.Round)
         val shapeStroke = DrawStroke(width = strokeWidth * scale, cap = StrokeCap.Round, join = StrokeJoin.Round)
-        paths.forEachIndexed { index, spec ->
-            when {
-                spec.startsWith("C ") -> {
-                    val v = spec.drop(2).split(" ").map { it.toFloat() }
-                    drawCircle(color, radius = v[2] * scale, center = Offset(dx + v[0] * scale, dy + v[1] * scale), style = shapeStroke)
-                }
-                spec.startsWith("R ") -> {
-                    val v = spec.drop(2).split(" ").map { it.toFloat() }
-                    drawRoundRect(
-                        color,
-                        topLeft = Offset(dx + v[0] * scale, dy + v[1] * scale),
-                        size = androidx.compose.ui.geometry.Size(v[2] * scale, v[3] * scale),
-                        cornerRadius = androidx.compose.ui.geometry.CornerRadius(v[4] * scale, v[4] * scale),
-                        style = shapeStroke
-                    )
-                }
-                spec.startsWith("F ") -> {
-                    val path = parsed[index] ?: return@forEachIndexed
-                    withTransform({ translate(dx, dy); scale(scale, scale, pivot = Offset.Zero) }) { drawPath(path, color) }
+        for (spec in parsed) {
+            val v = spec.values
+            when (spec.kind) {
+                'C' -> drawCircle(
+                    color, radius = v[2] * scale,
+                    center = Offset(dx + v[0] * scale, dy + v[1] * scale),
+                    style = shapeStroke
+                )
+                'R' -> drawRoundRect(
+                    color,
+                    topLeft = Offset(dx + v[0] * scale, dy + v[1] * scale),
+                    size = androidx.compose.ui.geometry.Size(v[2] * scale, v[3] * scale),
+                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(v[4] * scale, v[4] * scale),
+                    style = shapeStroke
+                )
+                'F' -> {
+                    val path = spec.path ?: continue
+                    withTransform({ translate(dx, dy); scale(scale, scale, pivot = Offset.Zero) }) {
+                        drawPath(path, color)
+                    }
                 }
                 else -> {
-                    val path = parsed[index] ?: return@forEachIndexed
-                    withTransform({ translate(dx, dy); scale(scale, scale, pivot = Offset.Zero) }) { drawPath(path, color, style = pathStroke) }
+                    val path = spec.path ?: continue
+                    withTransform({ translate(dx, dy); scale(scale, scale, pivot = Offset.Zero) }) {
+                        drawPath(path, color, style = pathStroke)
+                    }
                 }
             }
         }
     }
 }
-

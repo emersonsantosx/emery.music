@@ -273,65 +273,139 @@ internal fun sortSongs(songs: List<Song>, sort: String): List<Song> = when (sort
     )
 }
 
-internal fun sortAlbums(songs: List<Song>, sort: String): List<List<Song>> {
-    val groups = songs.groupBy { it.albumKey }.values.toList()
-    return when (sort) {
-        "recentes" -> groups.sortedWith(
-            compareByDescending<List<Song>> { group -> group.maxOf { it.addedAt } }
-                .thenBy { it.first().artistKey }.thenBy { it.first().albumTitleKey }
-        )
-        "titulo-za" -> groups.sortedWith(
-            compareByDescending<List<Song>> { it.first().albumTitleKey }
-                .thenBy { it.first().artistKey }
-        )
-        "artista" -> groups.sortedWith(
-            compareBy<List<Song>> { it.first().artistKey }
-                .thenBy { it.first().albumTitleKey }
-        )
-        "ano" -> groups.sortedWith(
-            compareByDescending<List<Song>> { group ->
-                group.maxOf { if (it.year > 0) it.year else -1 }
-            }.thenBy { it.first().artistKey }.thenBy { it.first().albumTitleKey }
-        )
-        "faixas" -> groups.sortedWith(
-            compareByDescending<List<Song>> { it.size }
-                .thenBy { it.first().albumTitleKey }.thenBy { it.first().artistKey }
-        )
-        else -> groups.sortedWith(
-            compareBy<List<Song>> { it.first().albumTitleKey }
-                .thenBy { it.first().artistKey }
-        )
+/** Valor mais frequente, empate pelo primeiro que aparece: genero,
+ *  ano e artista de um album ou artista vem da maioria das faixas,
+ *  nao da primeira, que pode ser a faixa com a tag errada. */
+internal fun <T> mostFrequent(values: List<T>): T? {
+    if (values.isEmpty()) return null
+    val counts = LinkedHashMap<T, Int>()
+    for (value in values) counts[value] = (counts[value] ?: 0) + 1
+    return counts.maxByOrNull { it.value }?.key
+}
+
+internal fun songsLabel(count: Int): String =
+    if (count == 1) "1 música" else "$count músicas"
+
+internal fun albumsLabel(count: Int): String =
+    if (count == 1) "1 álbum" else "$count álbuns"
+
+/** Trocar a ordenacao volta ao topo da secao: manter o indice da
+ *  ordem antiga caia no meio da lista nova, sem referencia. O
+ *  guardado por secao separa troca de verdade de voltar de um
+ *  album ou artista, onde a rolagem tem que ficar onde estava. */
+internal object SortScrollGuard {
+    private val lastSort = mutableMapOf<String, String>()
+    fun changed(section: String, sort: String): Boolean {
+        val previous = lastSort.put(section, sort)
+        return previous != null && previous != sort
     }
 }
 
-internal fun sortArtists(songs: List<Song>, sort: String): List<Triple<String, Int, Int>> {
-    val groups = songs.groupBy { it.artist }.entries.map { (artist, list) ->
-        Triple(artist, list.size, list.distinctBy { it.albumKey }.size) to
-            list.maxOf { it.addedAt }
+@Composable
+internal fun ScrollTopOnSortChange(section: String, sort: String, scrollToTop: suspend () -> Unit) {
+    LaunchedEffect(sort) {
+        if (SortScrollGuard.changed(section, sort)) scrollToTop()
+    }
+}
+
+/** Representante do album: faixa do artista e do ano mais
+ *  frequentes do grupo, para grade, busca e pagina mostrarem o
+ *  mesmo nome mesmo com uma faixa de tag divergente. */
+internal fun albumRepresentative(group: List<Song>): Song {
+    val artist = mostFrequent(group.map { it.artist })
+    val title = mostFrequent(group.map { it.album })
+    val year = mostFrequent(group.map { it.year }.filter { it > 0 }) ?: 0
+    return group.minWithOrNull(
+        compareBy<Song> { if (it.album == title) 0 else 1 }
+            .thenBy { if (it.artist == artist) 0 else 1 }
+            .thenBy { if (it.year == year) 0 else 1 }
+            .thenBy { if (it.track > 0) it.track else Int.MAX_VALUE }
+            .thenBy { it.titleKey }
+    ) ?: group.first()
+}
+
+internal fun sortAlbums(songs: List<Song>, sort: String): List<List<Song>> {
+    // Chaves prontas uma vez por album: o comparador nao
+    // normaliza nem varre o grupo a cada comparacao.
+    class AlbumGroup(
+        val songs: List<Song>, val representative: Song,
+        val addedAt: Long, val year: Int
+    )
+    val groups = songs.groupBy { it.albumKey }.values.map { group ->
+        val representative = albumRepresentative(group)
+        AlbumGroup(
+            // Representante na frente: quem le first() ve o nome
+            // frequente, o resto continua na ordem das faixas.
+            songs = listOf(representative) +
+                group.filter { it.id != representative.id }.sortedBy { it.track },
+            representative = representative,
+            addedAt = group.maxOf { it.addedAt },
+            year = mostFrequent(group.map { it.year }.filter { it > 0 }) ?: -1
+        )
     }
     val sorted = when (sort) {
         "recentes" -> groups.sortedWith(
-            compareByDescending<Pair<Triple<String, Int, Int>, Long>> { it.second }
-                .thenBy { normalize(it.first.first) }
+            compareByDescending<AlbumGroup> { it.addedAt }
+                .thenBy { it.representative.artistKey }
+                .thenBy { it.representative.albumTitleKey }
         )
-        "nome-za" -> groups.sortedWith(
-            compareByDescending<Pair<Triple<String, Int, Int>, Long>> {
-                normalize(it.first.first)
-            }
+        "titulo-za" -> groups.sortedWith(
+            compareByDescending<AlbumGroup> { it.representative.albumTitleKey }
+                .thenBy { it.representative.artistKey }
+        )
+        "artista" -> groups.sortedWith(
+            compareBy<AlbumGroup> { it.representative.artistKey }
+                .thenBy { it.representative.albumTitleKey }
+        )
+        "ano" -> groups.sortedWith(
+            compareByDescending<AlbumGroup> { it.year }
+                .thenBy { it.representative.artistKey }
+                .thenBy { it.representative.albumTitleKey }
         )
         "faixas" -> groups.sortedWith(
-            compareByDescending<Pair<Triple<String, Int, Int>, Long>> { it.first.second }
-                .thenBy { normalize(it.first.first) }
-        )
-        "albuns" -> groups.sortedWith(
-            compareByDescending<Pair<Triple<String, Int, Int>, Long>> { it.first.third }
-                .thenBy { normalize(it.first.first) }
+            compareByDescending<AlbumGroup> { it.songs.size }
+                .thenBy { it.representative.albumTitleKey }
+                .thenBy { it.representative.artistKey }
         )
         else -> groups.sortedWith(
-            compareBy<Pair<Triple<String, Int, Int>, Long>> { normalize(it.first.first) }
+            compareBy<AlbumGroup> { it.representative.albumTitleKey }
+                .thenBy { it.representative.artistKey }
         )
     }
-    return sorted.map { it.first }
+    return sorted.map { it.songs }
+}
+
+internal fun sortArtists(songs: List<Song>, sort: String): List<Triple<String, Int, Int>> {
+    // Agrupa pela chave normalizada: "Beyoncé" e "Beyonce" sao o
+    // mesmo artista, com a grafia mais frequente na tela. A pagina
+    // do artista filtra pela mesma chave, entao nada se perde.
+    class ArtistGroup(
+        val name: String, val key: String, val songs: Int,
+        val albums: Int, val addedAt: Long
+    )
+    val groups = songs.groupBy { it.artistKey }.map { (key, list) ->
+        ArtistGroup(
+            name = mostFrequent(list.map { it.artist }) ?: list.first().artist,
+            key = key,
+            songs = list.size,
+            albums = list.distinctBy { it.albumKey }.size,
+            addedAt = list.maxOf { it.addedAt }
+        )
+    }
+    val sorted = when (sort) {
+        "recentes" -> groups.sortedWith(
+            compareByDescending<ArtistGroup> { it.addedAt }.thenBy { it.key }
+        )
+        "nome-za" -> groups.sortedByDescending { it.key }
+        "faixas" -> groups.sortedWith(
+            compareByDescending<ArtistGroup> { it.songs }.thenBy { it.key }
+        )
+        "albuns" -> groups.sortedWith(
+            compareByDescending<ArtistGroup> { it.albums }.thenBy { it.key }
+        )
+        else -> groups.sortedBy { it.key }
+    }
+    return sorted.map { Triple(it.name, it.songs, it.albums) }
 }
 
 /** Pilula de ordenacao no topo da secao: icone de linhas, ordem
@@ -397,6 +471,7 @@ internal fun AlbumsScreen(
     gridState: LazyGridState = rememberLazyGridState()
 ) {
     val albums = remember(songs, sort) { sortAlbums(songs, sort) }
+    ScrollTopOnSortChange("albuns", sort) { gridState.scrollToItem(0) }
     // Grade em tela cheia rolando por baixo do cabecalho e do titulo
     // fixo: a primeira fileira nasce inteira com respiro abaixo da
     // contagem e derrete no veu longo ao rolar, sem corte seco e
@@ -410,16 +485,16 @@ internal fun AlbumsScreen(
         horizontalArrangement = Arrangement.spacedBy(16.dp),
         verticalArrangement = Arrangement.spacedBy(22.dp)
     ) {
-        item(span = { GridItemSpan(maxLineSpan) }) {
+        item(span = { GridItemSpan(maxLineSpan) }, contentType = "ordenacao") {
             SortPill(albumSortOptions.firstOrNull { it.id == sort }?.short ?: "Título A a Z", onSort)
         }
-        items(albums, key = { it.first().albumKey }) { albumSongs ->
+        items(albums, key = { it.first().albumKey }, contentType = { "album" }) { albumSongs ->
             val first = albumSongs.first()
             Column(modifier = Modifier.clip(RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp)).press(onClick = { onAlbum(first.albumKey) }, onLongPress = { onAlbumOptions(first.albumKey) })) {
                 SizedImage(first.albumArtUri, 540, Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(18.dp)).background(ThemeState.colors.surface2), first.album)
                 Text(first.album, color = ThemeState.colors.text, fontWeight = FontWeight.Bold, fontSize = 15.sp, letterSpacing = (-0.15).sp, fontFamily = EmeryFont, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 11.dp))
                 Text(
-                    "${first.artist} · ${albumSongs.size} ${if (albumSongs.size == 1) "música" else "músicas"}",
+                    "${first.artist} · ${songsLabel(albumSongs.size)}",
                     color = ThemeState.colors.muted, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
                 )
             }
@@ -436,6 +511,7 @@ internal fun ArtistsScreen(
     gridState: LazyGridState = rememberLazyGridState()
 ) {
     val artists = remember(songs, sort) { sortArtists(songs, sort) }
+    ScrollTopOnSortChange("artistas", sort) { gridState.scrollToItem(0) }
     // Mesmo cuidado da aba Albuns: grade em tela cheia, titulo e
     // contagem fixos no cabecalho, primeira fileira inteira com
     // respiro e veu longo derretendo os cartoes ao rolar.
@@ -448,10 +524,10 @@ internal fun ArtistsScreen(
         horizontalArrangement = Arrangement.spacedBy(16.dp),
         verticalArrangement = Arrangement.spacedBy(22.dp)
     ) {
-        item(span = { GridItemSpan(maxLineSpan) }) {
+        item(span = { GridItemSpan(maxLineSpan) }, contentType = "ordenacao") {
             SortPill(artistSortOptions.firstOrNull { it.id == sort }?.short ?: "Nome A a Z", onSort)
         }
-        items(artists, key = { it.first }) { (artist, songCount, albumCount) ->
+        items(artists, key = { normalize(it.first) }, contentType = { "artista" }) { (artist, songCount, albumCount) ->
             Column(modifier = Modifier.clip(RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp)).press(onClick = { onArtist(artist) }, onLongPress = { onArtistOptions(artist) })) {
                 ArtistPhoto(
                     artist,
@@ -460,7 +536,7 @@ internal fun ArtistsScreen(
                 )
                 Text(artist, color = ThemeState.colors.text, fontWeight = FontWeight.Bold, fontSize = 15.5.sp, letterSpacing = (-0.19).sp, fontFamily = EmeryFont, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 11.dp))
                 Text(
-                    "$songCount ${if (songCount == 1) "música" else "músicas"} · $albumCount ${if (albumCount == 1) "álbum" else "álbuns"}",
+                    "${songsLabel(songCount)} · ${albumsLabel(albumCount)}",
                     color = ThemeState.colors.muted, fontSize = 13.sp
                 )
             }
@@ -474,8 +550,17 @@ internal fun GenresScreen(
     // Rolagem guardada no App, para voltar do genero onde estava.
     listState: LazyListState = rememberLazyListState()
 ) {
+    // Mesmo genero com grafia ou acento diferente e um genero so,
+    // com a grafia mais frequente; a pagina filtra pela chave.
     val genres = remember(songs) {
-        songs.groupBy { it.genre }.entries.sortedByDescending { it.value.size }
+        songs.groupBy { normalize(it.genre) }.values
+            .map { group ->
+                (mostFrequent(group.map { it.genre }) ?: group.first().genre) to group
+            }
+            .sortedWith(
+                compareByDescending<Pair<String, List<Song>>> { it.second.size }
+                    .thenBy { normalize(it.first) }
+            )
     }
     val topVeilState = listState
     ReportTopVeil(topVeilState)
@@ -485,7 +570,7 @@ internal fun GenresScreen(
         // Titulo e contagem fixos no cabecalho, respiro reservado.
         contentPadding = PaddingValues(top = LayoutState.topPad + LayoutState.fixedBlock, bottom = LayoutState.bottomPad + 18.dp)
     ) {
-        items(genres, key = { it.key }) { (genre, genreSongs) ->
+        items(genres, key = { normalize(it.first) }, contentType = { "genero" }) { (genre, genreSongs) ->
             Row(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)
                     .clip(RoundedCornerShape(14.dp))
@@ -495,7 +580,7 @@ internal fun GenresScreen(
             ) {
                 Text(genre, color = ThemeState.colors.text, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                 Text(
-                    "${genreSongs.size} músicas",
+                    songsLabel(genreSongs.size),
                     color = ThemeState.colors.muted, fontSize = 13.5.sp, fontWeight = FontWeight.Medium
                 )
                 Spacer(Modifier.size(10.dp))
@@ -508,8 +593,14 @@ internal fun GenresScreen(
 
 /** Cor media da parte de baixo da foto: o fundo da pagina continua a imagem. */
 internal fun extractPhotoColor(file: File): Color? = try {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeFile(file.absolutePath, bounds)
+    var sample = 1
+    while (bounds.outWidth / (sample * 2) >= 96 &&
+        bounds.outHeight / (sample * 2) >= 96
+    ) sample *= 2
     val bitmap = BitmapFactory.decodeFile(
-        file.absolutePath, BitmapFactory.Options().apply { inSampleSize = 8 }
+        file.absolutePath, BitmapFactory.Options().apply { inSampleSize = sample }
     )
     bitmap?.let {
         var r = 0L; var g = 0L; var b = 0L; var n = 0L

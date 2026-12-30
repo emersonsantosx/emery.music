@@ -341,9 +341,19 @@ internal fun SettingsScreen(
             }
 
             SettingsGroup("Reprodução") {
-                SettingsSwitch(Color(0xFF7A3A20), LineIcons.photo, "Fotos do artista", config.photos) {
+                // Nome honesto: o interruptor manda no reprodutor
+                // e no modo carro. Grade de artistas, busca e
+                // pagina do artista continuam mostrando a foto.
+                SettingsSwitch(Color(0xFF7A3A20), LineIcons.photo, "Foto do artista no reprodutor", config.photos) {
                     config.photos = it; onChanged()
                 }
+                Text(
+                    "Desligado, o reprodutor e o modo carro usam a capa do álbum. " +
+                        "A grade de artistas e a página do artista continuam mostrando a foto.",
+                    color = c.muted, fontSize = 13.sp, lineHeight = 18.sp,
+                    fontFamily = EmeryFont,
+                    modifier = Modifier.padding(start = 68.dp, end = 16.dp, top = 2.dp, bottom = 14.dp)
+                )
                 SettingsDivider()
                 SettingsRow(Color(0xFF8A3B54), LineIcons.equalizer, "Equalizador", config.eqPreset) { eqOpen = !eqOpen }
                 AnimatedVisibility(
@@ -356,10 +366,13 @@ internal fun SettingsScreen(
                 // Como no Samsung Music: na secao de reproducao,
                 // "Crossfade entre faixas" com o valor em segundos
                 // e a barra de 0 a 10, com zero desligando.
-                val crossfadeLabel = when (config.crossfadeSeconds) {
+                var crossfadeDraft by remember(config.crossfadeSeconds) {
+                    mutableIntStateOf(config.crossfadeSeconds)
+                }
+                val crossfadeLabel = when (crossfadeDraft) {
                     0 -> "Desligado"
                     1 -> "1 segundo"
-                    else -> "${config.crossfadeSeconds} segundos"
+                    else -> "$crossfadeDraft segundos"
                 }
                 SettingsRow(
                     Color(0xFF3E6B8A), LineIcons.crossfade,
@@ -371,6 +384,9 @@ internal fun SettingsScreen(
                         expandVertically(spring(dampingRatio = 0.88f, stiffness = 320f)),
                     exit = fadeOut(tween(200)) + shrinkVertically(tween(200))
                 ) {
+                    // Valor local durante o arrasto: gravar todas
+                    // as preferencias a cada passo da barra era
+                    // trabalho jogado fora. Grava ao soltar.
                     Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(
@@ -378,9 +394,12 @@ internal fun SettingsScreen(
                                 fontWeight = FontWeight.Bold, fontFamily = EmeryFont
                             )
                             Slider(
-                                value = config.crossfadeSeconds.toFloat(),
+                                value = crossfadeDraft.toFloat(),
                                 onValueChange = { v ->
-                                    config.crossfadeSeconds = v.roundToInt().coerceIn(0, 10)
+                                    crossfadeDraft = v.roundToInt().coerceIn(0, 10)
+                                },
+                                onValueChangeFinished = {
+                                    config.crossfadeSeconds = crossfadeDraft
                                     onChanged()
                                 },
                                 valueRange = 0f..10f,
@@ -406,10 +425,19 @@ internal fun SettingsScreen(
                     }
                 }
                 SettingsDivider()
+                // Rotulo do timer anda com o relogio: sem o tique
+                // ele ficava congelado no minuto da abertura.
+                var timerTick by remember { mutableLongStateOf(System.currentTimeMillis()) }
+                LaunchedEffect(config.timerMinutes, config.timerEndsAt) {
+                    while (config.timerMinutes > 0 && config.timerEndsAt > System.currentTimeMillis()) {
+                        delay(20_000)
+                        timerTick = System.currentTimeMillis()
+                    }
+                }
                 val timerLabel = when {
                     config.timerEndOfSong -> "Fim da música"
                     config.timerMinutes > 0 -> {
-                        val left = ((config.timerEndsAt - System.currentTimeMillis()) / 60000L).coerceAtLeast(1)
+                        val left = ((config.timerEndsAt - timerTick) / 60000L).coerceAtLeast(1)
                         "Pausa em $left min"
                     }
                     else -> "Desligado"
@@ -514,11 +542,87 @@ internal fun SettingsScreen(
             }
 
             SettingsGroup("Biblioteca") {
-                SettingsRow(TintState.accent, LineIcons.folder, "Pasta das músicas", "$songCount músicas") { onFolder() }
+                SettingsRow(
+                    TintState.accent, LineIcons.folder,
+                    if (usingFolder) "Pasta das músicas" else "Usar uma pasta",
+                    songsLabel(songCount)
+                ) { onFolder() }
                 if (usingFolder) {
                     SettingsDivider()
                     SettingsRow(Color(0xFF3A3F4A), LineIcons.music, "Usar todas as músicas do aparelho", "") { onUseAll() }
                 }
+            }
+
+            SettingsGroup("Permissões") {
+                // Estado real de cada permissao, conferido ao
+                // voltar das configuracoes do Android. Tocar
+                // abre a pagina do aplicativo la, que e onde a
+                // permissao negada pode ser concedida de novo.
+                var permissionTick by remember { mutableIntStateOf(0) }
+                DisposableEffect(context) {
+                    val activity = context as? ComponentActivity
+                    val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+                        if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                            permissionTick += 1
+                        }
+                    }
+                    activity?.lifecycle?.addObserver(observer)
+                    onDispose { activity?.lifecycle?.removeObserver(observer) }
+                }
+                fun granted(permission: String): Boolean =
+                    permissionTick.let {
+                        androidx.core.content.ContextCompat.checkSelfPermission(
+                            context, permission
+                        ) == PackageManager.PERMISSION_GRANTED
+                    }
+                fun openAppSettings() {
+                    try {
+                        context.startActivity(
+                            Intent(
+                                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                Uri.fromParts("package", context.packageName, null)
+                            )
+                        )
+                    } catch (_: Exception) {}
+                }
+                val audioPermission = if (Build.VERSION.SDK_INT >= 33) {
+                    Manifest.permission.READ_MEDIA_AUDIO
+                } else {
+                    Manifest.permission.READ_EXTERNAL_STORAGE
+                }
+                SettingsRow(
+                    Color(0xFF3E6B8A), LineIcons.music, "Músicas do aparelho",
+                    if (granted(audioPermission)) "Permitida" else "Não permitida"
+                ) { openAppSettings() }
+                if (Build.VERSION.SDK_INT >= 33) {
+                    SettingsDivider()
+                    SettingsRow(
+                        Color(0xFF5B4A8A), LineIcons.timer, "Notificações",
+                        if (granted(Manifest.permission.POST_NOTIFICATIONS)) {
+                            "Permitida"
+                        } else {
+                            "Não permitida"
+                        }
+                    ) { openAppSettings() }
+                }
+                if (Build.VERSION.SDK_INT >= 31) {
+                    SettingsDivider()
+                    SettingsRow(
+                        Color(0xFF2E6E5E), LineIcons.bluetooth, "Dispositivos próximos",
+                        if (granted(Manifest.permission.BLUETOOTH_CONNECT)) {
+                            "Permitida"
+                        } else {
+                            "Não permitida"
+                        }
+                    ) { openAppSettings() }
+                }
+                Text(
+                    "Toque numa permissão para abrir as configurações do e. music " +
+                        "no Android, onde ela pode ser permitida ou retirada.",
+                    color = c.muted, fontSize = 13.sp, lineHeight = 18.sp,
+                    fontFamily = EmeryFont,
+                    modifier = Modifier.padding(start = 68.dp, end = 16.dp, top = 2.dp, bottom = 14.dp)
+                )
             }
 
             SettingsGroup("Sobre") {
@@ -602,13 +706,24 @@ internal fun LyricSourcesScreen(
     var dragId by remember { mutableStateOf<String?>(null) }
     var dragOffset by remember { mutableFloatStateOf(0f) }
     val rowHeight = 80.dp
+    // Ordem local durante o arrasto: gravar todas as
+    // preferencias a cada troca de lugar era trabalho jogado
+    // fora. A ordem nova grava uma vez, ao soltar.
+    var draftSources by remember(config.lyricSources) {
+        mutableStateOf(config.lyricSources)
+    }
     fun swap(from: Int, to: Int) {
-        val list = config.lyricSources.toMutableList()
+        val list = draftSources.toMutableList()
         if (from !in list.indices || to !in list.indices) return
         val item = list.removeAt(from)
         list.add(to, item)
-        config.lyricSources = list
-        onChanged()
+        draftSources = list
+    }
+    fun commitSources() {
+        if (draftSources != config.lyricSources) {
+            config.lyricSources = draftSources
+            onChanged()
+        }
     }
     LazyColumn(
         state = topVeilState,
@@ -636,7 +751,7 @@ internal fun LyricSourcesScreen(
             )
             Text(
                 "Arraste pelo ícone ao lado do nome para reordenar. " +
-                    "O emery. tenta de cima para baixo e para na primeira fonte que entregar.",
+                    "O e. music tenta de cima para baixo e para na primeira fonte que entregar.",
                 color = c.muted, fontSize = 14.5.sp, lineHeight = 21.sp,
                 fontFamily = EmeryFont, modifier = Modifier.padding(top = 10.dp, bottom = 22.dp)
             )
@@ -644,7 +759,7 @@ internal fun LyricSourcesScreen(
                 modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp))
                     .background(c.surface).border(1.dp, c.line, RoundedCornerShape(20.dp))
             ) {
-                config.lyricSources.forEachIndexed { index, state ->
+                draftSources.forEachIndexed { index, state ->
                     androidx.compose.runtime.key(state.source.id) {
                         val dragging = dragId == state.source.id
                         Row(
@@ -667,8 +782,14 @@ internal fun LyricSourcesScreen(
                                                 dragId = state.source.id
                                                 dragOffset = 0f
                                             },
-                                            onDragEnd = { dragId = null; dragOffset = 0f },
-                                            onDragCancel = { dragId = null; dragOffset = 0f }
+                                            onDragEnd = {
+                                                dragId = null; dragOffset = 0f
+                                                commitSources()
+                                            },
+                                            onDragCancel = {
+                                                dragId = null; dragOffset = 0f
+                                                commitSources()
+                                            }
                                         ) { change, dragAmount ->
                                             change.consume()
                                             dragOffset += dragAmount
@@ -677,14 +798,14 @@ internal fun LyricSourcesScreen(
                                             // vizinha, troca de lugar e o
                                             // dedo continua de onde esta.
                                             while (dragOffset > rowPx / 2) {
-                                                val current = config.lyricSources
+                                                val current = draftSources
                                                     .indexOfFirst { it.source.id == state.source.id }
-                                                if (current >= config.lyricSources.lastIndex) break
+                                                if (current >= draftSources.lastIndex) break
                                                 swap(current, current + 1)
                                                 dragOffset -= rowPx
                                             }
                                             while (dragOffset < -rowPx / 2) {
-                                                val current = config.lyricSources
+                                                val current = draftSources
                                                     .indexOfFirst { it.source.id == state.source.id }
                                                 if (current <= 0) break
                                                 swap(current, current - 1)
@@ -716,15 +837,15 @@ internal fun LyricSourcesScreen(
                                 )
                             }
                             EmerySwitch(state.enabled) { enabled ->
-                                config.lyricSources = config.lyricSources.map {
+                                draftSources = draftSources.map {
                                     if (it.source.id == state.source.id) {
                                         it.copy(enabled = enabled)
                                     } else it
                                 }
-                                onChanged()
+                                commitSources()
                             }
                         }
-                        if (index < config.lyricSources.lastIndex) SettingsDivider()
+                        if (index < draftSources.lastIndex) SettingsDivider()
                     }
                 }
             }
@@ -732,12 +853,12 @@ internal fun LyricSourcesScreen(
                 modifier = Modifier.fillMaxWidth().padding(top = 18.dp)
                     .clip(RoundedCornerShape(16.dp))
                     .tap {
-                        val enabledById = config.lyricSources
+                        val enabledById = draftSources
                             .associate { it.source.id to it.enabled }
-                        config.lyricSources = Lyrics.defaultConfig().map {
+                        draftSources = Lyrics.defaultConfig().map {
                             it.copy(enabled = enabledById[it.source.id] ?: true)
                         }
-                        onChanged()
+                        commitSources()
                     }
                     .padding(vertical = 12.dp),
                 horizontalArrangement = Arrangement.Center
@@ -799,28 +920,8 @@ internal fun SettingsSwitch(color: Color, paths: List<String>, name: String, che
     ) {
         SettingsIcon(color, paths)
         Text(name, color = c.text, fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.16).sp, fontFamily = EmeryFont, modifier = Modifier.weight(1f))
-        // Interruptor com mola: bolinha desliza e a trilha muda de cor
-        // junto, sem o corte seco de antes.
-        val trackColor by animateColorAsState(
-            if (checked) TintState.accent else c.surface2,
-            spring(dampingRatio = 0.9f, stiffness = 380f), label = "interruptor-trilha"
-        )
-        val thumbX by animateDpAsState(
-            if (checked) 21.dp else 0.dp,
-            spring(dampingRatio = 0.68f, stiffness = 460f), label = "interruptor-bolinha"
-        )
-        Box(
-            modifier = Modifier.size(width = 52.dp, height = 31.dp).clip(RoundedCornerShape(999.dp))
-                .background(trackColor)
-                .border(1.dp, if (checked) TintState.accent else c.line, RoundedCornerShape(999.dp))
-                .padding(2.dp),
-            contentAlignment = Alignment.CenterStart
-        ) {
-            Box(
-                modifier = Modifier.offset(x = thumbX).size(25.dp)
-                    .shadow(4.dp, CircleShape).clip(CircleShape).background(Color.White)
-            )
-        }
+        // Mesmo interruptor das fontes de letras, um desenho so.
+        EmerySwitch(checked, onChange)
     }
 }
 @Composable
@@ -840,17 +941,20 @@ internal fun SettingsRow(color: Color, paths: List<String>, name: String, value:
         LineIcon(LineIcons.chevronRight, c.faint, Modifier.size(17.dp), 2f)
     }
 }
+private val equalizerPresets = listOf(
+    "Plano" to listOf(0, 0, 0, 0, 0),
+    "Graves" to listOf(7, 5, 1, 0, 1),
+    "Voz" to listOf(-2, 1, 5, 4, 1),
+    "Brilho" to listOf(1, 0, 1, 4, 7),
+    "Personalizado" to null
+)
+private val equalizerLabels = listOf("60 Hz", "230 Hz", "910 Hz", "3.6 kHz", "14 kHz")
+
 @Composable
 internal fun EqualizerPanel(config: AppConfig, onChanged: () -> Unit) {
     val c = ThemeState.colors
-    val presets = listOf(
-        "Plano" to listOf(0, 0, 0, 0, 0),
-        "Graves" to listOf(7, 5, 1, 0, 1),
-        "Voz" to listOf(-2, 1, 5, 4, 1),
-        "Brilho" to listOf(1, 0, 1, 4, 7),
-        "Personalizado" to null
-    )
-    val labels = listOf("60 Hz", "230 Hz", "910 Hz", "3.6 kHz", "14 kHz")
+    val presets = equalizerPresets
+    val labels = equalizerLabels
     Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
         Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             presets.forEach { (name, bands) ->

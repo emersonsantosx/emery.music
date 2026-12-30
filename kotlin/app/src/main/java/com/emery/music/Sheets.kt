@@ -321,6 +321,7 @@ internal fun SheetItem(icon: List<String>, label: String, detail: String? = null
 internal fun PlaylistPickerSheet(
     song: Song,
     playlists: List<UserPlaylist>,
+    existingIds: Set<Long> = emptySet(),
     onDismiss: () -> Unit,
     onNew: () -> Unit,
     onPick: (UserPlaylist) -> Unit
@@ -343,7 +344,7 @@ internal fun PlaylistPickerSheet(
             SheetItem(
                 LineIcons.listPlay, pl.name,
                 if (song.id in pl.songIds) "Já está aqui"
-                else if (pl.songIds.size == 1) "1 música" else "${pl.songIds.size} músicas"
+                else songsLabel(pl.songIds.count { it in existingIds })
             ) { onPick(pl) }
         }
     }
@@ -387,7 +388,13 @@ internal fun SongOptionsSheet(
         SheetItem(
             if (favorite) LineIcons.heartFill else LineIcons.heart,
             if (favorite) "Remover das Favoritas" else "Adicionar às Favoritas"
-        ) { onFavorite() }
+        ) {
+            val wasFavorite = favorite
+            onFavorite()
+            if (wasFavorite) {
+                UndoState.show("Removida das Favoritas") { onFavorite() }
+            }
+        }
         SheetItem(LineIcons.album, "Ir para o álbum") { onAlbum() }
         SheetItem(LineIcons.person, "Ir para o artista") { onArtist() }
         SheetItem(LineIcons.share, "Compartilhar") { onShare() }
@@ -476,35 +483,9 @@ internal fun BlockHeaderImage(
     } else emptyList()
     when {
         block.artistPhoto != null -> ArtistPhoto(block.artistPhoto, songs, modifier)
-        playlistCovers.size > 1 -> Box(
-            modifier = modifier.background(ThemeState.colors.surface2)
-        ) {
-            Column(modifier = Modifier.fillMaxSize()) {
-                playlistCovers.chunked(2).forEach { rowCovers ->
-                    Row(modifier = Modifier.weight(1f)) {
-                        rowCovers.forEach { cover ->
-                            SizedImage(
-                                cover.albumArtUri, 300,
-                                Modifier.weight(1f).fillMaxSize(),
-                                block.title
-                            )
-                        }
-                        if (rowCovers.size == 1) {
-                            Box(
-                                Modifier.weight(1f).fillMaxSize()
-                                    .background(ThemeState.colors.surface2)
-                            )
-                        }
-                    }
-                }
-                if (playlistCovers.size <= 2) {
-                    Box(
-                        Modifier.weight(1f).fillMaxWidth()
-                            .background(ThemeState.colors.surface2)
-                    )
-                }
-            }
-        }
+        playlistCovers.size > 1 -> PlaylistMosaic(
+            playlistCovers, block.title, modifier
+        )
         block.coverSong != null -> SizedImage(
             block.coverSong.albumArtUri, 480,
             modifier.background(ThemeState.colors.surface2), block.title
@@ -857,6 +838,7 @@ internal fun BlockPlaylistPickerSheet(
     headerImage: @Composable () -> Unit,
     songIds: List<Long>,
     playlists: List<UserPlaylist>,
+    existingIds: Set<Long> = emptySet(),
     onDismiss: () -> Unit,
     onNew: () -> Unit,
     onPick: (UserPlaylist) -> Unit
@@ -881,7 +863,7 @@ internal fun BlockPlaylistPickerSheet(
                 LineIcons.listPlay, pl.name,
                 when {
                     already == 0 ->
-                        if (pl.songIds.size == 1) "1 música" else "${pl.songIds.size} músicas"
+                        songsLabel(pl.songIds.count { it in existingIds })
                     already == songIds.size -> "Já estão aqui"
                     else -> "$already de ${songIds.size} já estão"
                 }
@@ -912,11 +894,20 @@ internal fun QueueSheet(
     onClear: () -> Unit,
     onMove: (Int, Int) -> Unit
 ) {
-    val currentIndex = queue.indexOfFirst { it.id == currentId }
+    // Ordem local durante o arrasto: cada troca chamava o App,
+    // que movia no reprodutor e gravava a fila inteira de novo.
+    // Agora a folha reordena sozinha e grava uma vez, ao soltar,
+    // com um movimento do comeco ate o fim do arrasto.
+    var localQueue by remember { mutableStateOf<List<Song>?>(null) }
+    var dragStartIndex by remember { mutableIntStateOf(-1) }
+    val shownQueue = localQueue ?: queue
+    val currentIndex = shownQueue.indexOfFirst { it.id == currentId }
     // A fila inteira na folha: anteriores acima da atual, como nos
     // players de referencia. A contagem do cabecalho continua
     // sendo so o que vem depois desta.
-    val upcoming = if (currentIndex >= 0) queue.drop(currentIndex + 1) else emptyList()
+    val upcoming = remember(shownQueue, currentIndex) {
+        if (currentIndex >= 0) shownQueue.drop(currentIndex + 1) else emptyList()
+    }
     var dragId by remember { mutableStateOf<Long?>(null) }
     var dragOffset by remember { mutableFloatStateOf(0f) }
     var overscroll by remember { mutableFloatStateOf(0f) }
@@ -931,8 +922,9 @@ internal fun QueueSheet(
     // A fila muda a cada troca durante o arrasto: ler a viva, nao a
     // capturada quando o gesto comecou, senao a segunda troca usa
     // posicao velha e move a musica errada.
-    val liveQueue by rememberUpdatedState(queue)
+    val liveQueue by rememberUpdatedState(shownQueue)
     val liveCurrentIndex by rememberUpdatedState(currentIndex)
+    val latestOnMove by rememberUpdatedState(onMove)
     val rowPx = with(LocalDensity.current) { rowHeight.toPx() }
     // Degrade nas bordas da lista: a linha cortada embaixo, e a de
     // cima quando ja rolou, desvanecem para o fundo da folha em
@@ -954,27 +946,47 @@ internal fun QueueSheet(
     // a seguir ela nem sai do lugar, e nenhuma linha e cortada
     // pela borda da folha nem espremida fora da lista.
     fun clampOffset(id: Long, offset: Float): Float {
-        val up = liveQueue.drop(liveCurrentIndex + 1)
-        val i = up.indexOfFirst { it.id == id }
+        val pos = liveQueue.indexOfFirst { it.id == id }
+        val i = pos - (liveCurrentIndex + 1)
         if (i < 0) return 0f
-        return offset.coerceIn(-i * rowPx, (up.lastIndex - i) * rowPx)
+        val upcomingCount = liveQueue.size - (liveCurrentIndex + 1)
+        return offset.coerceIn(-i * rowPx, (upcomingCount - 1 - i) * rowPx)
     }
 
     // Passou da metade da linha vizinha, troca de lugar e o dedo
     // continua, sem salto: o deslocamento desconta a linha trocada.
     fun settleSwaps(id: Long) {
         while (dragOffset > rowPx / 2) {
-            val from = liveQueue.indexOfFirst { it.id == id }
-            if (from < 0 || from >= liveQueue.lastIndex) break
-            onMove(from, from + 1)
+            val current = liveQueue
+            val from = current.indexOfFirst { it.id == id }
+            if (from < 0 || from >= current.lastIndex) break
+            localQueue = current.toMutableList().apply {
+                val song = removeAt(from)
+                add(from + 1, song)
+            }
             dragOffset -= rowPx
         }
         while (dragOffset < -rowPx / 2) {
-            val from = liveQueue.indexOfFirst { it.id == id }
+            val current = liveQueue
+            val from = current.indexOfFirst { it.id == id }
             if (from <= liveCurrentIndex + 1) break
-            onMove(from, from - 1)
+            localQueue = current.toMutableList().apply {
+                val song = removeAt(from)
+                add(from - 1, song)
+            }
             dragOffset += rowPx
         }
+    }
+
+    // Soltar grava o arrasto inteiro num movimento so.
+    fun commitDrag(id: Long) {
+        val local = localQueue
+        val from = dragStartIndex
+        localQueue = null
+        dragStartIndex = -1
+        if (local == null || from < 0) return
+        val to = local.indexOfFirst { it.id == id }
+        if (to >= 0 && to != from) latestOnMove(from, to)
     }
 
     // Perto da borda da lista ela rola sozinha, como nos players
@@ -997,7 +1009,10 @@ internal fun QueueSheet(
     // justamente a arrastada, o arrasto encerra limpo.
     LaunchedEffect(currentId) {
         if (dragId == currentId) {
+            // A arrastada virou a atual: arrasto descartado, a
+            // ordem gravada continua a de antes dele.
             settleJob?.cancel(); dragId = null; dragOffset = 0f; overscroll = 0f
+            localQueue = null; dragStartIndex = -1
         }
         if (dragId == null && currentIndex >= 0) {
             listState.animateScrollToItem((currentIndex - 1).coerceAtLeast(0))
@@ -1114,7 +1129,10 @@ internal fun QueueSheet(
                     }
                 }
         ) {
-            itemsIndexed(queue, key = { _, song -> song.id }) { index, song ->
+            itemsIndexed(
+                shownQueue, key = { _, song -> song.id },
+                contentType = { _, _ -> "fila" }
+            ) { index, song ->
                 val isCurrent = index == currentIndex
                 val isPrevious = currentIndex >= 0 && index in 0 until currentIndex
                 val dragging = dragId == song.id
@@ -1139,10 +1157,12 @@ internal fun QueueSheet(
                                 settleJob?.cancel()
                                 if (dragId != song.id) dragOffset = 0f
                                 dragId = song.id
+                                localQueue = queue
+                                dragStartIndex = queue.indexOfFirst { it.id == song.id }
                                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                             },
-                            onDragEnd = { settle(song.id) },
-                            onDragCancel = { settle(song.id) }
+                            onDragEnd = { commitDrag(song.id); settle(song.id) },
+                            onDragCancel = { commitDrag(song.id); settle(song.id) }
                         ) { change, dragAmount ->
                             change.consume()
                             dragOffset = clampOffset(song.id, dragOffset + dragAmount)
@@ -1275,7 +1295,7 @@ internal fun PlaylistNameSheet(
         Row(
             modifier = Modifier.fillMaxWidth().height(54.dp).clip(RoundedCornerShape(16.dp))
                 .background(ThemeState.colors.surface)
-                .border(1.dp, if (error != null) TintState.accent else ThemeState.colors.line, RoundedCornerShape(16.dp))
+                .border(1.dp, if (error != null) Color(0xFFFF453A) else ThemeState.colors.line, RoundedCornerShape(16.dp))
                 .padding(horizontal = 16.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -1293,7 +1313,7 @@ internal fun PlaylistNameSheet(
             )
         }
         if (error != null) {
-            Text(error!!, color = TintState.accent, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
+            Text(error!!, color = Color(0xFFFF453A), fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
                 fontFamily = EmeryFont, modifier = Modifier.padding(top = 8.dp, start = 4.dp))
         }
         Spacer(Modifier.height(14.dp))

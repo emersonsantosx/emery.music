@@ -280,12 +280,26 @@ internal fun HomeScreen(
     val artists = remember(songs) {
         sortArtists(songs, "faixas").map { it.first }.take(8)
     }
-    val albumRows = albums.chunked(2)
-    val artistRows = artists.chunked(4)
+    val albumRows = remember(albums) { albums.chunked(2) }
+    val artistRows = remember(artists) { artists.chunked(4) }
     val playlistCards: List<Pair<String, () -> Unit>> =
         listOf("favoritas" to onFavorites) +
             playlists.map { "pl-${it.id}" to { onPlaylist(it.id) } }
-    val playlistRows = playlistCards.chunked(2)
+    val playlistRows = remember(playlistCards) { playlistCards.chunked(2) }
+    // Contagem so de musica que existe na biblioteca: favorito ou
+    // playlist com id de arquivo apagado nao infla o numero.
+    val favoritesCount = remember(songs, favorites) {
+        favorites.count { it in songsById }
+    }
+    val playlistCounts = remember(songs, playlists) {
+        playlists.associate { pl -> pl.id to pl.songIds.count { it in songsById } }
+    }
+    val playlistCovers = remember(songs, playlists) {
+        playlists.associate { pl ->
+            pl.id to pl.songIds.mapNotNull { id -> songsById[id] }
+                .distinctBy { it.albumKey }.take(4)
+        }
+    }
     val topVeilState = listState
     ReportTopVeil(topVeilState)
     // Cada fileira e um item proprio da lista: antes Albuns,
@@ -300,7 +314,7 @@ internal fun HomeScreen(
         // Saudacao fixa no cabecalho, respiro dela reservado aqui.
         contentPadding = PaddingValues(top = LayoutState.topPad + LayoutState.fixedBlock, bottom = LayoutState.bottomPad + 18.dp)
     ) {
-        item {
+        item(contentType = "recentes") {
             // Tocadas recentemente: os mesmos 4 cartoes cabendo na
             // largura, mas a fileira arrasta para a esquerda para
             // ver as outras alem das 4, como o dedo espera. So
@@ -319,10 +333,14 @@ internal fun HomeScreen(
                     // primeira letra do artista, no canto curvo.
                     val cardWidth = (maxWidth - 40.dp - 60.dp) / 4
                     LazyRow(
+                        // Posicao horizontal guardada fora da tela:
+                        // abrir um album e voltar nao joga as
+                        // recentes de volta para o comeco.
+                        state = HomeRecentsRowState.state,
                         contentPadding = PaddingValues(horizontal = 20.dp),
                         horizontalArrangement = Arrangement.spacedBy(20.dp)
                     ) {
-                        items(recents, key = { it.id }) { song ->
+                        items(recents, key = { it.id }, contentType = { "recente" }) { song ->
                         Column(modifier = Modifier.width(cardWidth).clip(RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp)).press(onClick = { onPlay(recents, song, null) }, onLongPress = { onMore?.invoke(song) })) {
                             SizedImage(
                                 song.albumArtUri, 360,
@@ -342,17 +360,17 @@ internal fun HomeScreen(
             SectionHead("Músicas") { onSeeAll(Tab.Musicas) }
             Spacer(Modifier.height(12.dp))
         }
-        items(recentSongs.take(12), key = { it.id }) { song ->
+        items(recentSongs.take(12), key = { it.id }, contentType = { "musica" }) { song ->
             SongRow(song, song.id == currentId, song.id in favorites, { onFavorite(song) }, { onPlay(recentSongs, song, null) },
                 onMore = onMore?.let { more -> { more(song) } })
         }
-        item {
+        item(contentType = "cabeca") {
             Spacer(Modifier.height(14.dp))
             SectionHead("Álbuns") { onSeeAll(Tab.Albuns) }
             Spacer(Modifier.height(12.dp))
         }
         // .grade-albuns: 2 colunas, vao 22 x 16, capa raio 18 com sombra.
-        itemsIndexed(albumRows, key = { _, row -> row.first().albumKey }) { index, rowAlbums ->
+        itemsIndexed(albumRows, key = { _, row -> row.first().albumKey }, contentType = { _, _ -> "fileira-albuns" }) { index, rowAlbums ->
             Column(modifier = Modifier.padding(horizontal = 20.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                     rowAlbums.forEach { song ->
@@ -373,13 +391,13 @@ internal fun HomeScreen(
                 if (index < albumRows.lastIndex) Spacer(Modifier.height(22.dp))
             }
         }
-        item {
+        item(contentType = "cabeca") {
             Spacer(Modifier.height(30.dp))
             SectionHead("Artistas") { onSeeAll(Tab.Artistas) }
             Spacer(Modifier.height(12.dp))
         }
         // .grade-artistas: 4 colunas, foto redonda, nome 12.5sp centrado.
-        itemsIndexed(artistRows, key = { _, row -> row.first() }) { index, rowArtists ->
+        itemsIndexed(artistRows, key = { _, row -> normalize(row.first()) }, contentType = { _, _ -> "fileira-artistas" }) { index, rowArtists ->
             Column(modifier = Modifier.padding(horizontal = 20.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     rowArtists.forEach { artist ->
@@ -401,7 +419,7 @@ internal fun HomeScreen(
                 if (index < artistRows.lastIndex) Spacer(Modifier.height(22.dp))
             }
         }
-        item {
+        item(contentType = "cabeca") {
             Spacer(Modifier.height(30.dp))
             SectionHead("Playlists", actionLabel = "Nova playlist") { onNewPlaylist() }
             Spacer(Modifier.height(12.dp))
@@ -409,7 +427,7 @@ internal fun HomeScreen(
         // .grade-playlists do aprovado: Favoritas e as playlists
         // proprias em grade de 2, capa em mosaico das primeiras
         // musicas, vao de 16 entre cartoes e 22 entre linhas.
-        itemsIndexed(playlistRows, key = { _, row -> row.first().first }) { index, rowCards ->
+        itemsIndexed(playlistRows, key = { _, row -> row.first().first }, contentType = { _, _ -> "fileira-playlists" }) { index, rowCards ->
             Column(modifier = Modifier.padding(horizontal = 20.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                     rowCards.forEach { (key, open) ->
@@ -423,36 +441,16 @@ internal fun HomeScreen(
                                     contentAlignment = Alignment.Center
                                 ) { LineIcon(LineIcons.heartFill, Color.White, Modifier.size(44.dp)) }
                                 Text("Favoritas", color = ThemeState.colors.text, fontWeight = FontWeight.Bold, fontSize = 15.sp, letterSpacing = (-0.15).sp, fontFamily = EmeryFont, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 10.dp))
-                                Text(if (favorites.size == 1) "1 música" else "${favorites.size} músicas", color = ThemeState.colors.muted, fontSize = 13.sp, fontWeight = FontWeight.Medium, fontFamily = EmeryFont, modifier = Modifier.padding(top = 1.dp))
+                                Text(songsLabel(favoritesCount), color = ThemeState.colors.muted, fontSize = 13.sp, fontWeight = FontWeight.Medium, fontFamily = EmeryFont, modifier = Modifier.padding(top = 1.dp))
                             } else {
-                                val covers = pl.songIds.mapNotNull { id -> songsById[id] }
-                                    .distinctBy { it.albumKey }.take(4)
-                                Box(
-                                    modifier = Modifier.fillMaxWidth().aspectRatio(1.55f)
+                                val covers = playlistCovers[pl.id] ?: emptyList()
+                                PlaylistMosaic(
+                                    covers, pl.name,
+                                    Modifier.fillMaxWidth().aspectRatio(1.55f)
                                         .clip(RoundedCornerShape(18.dp))
-                                        .background(ThemeState.colors.surface2),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    when {
-                                        covers.isEmpty() ->
-                                            LineIcon(LineIcons.listPlay, ThemeState.colors.faint, Modifier.size(40.dp), 1.7f)
-                                        covers.size == 1 ->
-                                            SizedImage(covers[0].albumArtUri, 540, Modifier.fillMaxSize(), pl.name)
-                                        else -> Column(modifier = Modifier.fillMaxSize()) {
-                                            covers.chunked(2).forEach { rowCovers ->
-                                                Row(modifier = Modifier.weight(1f)) {
-                                                    rowCovers.forEach { cover ->
-                                                        SizedImage(cover.albumArtUri, 360, Modifier.weight(1f).fillMaxSize(), pl.name)
-                                                    }
-                                                    if (rowCovers.size == 1) Box(modifier = Modifier.weight(1f).fillMaxSize().background(ThemeState.colors.surface2))
-                                                }
-                                            }
-                                            if (covers.size <= 2) Box(modifier = Modifier.weight(1f).fillMaxWidth().background(ThemeState.colors.surface2))
-                                        }
-                                    }
-                                }
+                                )
                                 Text(pl.name, color = ThemeState.colors.text, fontWeight = FontWeight.Bold, fontSize = 15.sp, letterSpacing = (-0.15).sp, fontFamily = EmeryFont, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 10.dp))
-                                Text(if (pl.songIds.size == 1) "1 música" else "${pl.songIds.size} músicas", color = ThemeState.colors.muted, fontSize = 13.sp, fontWeight = FontWeight.Medium, fontFamily = EmeryFont, modifier = Modifier.padding(top = 1.dp))
+                                Text(songsLabel(playlistCounts[pl.id] ?: 0), color = ThemeState.colors.muted, fontSize = 13.sp, fontWeight = FontWeight.Medium, fontFamily = EmeryFont, modifier = Modifier.padding(top = 1.dp))
                             }
                         }
                     }
@@ -461,16 +459,65 @@ internal fun HomeScreen(
                 if (index < playlistRows.lastIndex) Spacer(Modifier.height(22.dp))
             }
         }
-        item { Spacer(Modifier.height(10.dp)) }
+        item(contentType = "fim") { Spacer(Modifier.height(10.dp)) }
     }
 }
+internal object HomeRecentsRowState {
+    val state = LazyListState()
+}
+
+/** Identidade do artista guardada por biblioteca: cada foto da
+ *  grade varria as 2 mil musicas para montar a identidade, e a
+ *  mesma varredura se repetia na busca e no chip do album. */
+internal object ArtistIdentityCache {
+    private var library: List<Song>? = null
+    private val byArtist = mutableMapOf<String, ArtistIdentity>()
+
+    fun identity(artist: String, songs: List<Song>): ArtistIdentity =
+        synchronized(this) {
+            if (library !== songs) {
+                library = songs
+                byArtist.clear()
+            }
+            byArtist.getOrPut(normalize(artist)) { artistIdentity(artist, songs) }
+        }
+}
+
+/** Miniatura ja baixada, lida na hora: sem isto cada foto da
+ *  grade nascia no icone generico e so trocava depois da leitura
+ *  fora da thread principal, piscando na rolagem. */
+internal object ArtistThumbCache {
+    private val byArtist = mutableMapOf<String, Pair<File, Long>>()
+
+    fun get(artist: String): File? = synchronized(this) {
+        // Validade curta na sessao: a renovacao semanal da foto
+        // continua valendo, o cache so evita o piscar da grade.
+        byArtist[normalize(artist)]
+            ?.takeIf { (file, at) ->
+                file.exists() && file.length() > 0 &&
+                    System.currentTimeMillis() - at < 3_600_000L
+            }?.first
+    }
+
+    fun put(artist: String, file: File?) {
+        if (file == null) return
+        synchronized(this) {
+            byArtist[normalize(artist)] = file to System.currentTimeMillis()
+        }
+    }
+}
+
 @Composable
 internal fun ArtistPhoto(artist: String, songs: List<Song>, modifier: Modifier = Modifier) {
     val context = LocalContext.current
-    val identity = remember(songs, artist) { artistIdentity(artist, songs) }
-    val photo by produceState<File?>(null, artist, identity) {
-        value = null
-        value = withContext(Dispatchers.IO) { ArtistArt.thumb(context, artist, identity) }
+    val identity = remember(songs, artist) {
+        ArtistIdentityCache.identity(artist, songs)
+    }
+    val photo by produceState<File?>(ArtistThumbCache.get(artist), artist, identity) {
+        if (value == null) {
+            value = withContext(Dispatchers.IO) { ArtistArt.thumb(context, artist, identity) }
+            ArtistThumbCache.put(artist, value)
+        }
     }
     Box(modifier = modifier.background(ThemeState.colors.card), contentAlignment = Alignment.Center) {
         val thumb = photo
@@ -481,4 +528,3 @@ internal fun ArtistPhoto(artist: String, songs: List<Song>, modifier: Modifier =
         }
     }
 }
-
