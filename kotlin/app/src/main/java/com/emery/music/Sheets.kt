@@ -878,8 +878,10 @@ internal fun BlockPlaylistPickerSheet(
  *  musica e a folha continua aberta, quem fecha e o usuario,
  *  arrastando para baixo ou tocando fora. Arrastar pela pegada
  *  reordena as proximas com a linha inteira acompanhando o dedo,
- *  as vizinhas abrindo espaco animadas, o xis remove e Limpar a
- *  seguir esvazia o resto. */
+ *  as vizinhas abrindo espaco animadas, o xis remove e limpar a
+ *  fila tira anteriores e proximas mantendo a atual, para o
+ *  passado nao voltar no repetir fila. Remover e limpar tem
+ *  desfazer na propria folha: a pilula da barra fica atras dela. */
 @Composable
 internal fun QueueSheet(
     queue: List<Song>,
@@ -1190,14 +1192,60 @@ internal fun QueueSheet(
                 )
             }
         }
-        if (upcoming.isNotEmpty()) {
+        // Desfazer dentro da folha, mesma pilula da barra: remover
+        // e limpar acontecem aqui, e a pilula de fora ficava atras
+        // do veu ate a janela de desfazer passar.
+        val undoMessage = UndoState.message
+        var lastUndoMessage by remember { mutableStateOf("") }
+        LaunchedEffect(undoMessage) {
+            if (undoMessage != null) lastUndoMessage = undoMessage
+        }
+        AnimatedVisibility(
+            visible = undoMessage != null,
+            enter = fadeIn(tween(260)) + expandVertically(
+                spring(dampingRatio = 0.86f, stiffness = 340f)
+            ),
+            exit = fadeOut(tween(220)) + shrinkVertically(tween(220)),
+            modifier = Modifier.align(Alignment.CenterHorizontally)
+        ) {
+            Row(
+                modifier = Modifier.padding(top = 12.dp)
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(Color(0xEB16191F))
+                    .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(999.dp))
+                    .padding(start = 18.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    lastUndoMessage, color = Color.White, fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold, fontFamily = EmeryFont
+                )
+                Spacer(Modifier.size(10.dp))
+                Box(
+                    modifier = Modifier.clip(RoundedCornerShape(999.dp))
+                        .background(Color.White.copy(alpha = 0.14f))
+                        .tap { UndoState.undo() }
+                        .padding(horizontal = 14.dp, vertical = 7.dp)
+                ) {
+                    Text(
+                        "Desfazer", color = Color.White, fontSize = 13.5.sp,
+                        fontWeight = FontWeight.Bold, fontFamily = EmeryFont
+                    )
+                }
+            }
+        }
+        // Limpar vale com anteriores, com proximas ou com as
+        // duas: so some quando a atual esta sozinha na fila. O
+        // rotulo diz o que fica, a atual, sem prometer so o
+        // que vem depois.
+        if (shownQueue.size > 1 && currentIndex >= 0) {
             Row(
                 modifier = Modifier.align(Alignment.CenterHorizontally)
                     .clip(RoundedCornerShape(999.dp)).tap { onClear() }
                     .padding(horizontal = 18.dp, vertical = 11.dp)
             ) {
                 Text(
-                    "Limpar a seguir", color = ThemeState.colors.muted,
+                    "Limpar fila, manter a atual", color = ThemeState.colors.muted,
                     fontSize = 14.sp, fontWeight = FontWeight.Bold, fontFamily = EmeryFont
                 )
             }

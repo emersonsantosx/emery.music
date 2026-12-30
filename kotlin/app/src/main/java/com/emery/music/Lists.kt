@@ -305,7 +305,15 @@ internal fun SongRow(
     onPlay: () -> Unit,
     onMore: (() -> Unit)? = null,
     onRemove: (() -> Unit)? = null,
-    showFavorite: Boolean = true
+    showFavorite: Boolean = true,
+    // Arrastar para reordenar, so onde a ordem e do usuario,
+    // a playlist: pegada a direita no mesmo desenho da fila,
+    // linha levantada acompanhando o dedo. Sem pegada a linha
+    // fica exatamente como aprovada.
+    dragModifier: Modifier? = null,
+    dragging: Boolean = false,
+    dragOffset: Float = 0f,
+    itemModifier: Modifier = Modifier
 ) {
     // Chamadas estaveis por musica: lambda nova a cada
     // recomposicao impedia a linha de ser pulada na rolagem.
@@ -338,7 +346,26 @@ internal fun SongRow(
     Row(
         // Segurar abre a mesma folha dos tres pontinhos, como no
         // Apple Music e no YouTube Music, em toda tela com a linha.
-        modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 12.dp).clip(RoundedCornerShape(16.dp))
+        modifier = itemModifier.fillMaxWidth().padding(start = 20.dp, end = 12.dp)
+            .then(
+                // So a linha reordenavel ganha a camada do
+                // arrasto; nas outras telas nada muda.
+                if (dragModifier != null) Modifier.graphicsLayer {
+                    translationY = if (dragging) dragOffset else 0f
+                    shadowElevation = if (dragging) 10f else 0f
+                    shape = RoundedCornerShape(16.dp)
+                    clip = dragging
+                } else Modifier
+            )
+            .clip(RoundedCornerShape(16.dp))
+            // Fundo opaco ao arrastar, igual a fila: o translucido
+            // deixava a vizinha aparecer por dentro da linha.
+            .background(if (dragging) ThemeState.colors.card else Color.Transparent)
+            .then(
+                if (dragging) Modifier.border(
+                    1.dp, ThemeState.colors.line, RoundedCornerShape(16.dp)
+                ) else Modifier
+            )
             .press(onClick = playClick, onLongPress = moreClick)
             .padding(vertical = 7.dp).height(52.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -398,6 +425,13 @@ internal fun SongRow(
         ) {
             LineIcon(LineIcons.close, ThemeState.colors.muted, Modifier.size(16.dp), 2f)
         }
+        if (dragModifier != null) Box(
+            modifier = Modifier.size(width = 36.dp, height = 44.dp)
+                .then(dragModifier),
+            contentAlignment = Alignment.Center
+        ) {
+            LineIcon(LineIcons.grip, ThemeState.colors.faint, Modifier.size(19.dp), 1.8f)
+        }
     }
 }
 
@@ -415,13 +449,16 @@ internal fun SongList(
     onMore: ((Song) -> Unit)? = null,
     sortLabel: String? = null,
     onSort: (() -> Unit)? = null,
+    // Secao da ordenacao: musicas e favoritas dividem a lista,
+    // mas trocar a ordem de uma nao pode rolar a outra ao topo.
+    sortSection: String = "musicas",
     // Rolagem guardada no App, para voltar de uma pagina onde estava.
     listState: LazyListState = rememberLazyListState()
 ) {
     val topVeilState = listState
     ReportTopVeil(topVeilState)
     if (sortLabel != null) {
-        ScrollTopOnSortChange("musicas", sortLabel) { listState.scrollToItem(0) }
+        ScrollTopOnSortChange(sortSection, sortLabel) { listState.scrollToItem(0) }
     }
     LazyColumn(
         state = topVeilState,
@@ -434,8 +471,16 @@ internal fun SongList(
             if (onPlayAll != null && onShuffle != null && songs.isNotEmpty()) {
                 PlayButtons(onPlayAll, onShuffle)
             }
-            if (sortLabel != null && onSort != null) {
-                Row(modifier = Modifier.padding(start = 20.dp, bottom = 14.dp)) {
+            if (sortLabel != null && onSort != null && songs.isNotEmpty()) {
+                // Sem Tocar e Aleatorio acima, Favoritas, a
+                // pilula ganha o respiro que os botoes dariam.
+                Row(
+                    modifier = Modifier.padding(
+                        start = 20.dp,
+                        top = if (onPlayAll == null) 18.dp else 0.dp,
+                        bottom = 14.dp
+                    )
+                ) {
                     SortPill(sortLabel, onSort)
                 }
             }

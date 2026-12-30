@@ -391,6 +391,31 @@ internal fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
     var favoriteKeys by remember {
         mutableStateOf(prefs.getStringSet("favoritos-chaves-v2", emptySet())?.toSet() ?: emptySet())
     }
+    // Data de favoritar de cada musica, pela chave reserva para
+    // sobreviver a troca de id igual as chaves acima. Favorita
+    // antiga, de antes da data existir, ganha a data base na
+    // migracao quando a biblioteca chega, sem sair das
+    // Favoritas e sem embaralhar a ordem que a tela mostrava.
+    var favoriteDates by remember {
+        mutableStateOf<Map<String, Long>>(try {
+            val obj = JSONObject(prefs.getString("favoritos-datas-v1", "{}") ?: "{}")
+            obj.keys().asSequence().mapNotNull { key ->
+                obj.optLong(key, 0L).takeIf { it > 0L }?.let { key to it }
+            }.toMap()
+        } catch (_: Exception) { emptyMap() })
+    }
+    fun saveFavoriteDates() {
+        val obj = JSONObject()
+        favoriteDates.forEach { (key, date) -> obj.put(key, date) }
+        prefs.edit().putString("favoritos-datas-v1", obj.toString()).apply()
+    }
+    // Data da favorita recem removida, guardada so na memoria
+    // durante a janela do desfazer: desfazer devolve a musica
+    // com a data original, no mesmo lugar da ordem, e favoritar
+    // de novo depois da janela conta como favoritar novo.
+    val removedFavoriteDates = remember {
+        mutableMapOf<String, Pair<Long, Long>>()
+    }
     // Playlist corrompida nao apaga as outras (item 15): entrada
     // ruim e pulada uma a uma, e se nem a lista inteira abre,
     // nada e salvo por cima do que esta guardado.
@@ -438,7 +463,19 @@ internal fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
     var songSort by remember { mutableStateOf(prefs.getString("ordem-musicas", "artista") ?: "artista") }
     var albumSort by remember { mutableStateOf(prefs.getString("ordem-albuns", "titulo-az") ?: "titulo-az") }
     var artistSort by remember { mutableStateOf(prefs.getString("ordem-artistas", "nome-az") ?: "nome-az") }
-    var sortSheet by remember { mutableStateOf<Tab?>(null) }
+    // Favoritas nasce pela data de favoritar, mais recentes
+    // primeiro, e genero na ordem da biblioteca que a tela
+    // sempre teve. As duas escolhas ficam guardadas.
+    var favoriteSort by remember {
+        mutableStateOf(prefs.getString("ordem-favoritas", "favoritada-recente") ?: "favoritada-recente")
+    }
+    var genreSort by remember {
+        mutableStateOf(prefs.getString("ordem-genero", "biblioteca") ?: "biblioteca")
+    }
+    // Folha de ordenacao aberta: musicas, albuns, artistas,
+    // favoritas ou genero. Favoritas e genero sao detalhe, nao
+    // aba, por isso o nome da secao e nao a aba.
+    var sortSheet by remember { mutableStateOf<String?>(null) }
     var pickerSong by remember { mutableStateOf<Song?>(null) }
     var optionsSong by remember { mutableStateOf<Song?>(null) }
     var blockOptions by remember { mutableStateOf<BlockTarget?>(null) }
@@ -675,16 +712,50 @@ internal fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
 
     fun toggleFavorite(song: Song, announce: Boolean = false) {
         val adding = song.id !in favorites
+        val key = songReserveKey(song)
         favorites = if (adding) favorites + song.id else favorites - song.id
         favoriteKeys = if (adding) {
-            favoriteKeys + songReserveKey(song)
+            favoriteKeys + key
         } else {
-            favoriteKeys - songReserveKey(song)
+            favoriteKeys - key
+        }
+        // Data de favoritar acompanha: entrar grava agora, ou a
+        // data original se e o desfazer de uma remocao recem
+        // feita; sair guarda a data na memoria para esse
+        // desfazer e tira do guardado, favoritar depois da
+        // janela e data nova.
+        val now = System.currentTimeMillis()
+        // Homonima de verdade, mesmo titulo, artista e album,
+        // divide a chave: enquanto outra continua favorita, a
+        // chave e a data dela nao saem junto com esta.
+        val keyStillFavorite = songs.any {
+            it.id != song.id && it.id in favorites &&
+                songReserveKey(it) == key
+        }
+        if (!adding && keyStillFavorite) {
+            favoriteKeys = favoriteKeys + key
+        }
+        favoriteDates = when {
+            adding && keyStillFavorite && key in favoriteDates ->
+                favoriteDates
+            adding -> {
+                val stashed = removedFavoriteDates.remove(key)
+                val date = if (stashed != null && now - stashed.second <= 10_000L) {
+                    stashed.first
+                } else now
+                favoriteDates + (key to date)
+            }
+            keyStillFavorite -> favoriteDates
+            else -> {
+                favoriteDates[key]?.let { removedFavoriteDates[key] = it to now }
+                favoriteDates - key
+            }
         }
         prefs.edit()
             .putStringSet("favoritos", favorites.map { it.toString() }.toSet())
             .putStringSet("favoritos-chaves-v2", favoriteKeys)
             .apply()
+        saveFavoriteDates()
         // Pelo menu o coracao da linha pode nao estar na tela,
         // album e playlist nao mostram: a pilula confirma.
         if (announce) notice =
@@ -766,6 +837,23 @@ internal fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                 )
                 .putStringSet("favoritos-chaves-v2", favoriteKeys)
                 .apply()
+        }
+        // Migracao das datas: favorita sem data, de antes dela
+        // existir ou resolvida agora pela chave, ganha a mesma
+        // data base, o instante da migracao. Todas empatadas,
+        // a ordem estavel mantem a ordem da biblioteca que a
+        // tela sempre mostrou, nada some e nada embaralha;
+        // favoritar depois disso entra na frente, como deve.
+        // Nada e apagado aqui: favorita fora da biblioteca
+        // atual, troca de pasta, mantem a data dela guardada.
+        val favoriteDateKeys = favoriteKeys +
+            favorites.mapNotNull { byId[it] }.map { songReserveKey(it) }
+        val missingDateKeys = favoriteDateKeys - favoriteDates.keys
+        if (missingDateKeys.isNotEmpty()) {
+            val base = System.currentTimeMillis()
+            favoriteDates = favoriteDates +
+                missingDateKeys.associateWith { base }
+            saveFavoriteDates()
         }
         var playlistsChanged = false
         val resolvedPlaylists = playlists.map { pl ->
@@ -1470,7 +1558,12 @@ internal fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
         )
     }
     fun genreTarget(name: String): BlockTarget? {
-        val genreSongs = songs.filter { it.genre == name }
+        // Mesma chave normalizada e mesma ordenacao da tela do
+        // genero: segurar o bloco monta a fila na ordem exibida.
+        val key = normalize(name)
+        val genreSongs = sortSongs(
+            songs.filter { normalize(it.genre) == key }, genreSort
+        )
         val first = genreSongs.firstOrNull() ?: return null
         return BlockTarget(
             title = name,
@@ -1488,7 +1581,12 @@ internal fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
     fun playlistTarget(id: Long?): BlockTarget? {
         val byId = songs.associateBy { it.id }
         if (id == null) {
-            val favoriteSongs = songs.filter { it.id in favorites }
+            // Na ordem exibida nas Favoritas, data incluida:
+            // segurar o bloco toca a fila como a tela mostra.
+            val favoriteSongs = sortFavorites(
+                songs.filter { it.id in favorites },
+                favoriteSort, favoriteDates
+            )
             if (favoriteSongs.isEmpty()) {
                 notice = "Nenhuma música nas Favoritas ainda"
                 return null
@@ -1569,29 +1667,99 @@ internal fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
             if (index == controllerIndex) notice = "Já está tocando"
             return
         }
+        // Retrato exato para o desfazer: posicao na fila fisica
+        // e na origem. Desfazer so vale se nada mais mexeu na
+        // fila no meio, geracao igual, e a musica continua fora
+        // dela; a atual pode ter virado sozinha, a ordem
+        // restaurada continua a mesma de antes da remocao.
+        val sourceIndex = queueSource.indexOfFirst { it.id == song.id }
         c.removeMediaItem(index)
         queueSongs = queueSongs.filter { it.id != song.id }
         queueSource = queueSource.filter { it.id != song.id }
         persistQueue()
-        notice = "Removida da fila"
+        val generation = queueGeneration
+        UndoState.show("Removida da fila") {
+            val ctrl = controller
+            if (ctrl == null || generation != queueGeneration ||
+                queueSongs.any { it.id == song.id }
+            ) {
+                notice = "Não foi possível desfazer"
+                return@show
+            }
+            queueGeneration++
+            val at = index.coerceIn(0, queueSongs.size)
+            ctrl.addMediaItem(at, mediaItemOf(song))
+            queueSongs = queueSongs.toMutableList().apply { add(at, song) }
+            if (sourceIndex >= 0) {
+                queueSource = queueSource.toMutableList().apply {
+                    add(sourceIndex.coerceIn(0, size), song)
+                }
+            }
+            persistQueue()
+        }
     }
 
+    // Limpar a fila tira anteriores e proximas e mantem so a
+    // atual tocando, sem interromper: o passado nao volta no
+    // repetir fila e o rotulo da folha diz exatamente isso.
+    // Remover as proximas primeiro mantem o indice da atual
+    // parado para remover as anteriores depois, e ela cai no
+    // indice zero. Repetir e aleatorio ficam como estao, com
+    // uma musica so repetir fila repete a atual.
     fun clearUpcoming() {
         queueGeneration++
         val c = controller ?: return
         val controllerIndex = syncCurrentFromController()
-        val currentIndex = if (controllerIndex in queueSongs.indices) {
+        val currentIndex = if (controllerIndex in queueSongs.indices &&
+            queueSongs[controllerIndex].id == pb.currentId
+        ) {
             controllerIndex
         } else {
             queueSongs.indexOfFirst { it.id == pb.currentId }
         }
-        if (currentIndex < 0 || currentIndex >= queueSongs.lastIndex) return
-        c.removeMediaItems(currentIndex + 1, queueSongs.size)
-        queueSongs = queueSongs.take(currentIndex + 1)
-        val kept = queueSongs.map { it.id }.toSet()
-        queueSource = queueSource.filter { it.id in kept }
+        if (currentIndex < 0 || queueSongs.size <= 1) return
+        val current = queueSongs[currentIndex]
+        val previous = queueSongs.take(currentIndex)
+        val upcoming = queueSongs.drop(currentIndex + 1)
+        val oldSource = queueSource
+        if (upcoming.isNotEmpty()) {
+            c.removeMediaItems(currentIndex + 1, queueSongs.size)
+        }
+        if (previous.isNotEmpty()) {
+            c.removeMediaItems(0, currentIndex)
+        }
+        queueSongs = listOf(current)
+        queueSource = listOf(current)
         persistQueue()
-        notice = "Fila limpa"
+        // Desfazer devolve anteriores e proximas em volta da
+        // atual sem remontar o reprodutor, a musica nao para
+        // nem volta: entram os itens antes e depois dela, a
+        // origem volta inteira e repetir e aleatorio nao foram
+        // tocados. So vale com a fila ainda so com a atual e
+        // nenhuma outra mexida no meio.
+        val generation = queueGeneration
+        UndoState.show("Fila limpa, mantida a atual") {
+            val ctrl = controller
+            if (ctrl == null || generation != queueGeneration ||
+                queueSongs.map { it.id } != listOf(current.id) ||
+                pb.currentId != current.id
+            ) {
+                notice = "Não foi possível desfazer"
+                return@show
+            }
+            queueGeneration++
+            if (previous.isNotEmpty()) {
+                ctrl.addMediaItems(0, previous.map { mediaItemOf(it) })
+            }
+            if (upcoming.isNotEmpty()) {
+                ctrl.addMediaItems(
+                    previous.size + 1, upcoming.map { mediaItemOf(it) }
+                )
+            }
+            queueSongs = previous + current + upcoming
+            queueSource = oldSource
+            persistQueue()
+        }
     }
 
     fun moveInQueue(from: Int, to: Int) {
@@ -2025,17 +2193,30 @@ internal fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                     onBack = { popDetail() },
                     listState = detailScrollState?.list ?: fallbackScrollState
                 )
-                detail is Detail.Favorites -> SongList(
-                    title = "Favoritas",
-                    subtitle = "${favorites.size} músicas",
-                    songs = songs.filter { it.id in favorites },
-                    currentId = highlightId,
-                    favorites = favorites,
-                    onFavorite = { toggleFavorite(it) },
-                    onPlay = { song -> playQueue(songs.filter { it.id in favorites }, song) },
-                    onMore = { optionsSong = it },
-                    listState = detailScrollState?.list ?: fallbackScrollState
-                )
+                detail is Detail.Favorites -> {
+                    // Ordem exibida e ordem da fila, a mesma lista
+                    // ordenada alimenta a tela e o tocar.
+                    val favoriteSongs = sortFavorites(
+                        songs.filter { it.id in favorites },
+                        favoriteSort, favoriteDates
+                    )
+                    SongList(
+                        title = "Favoritas",
+                        subtitle = "${favorites.size} músicas",
+                        songs = favoriteSongs,
+                        currentId = highlightId,
+                        favorites = favorites,
+                        onFavorite = { toggleFavorite(it) },
+                        onPlay = { song -> playQueue(favoriteSongs, song) },
+                        onMore = { optionsSong = it },
+                        sortLabel = favoriteSortOptions
+                            .firstOrNull { it.id == favoriteSort }?.short
+                            ?: "Favoritadas",
+                        onSort = { sortSheet = "favoritas" },
+                        sortSection = "favoritas",
+                        listState = detailScrollState?.list ?: fallbackScrollState
+                    )
+                }
                 detail is Detail.Playlist -> {
                     val pl = playlists.firstOrNull { it.id == (detail as Detail.Playlist).id }
                     if (pl == null) {
@@ -2056,6 +2237,42 @@ internal fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                                             songIds = it.songIds - song.id,
                                             songKeys = it.songKeys.filterIndexed { i, _ ->
                                                 i != index
+                                            }
+                                        )
+                                    } else it
+                                }
+                                savePlaylists()
+                            },
+                            onReorder = { orderedIds ->
+                                // A ordem nova encaixa nos lugares
+                                // das musicas exibidas: quem esta
+                                // fora da biblioteca, ou esperando
+                                // o desfazer da remocao, fica no
+                                // lugar dela, e a chave reserva
+                                // acompanha cada id.
+                                playlists = playlists.map {
+                                    if (it.id == pl.id) {
+                                        val displayed = orderedIds.toSet()
+                                        val queue = orderedIds.iterator()
+                                        val ids = it.songIds.map { id ->
+                                            if (id in displayed && queue.hasNext()) {
+                                                queue.next()
+                                            } else id
+                                        }
+                                        val keyById = it.songIds.indices
+                                            .associate { index ->
+                                                it.songIds[index] to
+                                                    it.songKeys.getOrElse(index) { "" }
+                                            }
+                                        val byId = songs.associateBy { song -> song.id }
+                                        it.copy(
+                                            songIds = ids,
+                                            songKeys = ids.map { id ->
+                                                keyById[id]?.takeIf { key ->
+                                                    key.isNotEmpty()
+                                                } ?: byId[id]?.let { song ->
+                                                    songReserveKey(song)
+                                                } ?: ""
                                             }
                                         )
                                     } else it
@@ -2104,6 +2321,8 @@ internal fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                     onBack = { popDetail() },
                     onPlay = { queue, song, sh -> playQueue(queue, song, sh) },
                     onMore = { optionsSong = it },
+                    sort = genreSort,
+                    onSort = { sortSheet = "genero" },
                     listState = detailScrollState?.list ?: fallbackScrollState
                 )
                 searchOpen -> SearchScreen(
@@ -2165,18 +2384,18 @@ internal fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                         onShuffle = { playQueue(sortedSongs, sortedSongs.random(), true) },
                         onMore = { optionsSong = it },
                         sortLabel = songSortOptions.firstOrNull { it.id == songSort }?.short ?: "Artista",
-                        onSort = { sortSheet = Tab.Musicas },
+                        onSort = { sortSheet = "musicas" },
                         listState = songsScrollState
                     )
                     Tab.Albuns -> AlbumsScreen(
                         songs, { pushDetail(Detail.Album(it)) },
-                        sort = albumSort, onSort = { sortSheet = Tab.Albuns },
+                        sort = albumSort, onSort = { sortSheet = "albuns" },
                         onAlbumOptions = { blockOptions = albumTarget(it) },
                         gridState = albumsGridState
                     )
                     Tab.Artistas -> ArtistsScreen(
                         songs, { pushDetail(Detail.Artist(it)) },
-                        sort = artistSort, onSort = { sortSheet = Tab.Artistas },
+                        sort = artistSort, onSort = { sortSheet = "artistas" },
                         onArtistOptions = { blockOptions = artistTarget(it) },
                         gridState = artistsGridState
                     )
@@ -2516,30 +2735,44 @@ internal fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
         if (sorting != null) {
             SortSheet(
                 title = when (sorting) {
-                    Tab.Albuns -> "Ordenar álbuns"
-                    Tab.Artistas -> "Ordenar artistas"
+                    "albuns" -> "Ordenar álbuns"
+                    "artistas" -> "Ordenar artistas"
+                    "favoritas" -> "Ordenar Favoritas"
+                    "genero" -> "Ordenar gênero"
                     else -> "Ordenar músicas"
                 },
                 options = when (sorting) {
-                    Tab.Albuns -> albumSortOptions
-                    Tab.Artistas -> artistSortOptions
+                    "albuns" -> albumSortOptions
+                    "artistas" -> artistSortOptions
+                    "favoritas" -> favoriteSortOptions
+                    "genero" -> genreSortOptions
                     else -> songSortOptions
                 },
                 current = when (sorting) {
-                    Tab.Albuns -> albumSort
-                    Tab.Artistas -> artistSort
+                    "albuns" -> albumSort
+                    "artistas" -> artistSort
+                    "favoritas" -> favoriteSort
+                    "genero" -> genreSort
                     else -> songSort
                 },
                 onDismiss = { sortSheet = null },
                 onPick = { picked ->
                     when (sorting) {
-                        Tab.Albuns -> {
+                        "albuns" -> {
                             albumSort = picked
                             prefs.edit().putString("ordem-albuns", picked).apply()
                         }
-                        Tab.Artistas -> {
+                        "artistas" -> {
                             artistSort = picked
                             prefs.edit().putString("ordem-artistas", picked).apply()
+                        }
+                        "favoritas" -> {
+                            favoriteSort = picked
+                            prefs.edit().putString("ordem-favoritas", picked).apply()
+                        }
+                        "genero" -> {
+                            genreSort = picked
+                            prefs.edit().putString("ordem-genero", picked).apply()
                         }
                         else -> {
                             songSort = picked
@@ -2633,7 +2866,19 @@ internal fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                         FloatingMenuAction(
                             if (favorite) LineIcons.heartFill else LineIcons.heart,
                             if (favorite) "Remover das Favoritas" else "Adicionar às Favoritas",
-                            favoriteAction
+                            {
+                                // Desfavoritar pelo menu flutuante
+                                // tem o mesmo desfazer da folha
+                                // normal e do coracao da linha,
+                                // com a data original de volta.
+                                val wasFavorite = favorite
+                                favoriteAction()
+                                if (wasFavorite) {
+                                    UndoState.show("Removida das Favoritas") {
+                                        favoriteAction()
+                                    }
+                                }
+                            }
                         ),
                         FloatingMenuAction(LineIcons.album, "Ir para o álbum", albumAction),
                         FloatingMenuAction(LineIcons.person, "Ir para o artista", artistAction),

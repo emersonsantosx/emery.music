@@ -209,8 +209,10 @@ import kotlin.math.roundToInt
 internal fun BottomBar(tab: Tab, detailOpen: Boolean, onSelect: (Tab) -> Unit) {
     Box(modifier = Modifier.fillMaxWidth()) {
         BottomBarContent(tab, detailOpen, onSelect)
-        // Pilula de desfazer sobre a barra: desfavoritar e
-        // remover da playlist nao sao mais caminho sem volta.
+        // Pilula de desfazer sobre a barra: desfavoritar, remover
+        // da playlist e mexer na fila nao sao caminho sem volta.
+        // Dentro da folha da fila a mesma pilula aparece nela,
+        // porque esta fica atras do veu da folha.
         val undoMessage = UndoState.message
         var lastUndoMessage by remember { mutableStateOf("") }
         LaunchedEffect(undoMessage) {

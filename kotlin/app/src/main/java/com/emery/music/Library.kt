@@ -242,8 +242,33 @@ internal val artistSortOptions = listOf(
     SortOption("faixas", "Mais faixas", "Mais faixas"),
     SortOption("albuns", "Mais álbuns", "Mais álbuns")
 )
+/** Favoritas tem a data de favoritar, que nenhuma outra secao
+ *  tem: ela abre a lista e e o padrao, quem favoritou por
+ *  ultimo aparece primeiro. O resto e a mesma ordenacao das
+ *  musicas, com rotulo dizendo de qual data se trata para nao
+ *  confundir com a de entrada na biblioteca. */
+internal val favoriteSortOptions = listOf(
+    SortOption("favoritada-recente", "Favoritadas recentemente", "Favoritadas"),
+    SortOption("favoritada-antiga", "Favoritadas há mais tempo", "Mais antigas"),
+    SortOption("titulo-az", "Título de A a Z", "Título A a Z"),
+    SortOption("titulo-za", "Título de Z a A", "Título Z a A"),
+    SortOption("artista", "Artista de A a Z", "Artista"),
+    SortOption("album", "Álbum de A a Z", "Álbum"),
+    SortOption("ano", "Ano, mais recentes", "Ano"),
+    SortOption("duracao", "Duração, mais curtas", "Duração"),
+    SortOption("recentes", "Adicionadas à biblioteca recentemente", "Recentes")
+)
+/** Genero abre na ordem da biblioteca, a que a tela sempre
+ *  teve: atualizar nao embaralha nada sozinho, e quem quiser
+ *  outra ordem escolhe na pilula, guardada para a tela. */
+internal val genreSortOptions = listOf(
+    SortOption("biblioteca", "Ordem da biblioteca", "Biblioteca")
+) + songSortOptions
 
 internal fun sortSongs(songs: List<Song>, sort: String): List<Song> = when (sort) {
+    // Ordem em que a biblioteca entregou, sem mexer: e o padrao
+    // do genero e a base estavel das datas empatadas.
+    "biblioteca" -> songs
     "recentes" -> songs.sortedWith(
         compareByDescending<Song> { it.addedAt }
             .thenBy { it.artistKey }.thenBy { it.albumTitleKey }
@@ -271,6 +296,28 @@ internal fun sortSongs(songs: List<Song>, sort: String): List<Song> = when (sort
         compareBy<Song> { it.artistKey }.thenBy { it.albumTitleKey }
             .thenBy { it.track }.thenBy { it.titleKey }
     )
+}
+
+/** Favoritas pela data de favoritar, guardada pela chave
+ *  reserva para sobreviver a troca de id. Empate, como as
+ *  favoritas antigas migradas com a mesma data base, mantem a
+ *  ordem em que a lista chegou, a ordem da biblioteca que a
+ *  tela sempre mostrou: a ordenacao e estavel e nenhum
+ *  desempate alfabetico embaralha quem ja estava la. Sem data
+ *  conhecida vai para o fim nas recentes e para o comeco nas
+ *  antigas, nunca some. */
+internal fun sortFavorites(
+    songs: List<Song>,
+    sort: String,
+    favoriteDates: Map<String, Long>
+): List<Song> = when (sort) {
+    "favoritada-recente" -> songs.sortedByDescending {
+        favoriteDates[songReserveKey(it)] ?: Long.MIN_VALUE
+    }
+    "favoritada-antiga" -> songs.sortedBy {
+        favoriteDates[songReserveKey(it)] ?: Long.MIN_VALUE
+    }
+    else -> sortSongs(songs, sort)
 }
 
 /** Valor mais frequente, empate pelo primeiro que aparece: genero,

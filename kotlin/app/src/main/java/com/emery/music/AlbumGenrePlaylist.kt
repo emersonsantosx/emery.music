@@ -388,7 +388,21 @@ internal fun AlbumScreen(
                 )
                 Spacer(Modifier.width(4.dp))
                 Box(
-                    modifier = Modifier.size(width = 36.dp, height = 44.dp).clip(CircleShape).press(haptic = false, onClick = { onFavorite(song) }, onLongPress = {}),
+                    modifier = Modifier.size(width = 36.dp, height = 44.dp).clip(CircleShape).press(
+                        haptic = false,
+                        onClick = {
+                            // Mesmo desfazer do coracao das
+                            // outras linhas, com a data original.
+                            val wasFavorite = song.id in favorites
+                            onFavorite(song)
+                            if (wasFavorite) {
+                                UndoState.show("Removida das Favoritas") {
+                                    onFavorite(song)
+                                }
+                            }
+                        },
+                        onLongPress = {}
+                    ),
                     contentAlignment = Alignment.Center
                 ) {
                     LineIcon(
@@ -477,15 +491,20 @@ internal fun GenreScreen(
     onBack: () -> Unit,
     onPlay: (List<Song>, Song, Boolean?) -> Unit,
     onMore: ((Song) -> Unit)? = null,
+    // Ordenacao da tela de genero, guardada no App: a fila
+    // nasce na ordem exibida, tocar, aleatorio e segurar.
+    sort: String = "biblioteca",
+    onSort: () -> Unit = {},
     listState: LazyListState = rememberLazyListState()
 ) {
     // Pela chave normalizada, igual ao agrupamento da aba.
-    val genreSongs = remember(songs, name) {
+    val genreSongs = remember(songs, name, sort) {
         val key = normalize(name)
-        songs.filter { normalize(it.genre) == key }
+        sortSongs(songs.filter { normalize(it.genre) == key }, sort)
     }
     val topVeilState = listState
     ReportTopVeil(topVeilState)
+    ScrollTopOnSortChange("genero", sort) { listState.scrollToItem(0) }
     LazyColumn(
         state = topVeilState,
         modifier = Modifier.fillMaxSize(),
@@ -505,6 +524,13 @@ internal fun GenreScreen(
                     onPlay = { onPlay(genreSongs, genreSongs.first(), false) },
                     onShuffle = { onPlay(genreSongs, genreSongs.random(), true) }
                 )
+                Row(modifier = Modifier.padding(start = 20.dp, bottom = 14.dp)) {
+                    SortPill(
+                        genreSortOptions.firstOrNull { it.id == sort }?.short
+                            ?: "Biblioteca",
+                        onSort
+                    )
+                }
             } else {
                 Text(
                     "Este gênero não está mais na biblioteca.",
@@ -533,6 +559,9 @@ internal fun PlaylistScreen(
     onRemove: (Song) -> Unit,
     onRename: () -> Unit,
     onDelete: () -> Unit,
+    // Nova ordem das musicas exibidas, ao soltar o arrasto:
+    // o App grava ids e chaves reserva na mesma ordem.
+    onReorder: (List<Long>) -> Unit = {},
     listState: LazyListState = rememberLazyListState()
 ) {
     val allPlaylistSongs = remember(songs, playlist.songIds) {
@@ -572,10 +601,95 @@ internal fun PlaylistScreen(
             if (pendingRemoval?.id == song.id) pendingRemoval = null
         }
     }
+    // Reordenar arrastando pela pegada, no mesmo desenho e na
+    // mesma fisica da fila: a folha reordena sozinha durante o
+    // arrasto, as vizinhas abrem espaco animadas e soltar grava
+    // uma vez so, a ordem inteira exibida. A linha da musica
+    // tem 66dp de altura com o respiro, e esse e o passo da
+    // troca. Musica fora da biblioteca e remocao pendente nao
+    // aparecem aqui e nao se movem: o App encaixa a ordem nova
+    // nos lugares das exibidas, o resto fica onde estava.
+    var localOrder by remember(playlist.id) { mutableStateOf<List<Song>?>(null) }
+    var dragId by remember(playlist.id) { mutableStateOf<Long?>(null) }
+    var dragOffset by remember(playlist.id) { mutableFloatStateOf(0f) }
+    var overscroll by remember(playlist.id) { mutableFloatStateOf(0f) }
+    val shownSongs = localOrder ?: playlistSongs
+    val liveShown by rememberUpdatedState(shownSongs)
+    val livePlaylistSongs by rememberUpdatedState(playlistSongs)
+    val latestOnReorder by rememberUpdatedState(onReorder)
+    val rowPx = with(LocalDensity.current) { 66.dp.toPx() }
+    val dragScope = rememberCoroutineScope()
+    val haptic = LocalHapticFeedback.current
+    var settleJob by remember(playlist.id) { mutableStateOf<Job?>(null) }
+    fun clampOffset(id: Long, offset: Float): Float {
+        val pos = liveShown.indexOfFirst { it.id == id }
+        if (pos < 0) return 0f
+        return offset.coerceIn(-pos * rowPx, (liveShown.size - 1 - pos) * rowPx)
+    }
+    fun settleSwaps(id: Long) {
+        while (dragOffset > rowPx / 2) {
+            val current = liveShown
+            val from = current.indexOfFirst { it.id == id }
+            if (from < 0 || from >= current.lastIndex) break
+            localOrder = current.toMutableList().apply {
+                val song = removeAt(from)
+                add(from + 1, song)
+            }
+            dragOffset -= rowPx
+        }
+        while (dragOffset < -rowPx / 2) {
+            val current = liveShown
+            val from = current.indexOfFirst { it.id == id }
+            if (from <= 0) break
+            localOrder = current.toMutableList().apply {
+                val song = removeAt(from)
+                add(from - 1, song)
+            }
+            dragOffset += rowPx
+        }
+    }
+    fun commitDrag() {
+        val local = localOrder
+        localOrder = null
+        if (local == null) return
+        // So grava se a ordem mudou e as musicas continuam as
+        // exibidas: remocao pendente no meio do arrasto nao
+        // ressuscita nem some pela reordenacao.
+        val shownIds = livePlaylistSongs.map { it.id }
+        val localIds = local.map { it.id }.filter { it in shownIds }
+        if (localIds.size == shownIds.size && localIds != shownIds) {
+            latestOnReorder(localIds)
+        }
+    }
+    fun settle(id: Long) {
+        overscroll = 0f
+        settleJob?.cancel()
+        settleJob = dragScope.launch {
+            animate(dragOffset, 0f, 0f, spring(dampingRatio = 0.86f, stiffness = 520f)) { value, _ ->
+                dragOffset = value
+            }
+            if (dragId == id) dragId = null
+            dragOffset = 0f
+        }
+    }
+    // Perto da borda a lista rola sozinha e a linha continua
+    // debaixo do dedo, igual a fila.
+    LaunchedEffect(overscroll) {
+        val id = dragId ?: return@LaunchedEffect
+        if (overscroll == 0f) return@LaunchedEffect
+        while (dragId == id && overscroll != 0f) {
+            val consumed = listState.scrollBy(overscroll)
+            if (consumed == 0f) break
+            dragOffset = clampOffset(id, dragOffset + consumed)
+            settleSwaps(id)
+            withFrameNanos { }
+        }
+    }
     val topVeilState = listState
     ReportTopVeil(topVeilState)
     LazyColumn(
         state = topVeilState,
+        userScrollEnabled = dragId == null,
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(top = LayoutState.topPad, bottom = LayoutState.bottomPad + 18.dp)
     ) {
@@ -616,8 +730,8 @@ internal fun PlaylistScreen(
             }
             if (playlistSongs.isNotEmpty()) {
                 PlayButtons(
-                    onPlay = { onPlay(playlistSongs, playlistSongs.first(), false) },
-                    onShuffle = { onPlay(playlistSongs, playlistSongs.random(), true) }
+                    onPlay = { onPlay(shownSongs, shownSongs.first(), false) },
+                    onShuffle = { onPlay(shownSongs, shownSongs.random(), true) }
                 )
             } else {
                 Text(
@@ -628,11 +742,57 @@ internal fun PlaylistScreen(
                 )
             }
         }
-        items(playlistSongs, key = { it.id }, contentType = { "musica" }) { song ->
+        items(shownSongs, key = { it.id }, contentType = { "musica" }) { song ->
+            val dragging = dragId == song.id
             SongRow(
-                song, song.id == currentId, false, {}, { onPlay(playlistSongs, song, null) },
+                song, song.id == currentId, false, {}, { onPlay(shownSongs, song, null) },
                 onMore = { onMore(song) }, onRemove = { removeWithUndo(song) },
-                showFavorite = false
+                showFavorite = false,
+                dragModifier = if (shownSongs.size > 1) Modifier.pointerInput(song.id) {
+                    detectVerticalDragGestures(
+                        onDragStart = {
+                            settleJob?.cancel()
+                            if (dragId != song.id) dragOffset = 0f
+                            dragId = song.id
+                            localOrder = livePlaylistSongs
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        },
+                        onDragEnd = { commitDrag(); settle(song.id) },
+                        onDragCancel = { commitDrag(); settle(song.id) }
+                    ) { change, dragAmount ->
+                        change.consume()
+                        dragOffset = clampOffset(song.id, dragOffset + dragAmount)
+                        settleSwaps(song.id)
+                        // Borda da tela: rola sozinha na direcao
+                        // do dedo, pela posicao real da linha na
+                        // janela da lista, cabecalho incluido.
+                        val info = listState.layoutInfo
+                        val item = info.visibleItemsInfo
+                            .firstOrNull { it.key == song.id }
+                        overscroll = if (item == null) 0f else {
+                            val top = item.offset + dragOffset
+                            val bottom = top + item.size
+                            val viewport = info.viewportEndOffset.toFloat()
+                            val edge = rowPx * 0.75f
+                            when {
+                                bottom > viewport - edge && dragAmount > 0f ->
+                                    ((bottom - (viewport - edge)) / edge)
+                                        .coerceIn(0f, 1f) * 14f
+                                top < edge && dragAmount < 0f ->
+                                    -((edge - top) / edge).coerceIn(0f, 1f) * 14f
+                                else -> 0f
+                            }
+                        }
+                    }
+                } else null,
+                dragging = dragging,
+                dragOffset = if (dragging) dragOffset else 0f,
+                itemModifier = Modifier
+                    .zIndex(if (dragging) 1f else 0f)
+                    .animateItem(
+                        placementSpec = if (dragging) null
+                        else spring(dampingRatio = 0.86f, stiffness = 520f)
+                    )
             )
         }
     }
