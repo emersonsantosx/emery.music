@@ -1,5 +1,6 @@
 package com.emery.music
 
+import androidx.compose.ui.text.style.BaselineShift
 import android.Manifest
 import android.app.Activity
 import android.content.ComponentName
@@ -376,10 +377,9 @@ internal fun LyricsCoverBackground(song: Song, contrast: Boolean) {
  * cantada, sem rolagem continua acompanhando a voz. Na troca, a
  * coluna desliza amortecida pela altura de uma linha, a seguinte
  * se encaixa no mesmo ponto e a que acabou sai por cima apagada e
- * desfocada. Dentro da linha, a luz anda letra por letra, sem
- * gradiente generico varrendo a frase, sem salto nem levantamento
- * de palavra. Escala igual entre atual e vizinhas, destaque so por
- * brilho e nitidez.
+ * desfocada. Dentro da linha a luz corre com borda macia e a
+ * palavra sobe de leve; as linhas trocam em cascata, a atual um
+ * pouco maior, e rolando na mao tudo fica nitido.
  */
 @Composable
 internal fun LyricsView(
@@ -568,6 +568,10 @@ internal fun LyricsView(
     val scrollVelocity = remember(song.id) { floatArrayOf(0f) }
     val scrollJobRef = remember(song.id) { arrayOfNulls<Job>(1) }
     var manual by remember(song.id) { mutableStateOf(false) }
+    // So o arrasto de verdade tira o desfoque, toque numa linha nao.
+    var browsing by remember(song.id) { mutableStateOf(false) }
+    val trail = remember(song.id) { ScrollTrail() }
+    val trailTick = remember(song.id) { mutableLongStateOf(0L) }
     var manualToken by remember(song.id) { mutableIntStateOf(0) }
     var lastManualMs by remember(song.id) { mutableLongStateOf(0L) }
     // Dedo encostado na letra: o retorno automatico espera ele
@@ -596,6 +600,7 @@ internal fun LyricsView(
         }
         var lastFrame = 0L
         var frames = 0
+        trail.baseIndex = listState.firstVisibleItemIndex
         while (frames++ < 240) {
             if ((manual && !force) || !activeNow) break
             item = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == index }
@@ -624,14 +629,16 @@ internal fun LyricsView(
                 val dt = if (lastFrame == 0L) 0.016f
                 else ((frame - lastFrame) / 1_000_000_000f).coerceIn(0.001f, 0.05f)
                 lastFrame = frame
-                val stiffness = 52f
-                val damping = 2f * kotlin.math.sqrt(stiffness) * 0.92f
+                val stiffness = 100f
+                val damping = 2f * kotlin.math.sqrt(stiffness) * 0.83f
                 scrollVelocity[0] +=
                     (stiffness * remaining - damping * scrollVelocity[0]) * dt
                 step = scrollVelocity[0] * dt
             }
             if (step != 0f) {
                 val consumed = listState.scrollBy(step)
+                trail.add(lastFrame, consumed)
+                trailTick.longValue = lastFrame
                 if (kotlin.math.abs(consumed) < kotlin.math.abs(step) * 0.25f &&
                     kotlin.math.abs(remaining) > 2f
                 ) {
@@ -641,6 +648,18 @@ internal fun LyricsView(
                     scrollVelocity[0] = 0f
                     break
                 }
+            }
+        }
+        // As linhas de baixo chegam depois: segue marcando o tempo
+        // ate a ultima alcancar a lista.
+        var tail = 0L
+        var start = 0L
+        while (tail < 500_000_000L && activeNow) {
+            withFrameNanos { frame ->
+                if (start == 0L) start = frame
+                tail = frame - start
+                trail.add(frame, 0f)
+                trailTick.longValue = frame
             }
         }
     }
@@ -657,6 +676,7 @@ internal fun LyricsView(
             delay(2800)
             while (listState.isScrollInProgress || pointerDown) delay(200)
             manual = false
+            browsing = false
             if (displayLines?.isNotEmpty() == true) {
                 launchScroll(if (currentIndexNow >= 0) currentIndexNow else 0)
             }
@@ -680,6 +700,9 @@ internal fun LyricsView(
                     scrollJobRef[0]?.cancel()
                     scrollVelocity[0] = 0f
                     manual = true
+                    browsing = true
+                    trail.clear()
+                    trailTick.longValue += 1L
                     val now = System.currentTimeMillis()
                     if (now - lastManualMs > 350) {
                         lastManualMs = now
@@ -849,6 +872,8 @@ internal fun LyricsView(
                         signed > 2 -> maxOf(0.12f, 0.40f - (signed - 2) * 0.09f)
                         signed == -1 -> 0.34f
                         else -> maxOf(0.08f, 0.34f + (signed + 1) * 0.10f)
+                    }.let {
+                        if (browsing && signed != 0) 0.55f else it
                     }.let { if (contrast && signed != 0) minOf(1f, it + 0.18f) else it }
                     // Raios pelo desenho do Apple Music no video de
                     // referencia, um pouco menores que os de antes a
@@ -859,7 +884,7 @@ internal fun LyricsView(
                     // Profundidade por distancia mantida, com menos
                     // peso na GPU e sem travar na troca de linha.
                     val targetBlur = when {
-                        signed == 0 -> 0f
+                        signed == 0 || browsing -> 0f
                         signed == 1 -> 1.7f
                         signed == 2 -> 3.4f
                         signed > 2 -> 4f
@@ -891,6 +916,13 @@ internal fun LyricsView(
                         } else tween(0),
                         label = "letra-desfoque"
                     )
+                    // Linha atual um pouco maior que as outras, com a
+                    // mola do Apple Music.
+                    val scaleAnim = animateFloatAsState(
+                        targetValue = if (signed == 0 || browsing) 1f else 0.97f,
+                        animationSpec = spring(dampingRatio = 0.88f, stiffness = 50f),
+                        label = "letra-escala"
+                    )
                     Box(
                         modifier = Modifier.fillMaxWidth()
                             .tap(enabled = interactive) {
@@ -909,6 +941,7 @@ internal fun LyricsView(
                                 // chegar aqui.
                                 manual = true
                                 manualToken++
+                                browsing = false
                                 // Pula para onde a linha vira a
                                 // atual: pelo tempo cru da fonte,
                                 // linha sobreposta a anterior
@@ -926,6 +959,12 @@ internal fun LyricsView(
                                 // linha, efeito de renderizacao na
                                 // GPU sobre a camada ja desenhada.
                                 alpha = opacityAnim.value
+                                scaleX = scaleAnim.value
+                                scaleY = scaleAnim.value
+                                transformOrigin = TransformOrigin(0f, 0.5f)
+                                val now = trailTick.longValue
+                                val order = (index - trail.baseIndex).coerceIn(0, 8)
+                                translationY = trail.lag(order * 45, now)
                                 // Passos de meio dp: raio inteiro
                                 // arredondava o desenho de volta para
                                 // cima e apagava a diferenca entre
@@ -962,6 +1001,63 @@ internal fun LyricsView(
                 }
             }
         }
+    }
+}
+
+/**
+ * Rastro da rolagem automatica, para as linhas subirem em cascata
+ * como no Apple Music: cada uma repete o movimento da lista com um
+ * pequeno atraso, a de cima primeiro.
+ */
+internal class ScrollTrail {
+    private val size = 160
+    private val times = LongArray(size)
+    private val totals = FloatArray(size)
+    private var head = 0
+    private var count = 0
+    private var total = 0f
+    /** Primeira linha visivel quando a rolagem comecou. */
+    var baseIndex = 0
+
+    fun add(now: Long, step: Float) {
+        // Depois de uma pausa, marca o ponto parado antes do passo,
+        // para o atraso nao interpolar pelo tempo parado.
+        if (count == 0 || now - times[(head - 1 + size) % size] > 60_000_000L) {
+            push(now - 16_000_000L, total)
+        }
+        total += step
+        push(now, total)
+    }
+
+    private fun push(time: Long, value: Float) {
+        times[head] = time
+        totals[head] = value
+        head = (head + 1) % size
+        if (count < size) count++
+    }
+
+    /** Quanto a linha com este atraso ainda esta para tras, em px. */
+    fun lag(delayMs: Int, now: Long): Float {
+        if (count == 0 || delayMs <= 0) return 0f
+        val wanted = now - delayMs * 1_000_000L
+        var newer = -1
+        for (back in 1..count) {
+            val i = (head - back + size) % size
+            if (times[i] <= wanted) {
+                if (newer < 0) return total - totals[i]
+                val span = (times[newer] - times[i]).coerceAtLeast(1L)
+                val t = (wanted - times[i]).toFloat() / span.toFloat()
+                return total - (totals[i] + (totals[newer] - totals[i]) * t)
+            }
+            newer = i
+        }
+        return total - totals[newer]
+    }
+
+    fun clear() {
+        head = 0
+        count = 0
+        total = 0f
     }
 }
 
@@ -1174,7 +1270,14 @@ internal fun LyricLineText(
             else -> 0f
         }
         Row(
-            modifier = Modifier.height(38.dp),
+            modifier = Modifier.height(38.dp).graphicsLayer {
+                val breathe = if (isCurrent) {
+                    1f + 0.08f * kotlin.math.sin(positionMs / 2000f * 6.28318f)
+                } else 1f
+                scaleX = breathe
+                scaleY = breathe
+                transformOrigin = TransformOrigin(0f, 0.5f)
+            },
             horizontalArrangement = Arrangement.spacedBy(14.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -1257,40 +1360,48 @@ internal fun LyricLettersText(
     backing: Boolean
 ) {
     val isCurrent = state == 1
-    // Letra que vem em cinza legivel, cantada em branco puro. Sem
-    // gradiente varrendo a frase ou a palavra: cada letra clareia
-    // a partir do instante em que comeca a ser cantada, nunca
-    // antes. Antes a rampa comecava ate 90ms antes da letra e a
-    // luz andava a frente da voz, parte do adiantamento que o
-    // Emerson sentiu. A rampa dura o tempo da letra, no minimo
-    // 120ms para letra curta nao acender em corte seco, e termina
-    // depois dela, como rastro, sem preenchimento karaoke.
+    // Luz de borda macia: cada letra clareia ao longo de pouco mais
+    // que duas letras, e a frente vira um degrade que corre a frase.
+    // Nada acende antes da hora. A palavra sobe de leve enquanto e
+    // cantada e fica em cima; palavra curta e segurada ainda ganha
+    // um salto e brilho.
     val base = if (contrast) 0.58f else 0.42f
     val cache = remember(letters, state, contrast, backing) { LyricTextCache() }
-    // Brilho quantizado em 64 passos, com o brilho suave da palavra
-    // longa no bit alto: quadro em que nenhum passo muda reaproveita
-    // o texto pronto, sem relayout da linha inteira.
+    val wordSizes = remember(letters) {
+        letters.groupingBy { it.wordStartMs to it.wordEndMs }.eachCount()
+    }
+    // Cada letra vira um numero: brilho em 64 passos, brilho da
+    // palavra segurada no bit 7 e altura acima dele. Quadro em que
+    // nada muda reaproveita o texto pronto, sem relayout.
     val alphas = IntArray(letters.size)
     for ((index, letter) in letters.withIndex()) {
         var glow = false
+        var lift = if (state == 2) 8 else 0
         val alpha = when {
             !isCurrent -> 0.85f
             else -> {
-                val ramp = maxOf(120f, (letter.endMs - letter.startMs).toFloat())
-                when {
-                    positionMs <= letter.startMs -> base
-                    positionMs >= letter.startMs + ramp -> 1f
-                    else -> {
-                        val p = lyricSmooth((positionMs - letter.startMs) / ramp)
-                        glow = !backing &&
-                            letter.wordEndMs - letter.wordStartMs >= 1100 &&
-                            p > 0.02f && p < 0.98f
-                        base + (1f - base) * p
+                val length = (letter.endMs - letter.startMs).toFloat()
+                val ramp = maxOf(120f, length * 2.2f)
+                val wordLength = (letter.wordEndMs - letter.wordStartMs).toFloat()
+                val rise = ((positionMs - letter.wordStartMs) / maxOf(1000f, wordLength))
+                    .coerceIn(0f, 1f)
+                lift = ((1f - (1f - rise) * (1f - rise)) * 8f).roundToInt()
+                val held = !backing && wordLength >= 1000f &&
+                    (wordSizes[letter.wordStartMs to letter.wordEndMs] ?: 0) in 2..7
+                if (held) {
+                    val q = (positionMs - letter.startMs) / maxOf(1000f, wordLength)
+                    if (q > 0f && q < 1f) {
+                        val wave = kotlin.math.sin(q * 3.14159f)
+                        lift += (wave * 8f).roundToInt()
+                        glow = wave > 0.15f
                     }
                 }
+                base + (1f - base) *
+                    ((positionMs - letter.startMs) / ramp).coerceIn(0f, 1f)
             }
         }
-        alphas[index] = (alpha * 64f).roundToInt() or (if (glow) 128 else 0)
+        alphas[index] = (alpha * 64f).roundToInt() or
+            (if (glow) 128 else 0) or (lift shl 8)
     }
     val cached = cache.text
     val annotated = if (cached != null && cache.key?.contentEquals(alphas) == true) {
@@ -1301,14 +1412,14 @@ internal fun LyricLettersText(
             // so: a parte cantada e a que vem viram dois trechos e
             // so as letras da frente da luz sao individuais.
             var runText = StringBuilder()
-            var runAlpha = -1
-            var runGlow = false
+            var runCode = -1
             fun flush() {
                 if (runText.isEmpty()) return
                 withStyle(
                     SpanStyle(
-                        color = Color.White.copy(alpha = runAlpha / 64f),
-                        shadow = if (runGlow) Shadow(
+                        color = Color.White.copy(alpha = (runCode and 127) / 64f),
+                        baselineShift = BaselineShift((runCode shr 8) * 0.008f),
+                        shadow = if (runCode and 128 != 0) Shadow(
                             color = Color.White.copy(alpha = 0.35f),
                             blurRadius = 36f
                         ) else null
@@ -1317,12 +1428,9 @@ internal fun LyricLettersText(
                 runText = StringBuilder()
             }
             for ((index, letter) in letters.withIndex()) {
-                val quantized = alphas[index] and 127
-                val glow = alphas[index] and 128 != 0
-                if (quantized != runAlpha || glow != runGlow) {
+                if (alphas[index] != runCode) {
                     flush()
-                    runAlpha = quantized
-                    runGlow = glow
+                    runCode = alphas[index]
                 }
                 if (letter.spaceBefore) runText.append(' ')
                 runText.append(letter.text)
