@@ -380,13 +380,14 @@ private fun distinctive(key: String): Boolean =
     key.length >= 5 && key !in GENERIC_TITLES
 
 /** Pontos de identidade do candidato contra a biblioteca local.
- *  Album com titulo distintivo vale 3 e ja confirma sozinho, album
- *  generico ou curto vale 1, faixa distintiva vale 2, generica 1,
- *  genero batendo vale 1. Confirmado com 3 pontos vindos de pelo
- *  menos um album ou duas faixas: genero sozinho, ou um "Greatest
- *  Hits" solto, nao prova que e a mesma pessoa. */
+ *  Album distintivo vale 3, faixa distintiva vale 2 e genero
+ *  batendo vale 1. Titulo generico ou curto nao pontua nem conta
+ *  como prova. Confirmado com 4 pontos vindos de pelo menos um
+ *  album distintivo ou duas faixas distintivas: um album sozinho,
+ *  genero sozinho ou titulos como "Stay" e "Home" nao provam que
+ *  e a mesma pessoa. */
 private data class IdentityScore(val points: Int, val albums: Int, val tracks: Int) {
-    val confirmed: Boolean get() = points >= 3 && (albums >= 1 || tracks >= 2)
+    val confirmed: Boolean get() = points >= 4 && (albums >= 1 || tracks >= 2)
 }
 
 private fun identityScore(
@@ -401,16 +402,16 @@ private fun identityScore(
     var albumMatches = 0
     for (album in identity.albums) {
         val hit = titleVariants(album).intersect(albumKeys)
-        if (hit.isEmpty()) continue
+        if (hit.none { distinctive(it) }) continue
         albumMatches++
-        points += if (hit.any { distinctive(it) }) 3 else 1
+        points += 3
     }
     var trackMatches = 0
     for (track in identity.tracks) {
         val hit = titleVariants(track).intersect(trackKeys)
-        if (hit.isEmpty()) continue
+        if (hit.none { distinctive(it) }) continue
         trackMatches++
-        points += if (hit.any { distinctive(it) }) 2 else 1
+        points += 2
     }
     fun genreKey(g: String) = normalize(g).replace(Regex("[^a-z0-9]"), "")
     val localGenres = identity.genres.map { genreKey(it) }
@@ -418,8 +419,8 @@ private fun identityScore(
     val remoteGenres = candidateGenres.map { genreKey(it) }.filter { it.isNotBlank() }
     val genreHit = localGenres.any { local ->
         remoteGenres.any { remote ->
-            remote == local || remote.contains(local) || local.contains(remote) ||
-                (local == "kpop" && (remote.contains("kpop") || remote.contains("korean")))
+            remote == local ||
+                (local == "kpop" && (remote == "kpop" || remote.contains("korean")))
         }
     }
     if (genreHit) points += 1
@@ -571,9 +572,15 @@ object ArtistArt {
                     "https://www.theaudiodb.com/api/v1/json/123/album.php?i=${enc(id)}"
                 )
                 responded = responded || discography.responded
+                // Falha de consulta nao e discografia vazia: sem
+                // resposta legivel, a confirmacao cruzada nao pode
+                // tratar o candidato como "sem album que contradiga".
+                var discographyKnown = false
                 discography.body?.let { albumBody ->
                     try {
-                        val albumArray = JSONObject(albumBody).optJSONArray("album")
+                        val root = JSONObject(albumBody)
+                        discographyKnown = root.has("album")
+                        val albumArray = root.optJSONArray("album")
                         if (albumArray != null) {
                             for (i in 0 until albumArray.length()) {
                                 val album = albumArray.getJSONObject(i)
@@ -688,7 +695,7 @@ object ArtistArt {
                     identity, emptyList(), emptyList(), genres
                 ).points >= 1
                 if (score.confirmed ||
-                    (crossConfirmed && genreHit && albums.isEmpty())) {
+                    (crossConfirmed && genreHit && discographyKnown && albums.isEmpty())) {
                     // Imagem cadastrada com nome de outra pessoa no
                     // arquivo nao entra: a confusao conhecida e o
                     // Joe Jonas, colaborador do album Blue, aparecendo
