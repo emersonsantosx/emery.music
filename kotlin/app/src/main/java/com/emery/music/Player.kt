@@ -876,6 +876,7 @@ internal fun PlayerScreen(
                     )
                 } else {
                 var seeking by remember(song.id) { mutableStateOf<Float?>(null) }
+                val controlsNow by rememberUpdatedState(controlsVisible)
                 var showTotal by remember(song.id) { mutableStateOf(true) }
                 val durationMs = if (pb.durationMs > 0) pb.durationMs else song.durationMs
                 val progress = seeking ?: if (durationMs > 0) {
@@ -887,26 +888,31 @@ internal fun PlayerScreen(
                 // so para toque e arrasto.
                 Box(
                     modifier = Modifier.fillMaxWidth().height(26.dp)
-                        .pointerInput(durationMs, controlsVisible) {
-                            if (!controlsVisible) {
-                                detectTapGestures { userTouched() }
-                            } else {
-                                awaitPointerEventScope {
-                                    while (true) {
-                                        val down = awaitPointerEvent().changes
-                                            .firstOrNull { it.pressed } ?: continue
-                                        userTouched()
-                                        seeking = (down.position.x / size.width).coerceIn(0f, 1f)
-                                        var change = down
+                        .pointerInput(durationMs) {
+                            // Sem controlsVisible na chave: ocultar no meio
+                            // do arrasto reiniciava o gesto e prendia o
+                            // seeking, congelando barra e tempos.
+                            awaitPointerEventScope {
+                                while (true) {
+                                    val down = awaitPointerEvent().changes
+                                        .firstOrNull { it.pressed } ?: continue
+                                    val wasVisible = controlsNow
+                                    userTouched()
+                                    if (!wasVisible) continue
+                                    seeking = (down.position.x / size.width).coerceIn(0f, 1f)
+                                    var change = down
+                                    try {
                                         while (change.pressed) {
                                             val event = awaitPointerEvent()
                                             change = event.changes.firstOrNull { it.id == down.id } ?: break
                                             seeking = (change.position.x / size.width).coerceIn(0f, 1f)
+                                            userTouched()
                                             change.consume()
                                         }
                                         if (durationMs > 0) {
                                             seeking?.let { onSeek((it * durationMs).toLong()) }
                                         }
+                                    } finally {
                                         seeking = null
                                     }
                                 }
@@ -1953,6 +1959,7 @@ internal fun ClassicSeekBar(
     onSeek: (Long) -> Unit
 ) {
     var seeking by remember(song.id) { mutableStateOf<Float?>(null) }
+    val controlsNow by rememberUpdatedState(controlsVisible)
     var showTotal by remember(song.id) { mutableStateOf(true) }
     val durationMs = if (pb.durationMs > 0) pb.durationMs else song.durationMs
     val progress = seeking ?: if (durationMs > 0) {
@@ -1973,26 +1980,28 @@ internal fun ClassicSeekBar(
     )
     Box(
         modifier = Modifier.fillMaxWidth().height(28.dp)
-            .pointerInput(durationMs, controlsVisible) {
-                if (!controlsVisible) {
-                    detectTapGestures { onTouch() }
-                } else {
-                    awaitPointerEventScope {
-                        while (true) {
-                            val down = awaitPointerEvent().changes
-                                .firstOrNull { it.pressed } ?: continue
-                            onTouch()
-                            seeking = (down.position.x / size.width).coerceIn(0f, 1f)
-                            var change = down
+            .pointerInput(durationMs) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val down = awaitPointerEvent().changes
+                            .firstOrNull { it.pressed } ?: continue
+                        val wasVisible = controlsNow
+                        onTouch()
+                        if (!wasVisible) continue
+                        seeking = (down.position.x / size.width).coerceIn(0f, 1f)
+                        var change = down
+                        try {
                             while (change.pressed) {
                                 val event = awaitPointerEvent()
                                 change = event.changes.firstOrNull { it.id == down.id } ?: break
                                 seeking = (change.position.x / size.width).coerceIn(0f, 1f)
+                                onTouch()
                                 change.consume()
                             }
                             if (durationMs > 0) {
                                 seeking?.let { onSeek((it * durationMs).toLong()) }
                             }
+                        } finally {
                             seeking = null
                         }
                     }

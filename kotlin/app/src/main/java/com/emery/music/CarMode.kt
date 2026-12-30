@@ -742,27 +742,32 @@ internal fun CarModeScreen(
                 }
                 Box(
                     modifier = Modifier.fillMaxWidth().height(28.dp)
-                        .pointerInput(durationMs, controlsVisible) {
-                            if (!controlsVisible) return@pointerInput
+                        .pointerInput(durationMs) {
                             awaitPointerEventScope {
                                 while (true) {
                                     val down = awaitPointerEvent().changes
                                         .firstOrNull { it.pressed } ?: continue
+                                    val wasVisible = latestControlsVisible
                                     poke()
+                                    if (!wasVisible) continue
                                     seeking = (down.position.x / size.width).coerceIn(0f, 1f)
                                     var change = down
+                                    try {
                                     while (change.pressed) {
                                         val event = awaitPointerEvent()
                                         change = event.changes
                                             .firstOrNull { it.id == down.id } ?: break
                                         seeking = (change.position.x / size.width)
                                             .coerceIn(0f, 1f)
+                                        poke()
                                         change.consume()
                                     }
                                     if (durationMs > 0) {
                                         seeking?.let { onSeek((it * durationMs).toLong()) }
                                     }
-                                    seeking = null
+                                    } finally {
+                                        seeking = null
+                                    }
                                     poke()
                                 }
                             }
