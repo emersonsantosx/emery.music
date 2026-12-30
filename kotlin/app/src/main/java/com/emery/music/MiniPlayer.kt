@@ -154,6 +154,7 @@ import androidx.compose.ui.zIndex
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.changedToUp
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
@@ -236,13 +237,21 @@ internal fun MiniPlayer(
     val openAction by rememberUpdatedState(onOpen)
     var settling by remember { mutableStateOf(false) }
 
-    fun settle(velocityX: Float, velocityY: Float) {
+    fun settle(velocityX: Float, velocityY: Float, forceReturn: Boolean = false) {
         if (settling) return
         settling = true
         val width = cardWidth.toFloat().coerceAtLeast(320f)
         scope.launch {
             try {
                 when {
+                    forceReturn -> {
+                        launch {
+                            animate(offsetY, 0f, 0f,
+                                spring(dampingRatio = 0.82f, stiffness = 330f)) { v, _ -> offsetY = v }
+                        }
+                        animate(offsetX, 0f, 0f,
+                            spring(dampingRatio = 0.82f, stiffness = 330f)) { v, _ -> offsetX = v }
+                    }
                     offsetY > 84f || velocityY > 1200f -> {
                         animate(offsetY, 340f, velocityY.coerceAtLeast(0f),
                             spring(dampingRatio = 0.9f, stiffness = 320f)) { v, _ -> offsetY = v }
@@ -257,12 +266,21 @@ internal fun MiniPlayer(
                             spring(dampingRatio = 0.94f, stiffness = 330f)) { v, _ -> offsetX = v }
                         nextAction()
                         var waited = 0
-                        while (currentSongId == oldId && waited < 400) {
+                        while (currentSongId == oldId && waited < 1200) {
                             delay(16); waited += 16
                         }
-                        offsetX = width * 1.04f
-                        animate(offsetX, 0f, -velocityX.coerceIn(0f, 900f),
-                            spring(dampingRatio = 0.86f, stiffness = 300f)) { v, _ -> offsetX = v }
+                        if (currentSongId != oldId) {
+                            offsetX = width * 1.04f
+                            animate(offsetX, 0f, -velocityX.coerceIn(0f, 900f),
+                                spring(dampingRatio = 0.86f, stiffness = 300f)) { v, _ -> offsetX = v }
+                        } else {
+                            // Fim da fila sem repetir, ou troca que nao
+                            // aconteceu: o mesmo card volta pelo lado
+                            // que saiu, sem fingir musica nova voando
+                            // do lado oposto com a faixa antiga.
+                            animate(offsetX, 0f, 0f,
+                                spring(dampingRatio = 0.86f, stiffness = 300f)) { v, _ -> offsetX = v }
+                        }
                     }
                     offsetX > 84f || velocityX > 1100f -> {
                         val oldId = currentSongId
@@ -270,12 +288,17 @@ internal fun MiniPlayer(
                             spring(dampingRatio = 0.94f, stiffness = 330f)) { v, _ -> offsetX = v }
                         previousAction()
                         var waited = 0
-                        while (currentSongId == oldId && waited < 400) {
+                        while (currentSongId == oldId && waited < 1200) {
                             delay(16); waited += 16
                         }
-                        offsetX = -width * 1.04f
-                        animate(offsetX, 0f, -velocityX.coerceIn(-900f, 0f),
-                            spring(dampingRatio = 0.86f, stiffness = 300f)) { v, _ -> offsetX = v }
+                        if (currentSongId != oldId) {
+                            offsetX = -width * 1.04f
+                            animate(offsetX, 0f, -velocityX.coerceIn(-900f, 0f),
+                                spring(dampingRatio = 0.86f, stiffness = 300f)) { v, _ -> offsetX = v }
+                        } else {
+                            animate(offsetX, 0f, 0f,
+                                spring(dampingRatio = 0.86f, stiffness = 300f)) { v, _ -> offsetX = v }
+                        }
                     }
                     else -> {
                         launch {
@@ -323,16 +346,32 @@ internal fun MiniPlayer(
                         val event = awaitPointerEvent()
                         val change = event.changes.firstOrNull { it.id == down.id }
                             ?: break
+                        // Segundo dedo no meio do arrasto cancela sem
+                        // trocar nem remover, em vez de o gesto seguir
+                        // medindo so o primeiro e decidir sozinho.
+                        if (axis != 0 && event.changes.any {
+                                it.pressed && it.id != down.id
+                            }
+                        ) {
+                            change.consume()
+                            settle(0f, 0f, forceReturn = true)
+                            break
+                        }
                         tracker.addPosition(change.uptimeMillis, change.position)
                         // Soltou ou cancelou: pressed vira falso nos
                         // dois casos. changedToUpOrCanceled nao existe
                         // na API publica do Compose e quebrou o build.
                         if (!change.pressed) {
                             released = true
-                            if (axis != 0) {
+                            if (axis != 0 && event.type == PointerEventType.Release) {
                                 change.consume()
                                 val velocity = tracker.calculateVelocity()
                                 settle(velocity.x, velocity.y)
+                            } else if (axis != 0) {
+                                // Cancelamento do sistema nao troca nem
+                                // remove: o card so volta ao lugar.
+                                change.consume()
+                                settle(0f, 0f, forceReturn = true)
                             } else if (change.changedToUp()) {
                                 // Toque curto sem arrasto abre o
                                 // reprodutor, tratado aqui dentro do
@@ -350,10 +389,25 @@ internal fun MiniPlayer(
                         }
                         totalX = change.position.x - down.position.x
                         totalY = change.position.y - down.position.y
-                        if (axis == 0 &&
-                            (kotlin.math.abs(totalX) > slop || kotlin.math.abs(totalY) > slop)
-                        ) {
-                            axis = if (kotlin.math.abs(totalX) >= kotlin.math.abs(totalY)) 1 else 2
+                        if (axis == 0) {
+                            // Diagonal nao trava no primeiro cruzamento
+                            // do limiar, que escolhia o eixo errado e
+                            // prendia o card nele: espera um eixo
+                            // dominar o outro, ou o arrasto ficar
+                            // longo o bastante para o maior mandar.
+                            // Travado, nao troca mais no mesmo gesto.
+                            val absX = kotlin.math.abs(totalX)
+                            val absY = kotlin.math.abs(totalY)
+                            val dominant = maxOf(absX, absY)
+                            val other = minOf(absX, absY)
+                            if (dominant > slop &&
+                                (dominant >= other * 1.35f || dominant > slop * 2.4f)
+                            ) {
+                                // Para cima nao ha acao: diagonal
+                                // subindo nao trava no eixo vertical
+                                // morto, fica com o horizontal.
+                                axis = if (absX >= absY || totalY < 0f) 1 else 2
+                            }
                         }
                         if (axis == 1) {
                             change.consume()
@@ -386,7 +440,7 @@ internal fun MiniPlayer(
             .background(ThemeState.colors.glass.copy(alpha = 0.72f))
             .border(1.dp, if (TintState.active) TintState.accent.copy(alpha = 0.28f) else ThemeState.colors.line, RoundedCornerShape(20.dp))
     ) {
-        MiniPlayerProgress(pb)
+        MiniPlayerProgress(song, pb)
         Row(
             modifier = Modifier.fillMaxWidth().padding(start = 9.dp, end = 10.dp, top = 9.dp, bottom = 9.dp),
             verticalAlignment = Alignment.CenterVertically
@@ -408,8 +462,13 @@ internal fun MiniPlayer(
 
 /** So este trecho le a posicao; o resto do mini player nao redesenha. */
 @Composable
-internal fun androidx.compose.foundation.layout.BoxScope.MiniPlayerProgress(pb: PlaybackState) {
-    val progress = if (pb.durationMs > 0) (pb.positionMs.toFloat() / pb.durationMs).coerceIn(0f, 1f) else 0f
+internal fun androidx.compose.foundation.layout.BoxScope.MiniPlayerProgress(song: Song, pb: PlaybackState) {
+    // Duracao da propria musica e posicao so quando ela e a atual:
+    // na troca, a posicao e a duracao anteriores nao vazam para o
+    // card novo por um instante.
+    val durationMs = if (song.durationMs > 0) song.durationMs else pb.durationMs
+    val positionMs = if (pb.currentId == song.id) pb.positionMs else 0L
+    val progress = if (durationMs > 0) (positionMs.toFloat() / durationMs).coerceIn(0f, 1f) else 0f
     Box(
         modifier = Modifier.fillMaxWidth(progress).height(2.5.dp)
             .align(Alignment.TopStart).background(TintState.accent, RoundedCornerShape(999.dp))

@@ -156,6 +156,7 @@ import androidx.compose.ui.zIndex
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.changedToUp
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
@@ -204,11 +205,163 @@ import java.io.File
 import java.util.Calendar
 import org.json.JSONArray
 import org.json.JSONObject
+import android.os.SystemClock
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.math.cos
 import kotlin.math.exp
 import kotlin.math.sin
 
+
+
+/** Tela acesa e aplicativo na frente: relogios de foto, fundo e
+ *  letra param com a tela apagada ou o aplicativo atras, em vez de
+ *  seguir gastando quadro e bateria invisiveis. */
+@Composable
+internal fun rememberScreenActive(): State<Boolean> {
+    val context = LocalContext.current
+    val active = remember { mutableStateOf(true) }
+    DisposableEffect(context) {
+        val lifecycle = (context as? ComponentActivity)?.lifecycle
+        if (lifecycle == null) {
+            active.value = true
+            onDispose { }
+        } else {
+            active.value = lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+            val observer = LifecycleEventObserver { _, event ->
+                when (event) {
+                    Lifecycle.Event.ON_RESUME -> active.value = true
+                    Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP ->
+                        active.value = false
+                    else -> Unit
+                }
+            }
+            lifecycle.addObserver(observer)
+            onDispose { lifecycle.removeObserver(observer) }
+        }
+    }
+    return active
+}
+
+/** Total ou restante atravessa temas, troca de faixa e modo carro:
+ *  a escolha e do Emerson, nao de cada barra. */
+internal object SeekDisplayHolder {
+    var showTotal by mutableStateOf(true)
+    var lyricsCarry by mutableStateOf(false)
+}
+
+/** Posicao otimista da barra: ao soltar a busca, ou trocar de
+ *  faixa, a barra mostra ja o destino e nao volta para a posicao
+ *  antiga enquanto o reprodutor confirma. */
+internal class SeekDisplayState {
+    var optimistic by mutableStateOf<Long?>(null)
+    var showTotal: Boolean
+        get() = SeekDisplayHolder.showTotal
+        set(value) { SeekDisplayHolder.showTotal = value }
+}
+
+@Composable
+internal fun rememberSeekDisplay(song: Song): SeekDisplayState {
+    val state = remember { SeekDisplayState() }
+    var lastSongId by remember { mutableLongStateOf(song.id) }
+    LaunchedEffect(song.id) {
+        if (lastSongId != song.id) {
+            lastSongId = song.id
+            // Musica nova nasce no comeco ate a primeira amostra
+            // dela chegar, sem herdar a posicao da anterior.
+            state.optimistic = 0L
+            delay(400)
+            if (state.optimistic == 0L) state.optimistic = null
+        }
+    }
+    LaunchedEffect(state.optimistic) {
+        val target = state.optimistic ?: return@LaunchedEffect
+        if (target != 0L) {
+            delay(2500)
+            if (state.optimistic == target) state.optimistic = null
+        }
+    }
+    return state
+}
+
+/** Gesto unico das barras de progresso dos tres reprodutores:
+ *  so soltar de verdade busca, cancelamento nao busca, e segundo
+ *  dedo cancela sem buscar e espera todos soltarem. */
+@Composable
+internal fun Modifier.seekGesture(
+    canSeek: () -> Boolean,
+    onTouch: () -> Unit,
+    onScrubbing: (Boolean) -> Unit,
+    onSeeking: (Float?) -> Unit,
+    onCommit: (Float) -> Unit
+): Modifier {
+    val canSeekNow by rememberUpdatedState(canSeek)
+    val onTouchNow by rememberUpdatedState(onTouch)
+    val onScrubbingNow by rememberUpdatedState(onScrubbing)
+    val onSeekingNow by rememberUpdatedState(onSeeking)
+    val onCommitNow by rememberUpdatedState(onCommit)
+    return this.pointerInput(Unit) {
+    awaitPointerEventScope {
+        while (true) {
+            val down = awaitPointerEvent().changes
+                .firstOrNull { it.pressed && !it.previousPressed } ?: continue
+            val allowed = canSeekNow()
+            onTouchNow()
+            if (!allowed) {
+                // Controles ocultos: o toque so mostra, sem buscar,
+                // e espera soltar para nao armar no mesmo toque.
+                var waiting = true
+                while (waiting) {
+                    val event = awaitPointerEvent()
+                    if (event.changes.none { it.pressed }) waiting = false
+                }
+                continue
+            }
+            onScrubbingNow(true)
+            var fraction = (down.position.x / size.width).coerceIn(0f, 1f)
+            onSeekingNow(fraction)
+            var change = down
+            var cancelled = false
+            var released = false
+            try {
+                while (change.pressed) {
+                    val event = awaitPointerEvent()
+                    if (event.changes.any { it.pressed && it.id != down.id }) {
+                        cancelled = true
+                        event.changes.forEach { it.consume() }
+                        break
+                    }
+                    change = event.changes.firstOrNull { it.id == down.id } ?: break
+                    fraction = (change.position.x / size.width).coerceIn(0f, 1f)
+                    onSeekingNow(fraction)
+                    onTouchNow()
+                    change.consume()
+                    if (!change.pressed) {
+                        released = event.type == PointerEventType.Release
+                    }
+                }
+                if (cancelled) {
+                    // Espera todos os dedos soltarem antes de aceitar
+                    // outro gesto, sem buscar no caminho.
+                    var waiting = true
+                    while (waiting) {
+                        val event = awaitPointerEvent()
+                        event.changes.forEach { it.consume() }
+                        if (event.changes.none { it.pressed }) waiting = false
+                    }
+                } else if (released) {
+                    onCommitNow(fraction)
+                }
+                onSeekingNow(null)
+            } finally {
+                onScrubbingNow(false)
+            }
+        }
+    }
+}
+}
 
 @Composable
 internal fun PlayerScreen(
@@ -262,20 +415,35 @@ internal fun PlayerScreen(
     // e avaliado a cada recomposicao, e cachedPhotos mexe em arquivo
     // na thread principal.
     val photosEnabled = showPhotos && !classicTheme
-    val cachedPhotos = remember(song.artist, photosEnabled) {
-        if (photosEnabled) ArtistArt.cachedPhotos(context, song.artist) else emptyList()
-    }
+    // Cache e busca fora da thread principal, lista marcada pela
+    // chave do artista: homonimo ou lista velha nao entra.
     val photoState by produceState<Pair<String, List<File>>>(
-        song.artist to cachedPhotos,
-        song.artist, photosEnabled, identity
+        song.artistKey to emptyList(),
+        song.artistKey, photosEnabled, identity
     ) {
-        value = song.artist to cachedPhotos
-        value = song.artist to if (photosEnabled) withContext(Dispatchers.IO) { ArtistArt.photos(context, song.artist, identity) }
-        else emptyList()
+        if (!photosEnabled) {
+            value = song.artistKey to emptyList()
+        } else {
+            value = song.artistKey to withContext(Dispatchers.IO) {
+                ArtistArt.cachedPhotos(context, song.artist)
+            }
+            value = song.artistKey to withContext(Dispatchers.IO) {
+                ArtistArt.photos(context, song.artist, identity)
+            }
+        }
     }
-    val photos = if (photoState.first == song.artist) photoState.second
-        else cachedPhotos
-    var interfaceVisible by remember(song.id) { mutableStateOf(true) }
+    val photos = if (photoState.first == song.artistKey) photoState.second
+        else emptyList()
+    val screenActive by rememberScreenActive()
+    val seekDisplay = rememberSeekDisplay(song)
+    var seekScrubbing by remember { mutableStateOf(false) }
+    fun seekTo(target: Long) {
+        seekDisplay.optimistic = target
+        onSeek(target)
+    }
+    // Letra aberta atravessa para o modo carro.
+    LaunchedEffect(lyricsOpen) { SeekDisplayHolder.lyricsCarry = lyricsOpen }
+    var interfaceVisible by remember { mutableStateOf(true) }
     // Controles da letra: somem depois de 5s sem toque, nos dois temas. Com eles
     // ocultos, tocar na faixa de cima, onde moram capa, informacoes
     // e botoes de letra, fila e coracao, ou na faixa de baixo, onde
@@ -285,10 +453,10 @@ internal fun PlayerScreen(
     // parte, e rolar a letra continua igual. As alturas das duas
     // faixas sao medidas do cabecalho e da coluna de controles,
     // entao retrato e paisagem usam a area real de cada um.
-    var controlsVisible by remember(song.id) { mutableStateOf(true) }
+    var controlsVisible by remember { mutableStateOf(true) }
     var headerHeightPx by remember { mutableIntStateOf(0) }
     var controlsHeightPx by remember { mutableIntStateOf(0) }
-    var lastTouchMs by remember(song.id) { mutableLongStateOf(System.currentTimeMillis()) }
+    var lastTouchMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
     fun userTouched() {
         val now = System.currentTimeMillis()
         if (!controlsVisible || now - lastTouchMs > 400) lastTouchMs = now
@@ -297,25 +465,39 @@ internal fun PlayerScreen(
     // Antes cada rolagem automatica da letra contava como toque e os
     // controles reapareciam do nada a cada linha. Agora so toque de
     // verdade traz os controles de volta, e eles somem apos 5s parados.
-    LaunchedEffect(lyricsOpen, song.id) {
-        controlsVisible = true
-        lastTouchMs = System.currentTimeMillis()
+    // Trocar de faixa nao reaparece interface oculta: visibilidade
+    // mora fora da chave da musica, e o relogio de ocultar pausa
+    // com tela apagada, fila aberta ou dedo arrastando a barra ou
+    // a navegacao longa, mesmo segurando parado por mais de 5s.
+    val scrubStateRef = remember { arrayOfNulls<LongPressScrubState>(1) }
+    LaunchedEffect(lyricsOpen) {
         if (lyricsOpen) {
-            while (true) {
-                delay(200)
-                if (controlsVisible && System.currentTimeMillis() - lastTouchMs > 5000) {
-                    controlsVisible = false
-                }
+            controlsVisible = true
+            lastTouchMs = System.currentTimeMillis()
+        }
+    }
+    LaunchedEffect(lyricsOpen, screenActive, queueOpen) {
+        if (!lyricsOpen || !screenActive || queueOpen) return@LaunchedEffect
+        lastTouchMs = System.currentTimeMillis()
+        while (true) {
+            delay(200)
+            val holding = seekScrubbing || scrubStateRef[0]?.active == true
+            if (holding) {
+                lastTouchMs = System.currentTimeMillis()
+            } else if (controlsVisible &&
+                System.currentTimeMillis() - lastTouchMs > 5000
+            ) {
+                controlsVisible = false
             }
         }
     }
-    val controlsAlpha by animateFloatAsState(
+    val controlsAlphaState = animateFloatAsState(
         targetValue = if (controlsVisible) 1f else 0f,
         animationSpec = tween(420), label = "controles-letra"
     )
     // Ocultar e mostrar a interface do reprodutor com fade e leve
     // deslize, sem o corte seco de antes.
-    val interfaceAlpha by animateFloatAsState(
+    val interfaceAlphaState = animateFloatAsState(
         targetValue = if (interfaceVisible || lyricsOpen) 1f else 0f,
         animationSpec = tween(480), label = "interface-reprodutor"
     )
@@ -324,9 +506,10 @@ internal fun PlayerScreen(
     // juntos e o album volta com eles, mesma mola nos dois sentidos.
     val playerLandscape = LocalConfiguration.current.screenWidthDp >
         LocalConfiguration.current.screenHeightDp
-    val infoBottom by animateDpAsState(
+    val infoBottomState = animateDpAsState(
         // Oculto um pouco mais baixo, perto da margem sem colar nela,
-        // no retrato e no paisagem.
+        // no retrato e no paisagem. Lido so na camada grafica: a
+        // animacao nao refaz layout a cada quadro.
         targetValue = if (interfaceVisible || lyricsOpen) 158.dp
             else if (playerLandscape) 12.dp else 16.dp,
         animationSpec = spring(dampingRatio = 0.86f, stiffness = 210f),
@@ -343,6 +526,7 @@ internal fun PlayerScreen(
     // musica continua tocando durante o arrasto e so busca ao
     // soltar. Trocar de musica no meio descarta o gesto junto.
     val scrubState = remember(song.id) { LongPressScrubState() }
+    scrubStateRef[0] = scrubState
     val scrubDensity = LocalDensity.current.density
     // Minimizar arrastando para baixo, do topo ou da foto: o cartao
     // segue o dedo com a velocidade do gesto, encolhe, arredonda e
@@ -363,11 +547,18 @@ internal fun PlayerScreen(
     val scope = rememberCoroutineScope()
     var dragVelocity by remember { mutableStateOf(0f) }
     var lastDragTime by remember { mutableLongStateOf(0L) }
-    fun settleDrag() {
-        val velocity = dragVelocity
+    fun settleDrag(cancelled: Boolean = false) {
+        // Segurar parado antes de soltar zera a velocidade velha:
+        // sem isto, arrastar, segurar e soltar fechava pela
+        // velocidade de antes da pausa. Cancelamento nunca fecha,
+        // so volta por mola, diferente de soltar de verdade.
+        val heldMs = SystemClock.uptimeMillis() - lastDragTime
+        val velocity = if (cancelled || heldMs > 140L) 0f else dragVelocity
         dragVelocity = 0f
         scope.launch {
-            if (dragY.value > screenHeightPx * 0.24f || velocity > 1500f) {
+            if (!cancelled &&
+                (dragY.value > screenHeightPx * 0.24f || velocity > 1500f)
+            ) {
                 val job = launch {
                     dragY.animateTo(
                         screenHeightPx,
@@ -395,30 +586,33 @@ internal fun PlayerScreen(
             }
         }
     }
+    fun playerDragStart() {
+        dragVelocity = 0f
+        lastDragTime = 0L
+    }
+    fun playerDragBy(amount: Float, uptimeMs: Long) {
+        if (lastDragTime > 0L && uptimeMs > lastDragTime) {
+            val instant = amount / (uptimeMs - lastDragTime).toFloat() * 1000f
+            dragVelocity = dragVelocity * 0.65f + instant * 0.35f
+        }
+        lastDragTime = uptimeMs
+        scope.launch {
+            // Resistencia suave perto do topo: puxar para cima
+            // nao descola o cartao da tela.
+            val next = (dragY.value + amount).coerceAtLeast(0f)
+            dragY.snapTo(next)
+            onDragChange(next)
+        }
+    }
     fun Modifier.playerDrag(): Modifier = this.pointerInput(lyricsOpen, screenHeightPx) {
         detectVerticalDragGestures(
-            onDragStart = {
-                dragVelocity = 0f
-                lastDragTime = 0L
-            },
+            onDragStart = { playerDragStart() },
             onVerticalDrag = { change, amount ->
                 change.consume()
-                val now = change.uptimeMillis
-                if (lastDragTime > 0L && now > lastDragTime) {
-                    val instant = amount / (now - lastDragTime).toFloat() * 1000f
-                    dragVelocity = dragVelocity * 0.65f + instant * 0.35f
-                }
-                lastDragTime = now
-                scope.launch {
-                    // Resistencia suave perto do topo: puxar para cima
-                    // nao descola o cartao da tela.
-                    val next = (dragY.value + amount).coerceAtLeast(0f)
-                    dragY.snapTo(next)
-                    onDragChange(next)
-                }
+                playerDragBy(amount, change.uptimeMillis)
             },
             onDragEnd = { settleDrag() },
-            onDragCancel = { settleDrag() }
+            onDragCancel = { settleDrag(cancelled = true) }
         )
     }
 
@@ -446,7 +640,7 @@ internal fun PlayerScreen(
                     userTouched()
                     if (!lyricsOpen && !classicTheme) interfaceVisible = true
                 },
-                onSeek = { userTouched(); onSeek(it) }
+                onSeek = { userTouched(); seekTo(it) }
             )
             .graphicsLayer {
                 val offset = dragY.value + enterY.value
@@ -476,12 +670,22 @@ internal fun PlayerScreen(
                 song = song,
                 lyricsOpen = lyricsOpen,
                 queueOpen = queueOpen,
-                playing = pb.playing,
+                playing = pb.playing && screenActive && !queueOpen,
                 contrast = contrast
             )
         } else {
-        Box(modifier = Modifier.fillMaxSize().alpha(1f - lyricsBgAlpha)) {
-            GrooveArtistPhoto(allPhotos = photos, song = song, state = grooveState, active = pb.playing && !lyricsOpen)
+        // Letra totalmente aberta: a foto sai da composicao em vez
+        // de ficar composta invisivel atras do fundo da letra. Ao
+        // fechar, volta do mesmo ponto guardado na galeria.
+        if (lyricsBgAlpha < 0.99f) {
+            Box(modifier = Modifier.fillMaxSize().alpha(1f - lyricsBgAlpha)) {
+                GrooveArtistPhoto(
+                    allPhotos = photos, song = song, state = grooveState,
+                    identityKey = song.artistKey + "|" +
+                        normalize(song.albumArtist.ifBlank { song.artist }),
+                    active = pb.playing && !lyricsOpen && !queueOpen && screenActive
+                )
+            }
         }
         if (lyricsBgAlpha > 0.01f) {
             Box(modifier = Modifier.fillMaxSize().alpha(lyricsBgAlpha)) {
@@ -514,7 +718,10 @@ internal fun PlayerScreen(
             modifier = Modifier.fillMaxSize().statusBarsPadding()
         ) {
             Row(
-                modifier = Modifier.fillMaxWidth().alpha(controlsAlpha * if (classicTheme) 1f else interfaceAlpha)
+                modifier = Modifier.fillMaxWidth().graphicsLayer {
+                        alpha = controlsAlphaState.value *
+                            if (classicTheme) 1f else interfaceAlphaState.value
+                    }
                     .onSizeChanged { headerHeightPx = it.height }
                     .then(if (!controlsVisible) Modifier.tap { userTouched() } else Modifier)
                     .playerDrag()
@@ -575,7 +782,8 @@ internal fun PlayerScreen(
                 ) {
                     LineIcon(
                         if (favorite) LineIcons.heartFill else LineIcons.heart,
-                        Color.White, Modifier.size(23.dp), 1.7f
+                        if (favorite) Color(0xFFFF375F) else Color.White,
+                        Modifier.size(23.dp), 1.7f
                     )
                 }
                 }
@@ -620,10 +828,12 @@ internal fun PlayerScreen(
                 ) {
                     LyricsView(
                         song = song, pb = pb, contrast = contrast,
-                        onSeek = { userTouched(); onSeek(it) },
+                        onSeek = { userTouched(); seekTo(it) },
                         onUserTouch = { userTouched() },
                         onCloseLyrics = { userTouched(); onLyrics() },
-                        modifier = Modifier.fillMaxSize()
+                        modifier = Modifier.fillMaxSize(),
+                        interactive = lyricsOpen,
+                        active = lyricsOpen && !queueOpen && screenActive
                     )
                 }
             }
@@ -700,10 +910,7 @@ internal fun PlayerScreen(
                         animationSpec = spring(dampingRatio = 0.72f, stiffness = 210f),
                         label = "capa-classica"
                     )
-                    val coverRadius by animateDpAsState(
-                        targetValue = 12.dp,
-                        animationSpec = tween(550), label = "capa-raio"
-                    )
+                    val coverRadius = 12.dp
                     Box(
                         modifier = Modifier.size(coverSize)
                             .graphicsLayer { scaleX = coverScale; scaleY = coverScale }
@@ -730,7 +937,10 @@ internal fun PlayerScreen(
                     modifier = Modifier.fillMaxSize()
                         .playerDrag()
                         .tap { interfaceVisible = !interfaceVisible }
-                        .padding(start = 22.dp, end = 22.dp, top = 6.dp, bottom = infoBottom),
+                        .graphicsLayer {
+                            translationY = -(infoBottomState.value - 16.dp).toPx()
+                        }
+                        .padding(start = 22.dp, end = 22.dp, top = 6.dp, bottom = 16.dp),
                     contentAlignment = Alignment.BottomStart
                 ) {
                     // Artista e titulo ancorados no canto inferior
@@ -749,7 +959,15 @@ internal fun PlayerScreen(
                     var albumHeight by remember { mutableStateOf(36.dp) }
                     val infoDensity = LocalDensity.current
                     Box(modifier = Modifier.fillMaxWidth()) {
-                        Column(modifier = Modifier.padding(bottom = albumHeight * interfaceAlpha)) {
+                        Column(
+                            modifier = Modifier
+                                .graphicsLayer {
+                                    translationY = with(infoDensity) {
+                                        (albumHeight * (1f - interfaceAlphaState.value)).toPx()
+                                    }
+                                }
+                                .padding(bottom = albumHeight)
+                        ) {
                             Text(
                                 song.artist.uppercase(),
                                 color = Color.White.copy(alpha = 0.88f),
@@ -760,12 +978,15 @@ internal fun PlayerScreen(
                             Text(
                                 song.title,
                                 color = Color.White,
-                                fontSize = 54.sp,
-                                lineHeight = 62.sp,
+                                // Paisagem: titulo longo em 54 com tres
+                                // linhas invadia o topo; menor e com
+                                // duas linhas cabe sem mudar o retrato.
+                                fontSize = if (playerLandscape) 34.sp else 54.sp,
+                                lineHeight = if (playerLandscape) 40.sp else 62.sp,
                                 letterSpacing = (-1.7).sp,
                                 fontWeight = FontWeight.ExtraLight,
                                 fontFamily = EmeryFont,
-                                maxLines = 3,
+                                maxLines = if (playerLandscape) 2 else 3,
                                 overflow = TextOverflow.Ellipsis,
                                 // Alinha a primeira letra com artista e
                                 // album: o respiro lateral da fonte grande
@@ -779,7 +1000,7 @@ internal fun PlayerScreen(
                             color = Color.White.copy(alpha = 0.78f),
                             fontSize = 15.sp, fontWeight = FontWeight.Medium,
                             modifier = Modifier.align(Alignment.BottomStart)
-                                .alpha(interfaceAlpha)
+                                .graphicsLayer { alpha = interfaceAlphaState.value }
                                 .onSizeChanged { albumHeight = with(infoDensity) { it.height.toDp() } }
                                 .tap { if (interfaceVisible) onAlbum() }
                                 .padding(top = 10.dp, bottom = 4.dp)
@@ -810,6 +1031,8 @@ internal fun PlayerScreen(
                             awaitPointerEventScope {
                                 var downPos: Offset? = null
                                 var downTime = 0L
+                                var lastY = 0f
+                                var dragging = false
                                 while (true) {
                                     val event = awaitPointerEvent()
                                     val change = event.changes.firstOrNull() ?: continue
@@ -817,17 +1040,58 @@ internal fun PlayerScreen(
                                         change.pressed && !change.previousPressed -> {
                                             downPos = change.position
                                             downTime = change.uptimeMillis
+                                            lastY = change.position.y
+                                            dragging = false
+                                        }
+                                        change.pressed -> {
+                                            val start = downPos
+                                            if (start != null && !dragging &&
+                                                change.position.y - start.y >
+                                                    viewConfiguration.touchSlop
+                                            ) {
+                                                // Arrastar para baixo no vao
+                                                // dos controles minimiza,
+                                                // como no topo e na foto.
+                                                dragging = true
+                                                playerDragStart()
+                                                playerDragBy(
+                                                    change.position.y - start.y -
+                                                        viewConfiguration.touchSlop,
+                                                    change.uptimeMillis
+                                                )
+                                            } else if (dragging) {
+                                                playerDragBy(
+                                                    change.position.y - lastY,
+                                                    change.uptimeMillis
+                                                )
+                                            }
+                                            lastY = change.position.y
                                         }
                                         !change.pressed && change.previousPressed -> {
                                             val start = downPos
                                             downPos = null
-                                            if (start != null &&
-                                                (change.position - start).getDistance() <=
-                                                    viewConfiguration.touchSlop &&
-                                                change.uptimeMillis - downTime < 500
-                                            ) userTouched()
+                                            when {
+                                                dragging -> {
+                                                    dragging = false
+                                                    settleDrag(
+                                                        cancelled = event.type !=
+                                                            PointerEventType.Release
+                                                    )
+                                                }
+                                                start != null &&
+                                                    (change.position - start).getDistance() <=
+                                                        viewConfiguration.touchSlop &&
+                                                    change.uptimeMillis - downTime < 500 ->
+                                                    userTouched()
+                                            }
                                         }
-                                        !change.pressed -> downPos = null
+                                        !change.pressed -> {
+                                            downPos = null
+                                            if (dragging) {
+                                                dragging = false
+                                                settleDrag(cancelled = true)
+                                            }
+                                        }
                                     }
                                     event.changes.forEach { it.consume() }
                                 }
@@ -844,7 +1108,10 @@ internal fun PlayerScreen(
                     .fillMaxWidth(
                         if (classicTheme && playerLandscape && !lyricsOpen) 0.54f else 1f
                     )
-                    .alpha(controlsAlpha * if (classicTheme) 1f else interfaceAlpha)
+                    .graphicsLayer {
+                        alpha = controlsAlphaState.value *
+                            if (classicTheme) 1f else interfaceAlphaState.value
+                    }
                     .onSizeChanged { controlsHeightPx = it.height }
                     .then(if (!controlsVisible) Modifier.tap { userTouched() } else Modifier)
                     .navigationBarsPadding()
@@ -869,88 +1136,23 @@ internal fun PlayerScreen(
                         landscape = playerLandscape,
                         onTouch = { userTouched() },
                         onToggle = onToggle, onNext = onNext,
-                        onPrevious = onPrevious, onSeek = onSeek,
+                        onPrevious = onPrevious, onSeek = { seekTo(it) },
+                        seekDisplay = seekDisplay,
+                        onScrubbing = { seekScrubbing = it },
                         onFavorite = onFavorite, onMore = onMore,
                         onLyrics = onLyrics, onQueue = onQueue,
                         onArtist = onArtist, onAlbum = onAlbum
                     )
                 } else {
-                var seeking by remember(song.id) { mutableStateOf<Float?>(null) }
-                val controlsNow by rememberUpdatedState(controlsVisible)
-                var showTotal by remember(song.id) { mutableStateOf(true) }
-                val durationMs = if (pb.durationMs > 0) pb.durationMs else song.durationMs
-                val progress = seeking ?: if (durationMs > 0) {
-                    (pb.positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
-                } else 0f
-                // Barra do Groove: o preenchido pega a cor dominante da
-                // capa, translucido sobre a foto, bolinha da mesma cor
-                // com anel branco fino, crescendo ao arrastar. Um gesto
-                // so para toque e arrasto.
-                Box(
-                    modifier = Modifier.fillMaxWidth().height(26.dp)
-                        .pointerInput(durationMs) {
-                            // Sem controlsVisible na chave: ocultar no meio
-                            // do arrasto reiniciava o gesto e prendia o
-                            // seeking, congelando barra e tempos.
-                            awaitPointerEventScope {
-                                while (true) {
-                                    val down = awaitPointerEvent().changes
-                                        .firstOrNull { it.pressed } ?: continue
-                                    val wasVisible = controlsNow
-                                    userTouched()
-                                    if (!wasVisible) continue
-                                    seeking = (down.position.x / size.width).coerceIn(0f, 1f)
-                                    var change = down
-                                    try {
-                                        while (change.pressed) {
-                                            val event = awaitPointerEvent()
-                                            change = event.changes.firstOrNull { it.id == down.id } ?: break
-                                            seeking = (change.position.x / size.width).coerceIn(0f, 1f)
-                                            userTouched()
-                                            change.consume()
-                                        }
-                                        if (durationMs > 0) {
-                                            seeking?.let { onSeek((it * durationMs).toLong()) }
-                                        }
-                                    } finally {
-                                        seeking = null
-                                    }
-                                }
-                            }
-                        },
-                    contentAlignment = Alignment.CenterStart
-                ) {
-                    Box(modifier = Modifier.fillMaxWidth().height(3.dp).clip(RoundedCornerShape(999.dp)).background(Color.White.copy(alpha = 0.28f)))
-                    Box(modifier = Modifier.fillMaxWidth(progress).height(3.dp).clip(RoundedCornerShape(999.dp)).background(TintState.accent.copy(alpha = 0.92f)))
-                    Box(
-                        modifier = Modifier.fillMaxWidth(progress).height(16.dp),
-                        contentAlignment = Alignment.CenterEnd
-                    ) {
-                        val thumb by animateDpAsState(
-                            if (seeking != null) 16.dp else 12.dp,
-                            spring(dampingRatio = 0.8f, stiffness = 420f), label = "bolinha-groove"
-                        )
-                        Box(
-                            modifier = Modifier.size(thumb).clip(CircleShape)
-                                .background(TintState.accent)
-                                .border(2.dp, Color.White.copy(alpha = 0.92f), CircleShape)
-                        )
-                    }
-                }
-                Row(modifier = Modifier.fillMaxWidth()) {
-                    Text(formatDuration((progress * durationMs).toLong()), color = Color.White.copy(alpha = 0.78f), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                    Spacer(Modifier.weight(1f))
-                    // Padrao e a minutagem total. Toque alterna total e restante,
-                    // sem ocultar controles: o toque fica na minutagem.
-                    Text(
-                        if (showTotal) formatDuration(durationMs)
-                        else "-" + formatDuration((durationMs - progress * durationMs).toLong().coerceAtLeast(0)),
-                        color = Color.White.copy(alpha = 0.78f), fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.tap(enabled = controlsVisible && interfaceVisible) {
-                            userTouched(); showTotal = !showTotal
-                        }.padding(start = 12.dp, top = 4.dp, bottom = 4.dp)
-                    )
-                }
+                ModernSeekBar(
+                    song = song, pb = pb,
+                    display = seekDisplay,
+                    controlsVisible = controlsVisible,
+                    interfaceVisible = interfaceVisible,
+                    onTouch = { userTouched() },
+                    onScrubbing = { seekScrubbing = it },
+                    onSeek = { seekTo(it) }
+                )
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -989,7 +1191,13 @@ internal fun PlayerScreen(
         // Interface oculta: so a foto, artista e titulo na base.
         // Toque em qualquer lugar traz controles e album de volta.
         if (!interfaceVisible && !lyricsOpen && !classicTheme) {
-            Box(modifier = Modifier.fillMaxSize().tap { interfaceVisible = true })
+            // Escudo da interface oculta: toque mostra, arrastar
+            // para baixo minimiza como no resto da foto.
+            Box(
+                modifier = Modifier.fillMaxSize()
+                    .playerDrag()
+                    .tap { interfaceVisible = true }
+            )
         }
         // Faixas de toque com a letra aberta e os controles
         // ocultos, por cima de tudo: em cima a altura do cabecalho,
@@ -1034,6 +1242,8 @@ internal fun PlayerScreen(
                         awaitPointerEventScope {
                             var downPos: Offset? = null
                             var downTime = 0L
+                            var lastY = 0f
+                            var dragging = false
                             while (true) {
                                 val event = awaitPointerEvent(
                                     androidx.compose.ui.input.pointer.PointerEventPass.Initial
@@ -1044,17 +1254,58 @@ internal fun PlayerScreen(
                                     change.pressed && !change.previousPressed -> {
                                         downPos = change.position
                                         downTime = change.uptimeMillis
+                                        lastY = change.position.y
+                                        dragging = false
+                                    }
+                                    change.pressed -> {
+                                        val start = downPos
+                                        if (start != null && !dragging &&
+                                            change.position.y - start.y >
+                                                viewConfiguration.touchSlop
+                                        ) {
+                                            // Interface oculta: arrastar
+                                            // para baixo aqui minimiza,
+                                            // sem mostrar os controles.
+                                            dragging = true
+                                            playerDragStart()
+                                            playerDragBy(
+                                                change.position.y - start.y -
+                                                    viewConfiguration.touchSlop,
+                                                change.uptimeMillis
+                                            )
+                                        } else if (dragging) {
+                                            playerDragBy(
+                                                change.position.y - lastY,
+                                                change.uptimeMillis
+                                            )
+                                        }
+                                        lastY = change.position.y
                                     }
                                     !change.pressed && change.previousPressed -> {
                                         val start = downPos
                                         downPos = null
-                                        if (start != null &&
-                                            (change.position - start).getDistance() <=
-                                                viewConfiguration.touchSlop &&
-                                            change.uptimeMillis - downTime < 500
-                                        ) userTouched()
+                                        when {
+                                            dragging -> {
+                                                dragging = false
+                                                settleDrag(
+                                                    cancelled = event.type !=
+                                                        PointerEventType.Release
+                                                )
+                                            }
+                                            start != null &&
+                                                (change.position - start).getDistance() <=
+                                                    viewConfiguration.touchSlop &&
+                                                change.uptimeMillis - downTime < 500 ->
+                                                userTouched()
+                                        }
                                     }
-                                    !change.pressed -> downPos = null
+                                    !change.pressed -> {
+                                        downPos = null
+                                        if (dragging) {
+                                            dragging = false
+                                            settleDrag(cancelled = true)
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -1111,8 +1362,14 @@ internal class GrooveLayer(
     val index: Int,
     val bornAt: Long,
     val initial: Boolean,
-    startS: Float
+    startS: Float,
+    // Impressao e proporcao calculadas fora da thread principal e
+    // guardadas na camada: o relogio nao faz stat nem decode por
+    // quadro para saber a geometria da foto.
+    var fingerprint: LongArray? = null,
+    aspect: Float = 0f
 ) {
+    var aspect: Float = aspect
     // s = fracao do percurso: 0 no inicio, 1 ao encostar no limite.
     // Lido so dentro da camada grafica, entao escrever a cada quadro
     // nao recompoe a tela.
@@ -1123,11 +1380,6 @@ internal class GrooveLayer(
     var directionSign by mutableFloatStateOf(1f)
     // Tempo do fade de entrada; a primeira foto ja nasce visivel.
     var fadeT by mutableFloatStateOf(if (initial) 1.8f else 0f)
-    // Impressao da imagem que esta na tela, guardada no nascimento
-    // da camada: se a lista atualizar e reordenar os arquivos, a
-    // proxima foto continua sendo outra imagem de verdade, nunca
-    // a mesma repetida na transicao.
-    val fingerprint: LongArray? = photoFingerprint(file)
 }
 
 /** Galeria guardada fora do reprodutor: minimizar e voltar pelo
@@ -1135,6 +1387,9 @@ internal class GrooveLayer(
  *  do movimento. Troca de musica, mesmo minimizado, comeca limpa
  *  com o artista novo. */
 internal class GrooveGalleryState {
+    // Chave de identidade, nao so o nome: artista normalizado mais
+    // artista do album, e a restauracao ainda confere se a foto
+    // guardada esta na lista validada atual.
     var artist: String = ""
     var layers by mutableStateOf<List<GrooveLayer>>(emptyList())
     var cycle by mutableStateOf(0)
@@ -1167,93 +1422,147 @@ internal fun grooveGeometry(widthPx: Float, heightPx: Float, aspect: Float): Gro
     return GrooveGeometry(displayW, displayH, axisX, baseScale, overflow, speed, fadeDist, travel)
 }
 
-@Composable
-internal fun GrooveArtistPhoto(allPhotos: List<File>, song: Song, state: GrooveGalleryState, active: Boolean) {
-    val context = LocalContext.current
-    val photos = remember(allPhotos.map { "${it.absolutePath}|${it.length()}|${it.lastModified()}" }) {
-        photosForRotation(allPhotos)
+internal class GroovePhotoData(
+    val photos: List<File>,
+    val fingerprints: Map<String, LongArray?>,
+    val aspects: Map<String, Float>
+)
+
+/** Tamanho de decode da foto por faixa de tela: tela menor nao
+ *  decodifica 2560 a toa, e a faixa nao muda ao girar. */
+internal fun photoDecodeSize(widthPx: Float, heightPx: Float): Int {
+    val longest = maxOf(widthPx, heightPx)
+    return when {
+        longest <= 1280f -> 1280
+        longest <= 1600f -> 1600
+        longest <= 2048f -> 2048
+        else -> 2560
     }
+}
+
+@Composable
+internal fun GrooveArtistPhoto(
+    allPhotos: List<File>,
+    song: Song,
+    state: GrooveGalleryState,
+    active: Boolean,
+    identityKey: String = song.artistKey
+) {
+    val context = LocalContext.current
+    val density = LocalDensity.current
+    val configuration = LocalConfiguration.current
+    val decodeSize = photoDecodeSize(
+        with(density) { configuration.screenWidthDp.dp.toPx() },
+        with(density) { configuration.screenHeightDp.dp.toPx() }
+    )
+    // Rotacao, impressoes e proporcoes fora da thread principal:
+    // antes a composicao fazia stat, decode de impressao e leitura
+    // de proporcao na thread principal a cada lista nova.
+    val photoData by produceState<GroovePhotoData?>(
+        null, allPhotos, identityKey
+    ) {
+        value = if (allPhotos.isEmpty()) {
+            GroovePhotoData(emptyList(), emptyMap(), emptyMap())
+        } else withContext(Dispatchers.IO) {
+            val rotation = photosForRotation(allPhotos)
+            GroovePhotoData(
+                photos = rotation,
+                fingerprints = rotation.associate {
+                    it.absolutePath to photoFingerprint(it)
+                },
+                aspects = rotation.associate {
+                    it.absolutePath to photoAspect(it).coerceAtLeast(0.2f)
+                }
+            )
+        }
+    }
+    val photos = photoData?.photos ?: emptyList()
     // Estado guardado fora do reprodutor: minimizar e voltar pelo
     // mini na mesma musica restaura foto atual, ciclo, fade e o
-    // ponto exato do movimento, sem voltar a primeira imagem.
-    // Troca de musica comeca limpa, com a primeira camada ja na
-    // composicao e a foto do artista novo, sem vazar a anterior.
-    remember(song.artist) {
-        // Mesmo artista, mesma galeria continua, inclusive troca de
-        // faixa dele e reabertura pelo mini. Artista novo comeca
-        // limpo, sem vazar a foto anterior.
-        val restored = state.artist == song.artist &&
-            state.layers.isNotEmpty() && state.layers.all { it.file.exists() }
-        if (!restored) {
-            state.artist = song.artist
+    // ponto exato do movimento. Identidade nova comeca limpa, sem
+    // vazar a foto anterior nem por um quadro.
+    remember(identityKey) {
+        if (state.artist != identityKey) {
+            state.artist = identityKey
             state.cycle = 0
             state.fading = false
-            state.layers = if (photos.isEmpty()) emptyList()
-                else listOf(GrooveLayer(photos[0], 0, System.currentTimeMillis(), initial = true, startS = 0.1f))
+            state.layers = emptyList()
         }
         true
     }
-    // Proxima foto de verdade diferente da que esta na tela:
-    // varre a lista a partir da atual, inclusive na virada do
-    // ciclo, pulando arquivo igual e imagem igual de outra fonte.
-    // Lista atualizada e reordenada no meio da musica nao faz a
-    // transicao voltar para a mesma imagem.
+    fun layerFor(file: File, index: Int, initial: Boolean, startS: Float): GrooveLayer =
+        GrooveLayer(
+            file, index, System.currentTimeMillis(), initial, startS,
+            fingerprint = photoData?.fingerprints?.get(file.absolutePath),
+            aspect = photoData?.aspects?.get(file.absolutePath) ?: 0f
+        )
+    val latestPhotos by rememberUpdatedState(photos)
+    val latestPhotoData by rememberUpdatedState(photoData)
+    // Proxima foto de verdade diferente da que esta na tela, pelas
+    // impressoes ja calculadas em IO.
     fun nextPhotoIndex(list: List<File>, current: GrooveLayer): Int? {
         if (list.isEmpty()) return null
+        val fingerprints = latestPhotoData?.fingerprints ?: emptyMap()
         val currentIndex = list.indexOfFirst { it.absolutePath == current.file.absolutePath }
         for (offset in 1..list.size) {
             val index = (currentIndex + offset).mod(list.size)
             val candidate = list[index]
             if (candidate.absolutePath != current.file.absolutePath &&
-                !samePhotoFingerprint(photoFingerprint(candidate), current.fingerprint)
+                !samePhotoFingerprint(
+                    fingerprints[candidate.absolutePath], current.fingerprint
+                )
             ) return index
         }
         return null
     }
-    // A lista pode crescer quando a busca termina (cache parcial
-    // virando galeria completa) sem reiniciar a foto atual: a lista
-    // nova entra na proxima troca, lida pelo estado atualizado.
-    val latestPhotos by rememberUpdatedState(photos)
     fun prefetch(file: File) {
         try {
             Coil.imageLoader(context).enqueue(
                 ImageRequest.Builder(context)
                     .data(file)
-                    .size(2560, 2560)
-                    .memoryCacheKey("$file@2560")
-                    .diskCacheKey("$file@2560")
+                    .size(decodeSize, decodeSize)
+                    .memoryCacheKey("$file@$decodeSize")
+                    .diskCacheKey("$file@$decodeSize")
                     .build()
             )
         } catch (_: Exception) {}
     }
-    // Proxima diferente calculada so quando lista ou camada muda,
-    // nunca a cada quadro do movimento.
     val currentLayer = state.layers.lastOrNull()
-    val nextIndex = remember(
-        photos.map { "${it.absolutePath}|${it.length()}|${it.lastModified()}" },
-        currentLayer?.file?.absolutePath,
-        currentLayer?.fingerprint
-    ) { currentLayer?.let { nextPhotoIndex(photos, it) } }
+    val nextIndex = remember(photoData, currentLayer?.file?.absolutePath) {
+        currentLayer?.let { nextPhotoIndex(photos, it) }
+    }
     val latestNextIndex by rememberUpdatedState(nextIndex)
-    LaunchedEffect(song.artist, photos.isEmpty()) {
-        if (photos.isEmpty()) {
-            state.layers = emptyList()
-            state.fading = false
+    LaunchedEffect(identityKey, photoData) {
+        val data = photoData ?: return@LaunchedEffect
+        if (state.artist != identityKey) return@LaunchedEffect
+        if (data.photos.isEmpty()) {
+            if (allPhotos.isEmpty()) {
+                state.layers = emptyList()
+                state.fading = false
+            }
             return@LaunchedEffect
         }
-        if (state.layers.isEmpty()) {
-            // Primeira foto ja no inicio do percurso, sem fade,
-            // como na previa (s = 0,1, sentido -1).
+        // Foto restaurada so fica se estiver na lista validada
+        // atual: chave so pelo nome restaurava foto de homonimo ou
+        // de lista velha que a busca nova ja descartou.
+        val validPaths = data.photos.map { it.absolutePath }.toSet()
+        val restoredValid = state.layers.isNotEmpty() &&
+            state.layers.all { it.file.absolutePath in validPaths }
+        if (!restoredValid) {
             state.cycle = 0
             state.fading = false
-            state.layers = listOf(
-                GrooveLayer(photos[0], 0, System.currentTimeMillis(), initial = true, startS = 0.1f)
-            )
+            state.layers = listOf(layerFor(data.photos[0], 0, true, 0.1f))
+        } else {
+            state.layers.forEach { layer ->
+                if (layer.aspect <= 0f) {
+                    layer.aspect = data.aspects[layer.file.absolutePath] ?: 0f
+                }
+                if (layer.fingerprint == null) {
+                    layer.fingerprint = data.fingerprints[layer.file.absolutePath]
+                }
+            }
         }
-        // Proxima foto diferente decodificada antes da troca,
-        // inclusive quando a primeira camada ja nasceu na composicao
-        // ou foi restaurada ao reabrir pelo mini.
-        nextIndex?.let { prefetch(photos[it]) }
+        nextIndex?.let { if (it in data.photos.indices) prefetch(data.photos[it]) }
     }
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val widthPx = with(LocalDensity.current) { maxWidth.toPx() }
@@ -1267,7 +1576,7 @@ internal fun GrooveArtistPhoto(allPhotos: List<File>, song: Song, state: GrooveG
         // ou com a letra aberta, nenhum quadro e pedido e a foto
         // congela no ponto exato, continuando de onde estava ao
         // voltar, sem salto de tempo (dt recomeca em zero).
-        LaunchedEffect(song.artist, active) {
+        LaunchedEffect(identityKey, active) {
             if (!active) return@LaunchedEffect
             var lastNow = -1L
             var lastAxisX: Boolean? = null
@@ -1297,7 +1606,8 @@ internal fun GrooveArtistPhoto(allPhotos: List<File>, song: Song, state: GrooveG
                     val single = state.layers.size == 1 && latestNextIndex == null
                     for (layer in state.layers) {
                         val g = grooveGeometry(
-                            w, h, photoAspect(layer.file).coerceAtLeast(0.2f)
+                            w, h,
+                            if (layer.aspect > 0f) layer.aspect else 1.78f
                         )
                         if (single) {
                             // Uma foto so: vai e volta desacelerando
@@ -1339,12 +1649,15 @@ internal fun GrooveArtistPhoto(allPhotos: List<File>, song: Song, state: GrooveG
                         if (nextIndex != null && nextIndex in list.indices) {
                             state.cycle += 1
                             val nextFile = list[nextIndex]
-                            val g = grooveGeometry(
-                                w, h, photoAspect(nextFile).coerceAtLeast(0.2f)
-                            )
+                            val nextAspect = latestPhotoData?.aspects
+                                ?.get(nextFile.absolutePath) ?: 1.78f
+                            val g = grooveGeometry(w, h, nextAspect)
                             val incoming = GrooveLayer(
                                 nextFile, state.cycle, System.currentTimeMillis(),
-                                initial = false, startS = -g.fadeDist / g.travel
+                                initial = false, startS = -g.fadeDist / g.travel,
+                                fingerprint = latestPhotoData?.fingerprints
+                                    ?.get(nextFile.absolutePath),
+                                aspect = nextAspect
                             )
                             state.layers = listOf(current, incoming)
                             state.fading = true
@@ -1393,7 +1706,7 @@ internal fun GrooveArtistPhoto(allPhotos: List<File>, song: Song, state: GrooveG
         for ((index, layer) in state.layers.withIndex()) {
             // Identidade pela camada, nao pela posicao na lista: quando
             // a que sai some, a que entrou nao renasce do zero.
-            key(song.artist, layer.index, layer.file.absolutePath) {
+            key(identityKey, layer.index, layer.file.absolutePath) {
                 GrooveLayerPhoto(
                     layer = layer,
                     // Durante a troca, a que sai le o fade da que
@@ -1402,6 +1715,7 @@ internal fun GrooveArtistPhoto(allPhotos: List<File>, song: Song, state: GrooveG
                         state.layers.last() else null,
                     widthPx = widthPx,
                     heightPx = heightPx,
+                    decodeSize = decodeSize,
                     description = song.artist
                 )
             }
@@ -1409,15 +1723,18 @@ internal fun GrooveArtistPhoto(allPhotos: List<File>, song: Song, state: GrooveG
     }
 }
 
+private val grooveBlurCache = mutableMapOf<Int, BlurEffect>()
+
 @Composable
 internal fun androidx.compose.foundation.layout.BoxScope.GrooveLayerPhoto(
     layer: GrooveLayer,
     fadePartner: GrooveLayer?,
     widthPx: Float,
     heightPx: Float,
+    decodeSize: Int,
     description: String
 ) {
-    val aspect = remember(layer.file) { photoAspect(layer.file).coerceAtLeast(0.2f) }
+    val aspect = if (layer.aspect > 0f) layer.aspect else 1.78f
     val geometry = grooveGeometry(widthPx, heightPx, aspect)
     val direction = if (layer.index % 2 == 0) -1f else 1f
     val density = LocalDensity.current
@@ -1454,14 +1771,22 @@ internal fun androidx.compose.foundation.layout.BoxScope.GrooveLayerPhoto(
             // existe e a troca segue so no fade, como ja era.
             // TileMode.Clamp segura a borda da foto em vez de
             // vazar transparencia, sem faixa na borda da tela.
-            renderEffect = if (blurDp > 0.05f && Build.VERSION.SDK_INT >= 31) {
-                val radius = blurDp * blurPxPerDp
-                BlurEffect(radius, radius, TileMode.Clamp)
+            // Raio quantizado em passos de meio dp e efeito
+            // reaproveitado: criar BlurEffect novo a cada quadro
+            // das duas fotos era o custo da transicao.
+            val radiusKey = (blurDp * 2f).roundToInt()
+            renderEffect = if (radiusKey > 0 && Build.VERSION.SDK_INT >= 31) {
+                grooveBlurCache.getOrPut(
+                    radiusKey * 1000 + (blurPxPerDp * 100f).roundToInt()
+                ) {
+                    val radius = radiusKey / 2f * blurPxPerDp
+                    BlurEffect(radius, radius, TileMode.Clamp)
+                }
             } else null
         }
     ) {
         SizedImage(
-            layer.file, 2560,
+            layer.file, decodeSize,
             Modifier
                 // Sangria de 4px nos dois eixos: a geometria ja
                 // cobre a tela inteira, mas arredondamento de dp
@@ -1674,7 +1999,7 @@ internal fun ClassicAlbumBackground(
     // Intensidade por estado, equilibrada no aparelho: a letra
     // continua mais viva que o player, mas sem brigar com o texto;
     // a fila fica no meio do caminho e tudo desliza em 1,1 segundo.
-    val satExtra by animateFloatAsState(
+    val satExtraState = animateFloatAsState(
         targetValue = when {
             lyricsOpen -> 1.08f
             queueOpen -> 1.04f
@@ -1682,7 +2007,7 @@ internal fun ClassicAlbumBackground(
         },
         animationSpec = tween(1100), label = "fundo-saturacao"
     )
-    val brightness by animateFloatAsState(
+    val brightnessState = animateFloatAsState(
         targetValue = when {
             lyricsOpen -> 0.94f
             queueOpen -> 0.91f
@@ -1690,7 +2015,7 @@ internal fun ClassicAlbumBackground(
         },
         animationSpec = tween(1100), label = "fundo-brilho"
     )
-    val contrastValue by animateFloatAsState(
+    val contrastValueState = animateFloatAsState(
         targetValue = when {
             lyricsOpen -> 1.09f
             queueOpen -> 1.08f
@@ -1698,7 +2023,7 @@ internal fun ClassicAlbumBackground(
         },
         animationSpec = tween(1100), label = "fundo-contraste"
     )
-    val veilOpacity by animateFloatAsState(
+    val veilOpacityState = animateFloatAsState(
         targetValue = (when {
             lyricsOpen -> 0.48f
             queueOpen -> 0.52f
@@ -1712,7 +2037,7 @@ internal fun ClassicAlbumBackground(
     // ficar fora da tela. Aqui o bitmap ja nasce pre-desfocado,
     // entao o raio da cena e um pouco menor e o resultado e o
     // mesmo: nenhuma forma geometrica reconhecivel, so nevoa.
-    val sceneBlur by animateFloatAsState(
+    val sceneBlurState = animateFloatAsState(
         targetValue = when {
             lyricsOpen -> 52f
             queueOpen -> 56f
@@ -1720,6 +2045,21 @@ internal fun ClassicAlbumBackground(
         },
         animationSpec = tween(1100), label = "fundo-desfoque"
     )
+    // Matriz e raio quantizados: a transicao de 1,1s nao recompõe
+    // a cena a cada quadro so para ajustar cor e blur em passos
+    // invisiveis. O veu anda na camada grafica.
+    val satExtra by remember {
+        derivedStateOf { (satExtraState.value * 50f).roundToInt() / 50f }
+    }
+    val brightness by remember {
+        derivedStateOf { (brightnessState.value * 50f).roundToInt() / 50f }
+    }
+    val contrastValue by remember {
+        derivedStateOf { (contrastValueState.value * 50f).roundToInt() / 50f }
+    }
+    val sceneBlur by remember {
+        derivedStateOf { (sceneBlurState.value / 2f).roundToInt() * 2f }
+    }
     val copies = remember {
         listOf(
             ClassicBgCopy(1.25f, 0.52f, 0.507f, 349f, 0f, 0f, 0f, 242f, 349f, 61f, 71f, 0.85f),
@@ -1741,11 +2081,19 @@ internal fun ClassicAlbumBackground(
                   // inset de menos 22 por cento da previa: o
                   // desfoque do conjunto dissolve as copias
                   // quadradas e a franja transparente fica fora.
+                  // Cena montada em um quarto do tamanho e ampliada
+                  // por escala depois do blur: o desfoque forte
+                  // renderiza numa superficie bem menor e o visual
+                  // final e o mesmo, nevoa de cor sem forma.
                   Box(
                       modifier = Modifier
-                          .requiredSize(maxWidth * 1.44f, maxHeight * 1.44f)
+                          .requiredSize(maxWidth * 0.36f, maxHeight * 0.36f)
                           .offset(x = -maxWidth * 0.22f, y = -maxHeight * 0.22f)
-                          .blur(sceneBlur.dp)
+                          .graphicsLayer {
+                              scaleX = 4f; scaleY = 4f
+                              transformOrigin = TransformOrigin(0f, 0f)
+                          }
+                          .blur((sceneBlur / 4f).dp)
                   ) {
                     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                     val density = LocalDensity.current
@@ -1847,7 +2195,9 @@ internal fun ClassicAlbumBackground(
         // Veu para leitura: fechado no player, aberto na letra,
         // sem apagar a cor.
         Box(
-            modifier = Modifier.fillMaxSize().alpha(veilOpacity).background(
+            modifier = Modifier.fillMaxSize()
+                .graphicsLayer { alpha = veilOpacityState.value }
+                .background(
                 Brush.verticalGradient(
                     0f to Color.Black.copy(alpha = 0.30f),
                     0.52f to Color.Black.copy(alpha = 0.38f),
@@ -1943,6 +2293,83 @@ internal fun ClassicSkip(next: Boolean, modifier: Modifier = Modifier) {
     }
 }
 
+/** Barra do moderno isolada: so ela le a posicao a cada amostra,
+ *  o resto dos controles nao recompoe junto. */
+@Composable
+internal fun ModernSeekBar(
+    song: Song,
+    pb: PlaybackState,
+    display: SeekDisplayState,
+    controlsVisible: Boolean,
+    interfaceVisible: Boolean,
+    onTouch: () -> Unit,
+    onScrubbing: (Boolean) -> Unit,
+    onSeek: (Long) -> Unit
+) {
+    var seeking by remember { mutableStateOf<Float?>(null) }
+    val durationMs = if (song.durationMs > 0) song.durationMs else pb.durationMs
+    val positionMs = pb.positionMs
+    LaunchedEffect(positionMs) {
+        val target = display.optimistic
+        if (target != null && target != 0L && abs(positionMs - target) <= 1200L) {
+            display.optimistic = null
+        }
+    }
+    val shownMs = display.optimistic ?: positionMs
+    val progress = seeking ?: if (durationMs > 0) {
+        (shownMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+    } else 0f
+    // Barra do Groove: o preenchido pega a cor dominante da capa,
+    // translucido sobre a foto, bolinha da mesma cor com anel
+    // branco fino, crescendo ao arrastar por escala na camada.
+    Box(
+        modifier = Modifier.fillMaxWidth().height(26.dp)
+            .seekGesture(
+                canSeek = { controlsVisible },
+                onTouch = onTouch,
+                onScrubbing = onScrubbing,
+                onSeeking = { seeking = it },
+                onCommit = { fraction ->
+                    if (durationMs > 0) onSeek((fraction * durationMs).toLong())
+                }
+            ),
+        contentAlignment = Alignment.CenterStart
+    ) {
+        Box(modifier = Modifier.fillMaxWidth().height(3.dp).clip(RoundedCornerShape(999.dp)).background(Color.White.copy(alpha = 0.28f)))
+        Box(modifier = Modifier.fillMaxWidth(progress).height(3.dp).clip(RoundedCornerShape(999.dp)).background(TintState.accent.copy(alpha = 0.92f)))
+        Box(
+            modifier = Modifier.fillMaxWidth(progress).height(16.dp),
+            contentAlignment = Alignment.CenterEnd
+        ) {
+            val thumbScale by animateFloatAsState(
+                if (seeking != null) 1f else 0.75f,
+                spring(dampingRatio = 0.8f, stiffness = 420f), label = "bolinha-groove"
+            )
+            Box(
+                modifier = Modifier.size(16.dp)
+                    .graphicsLayer { scaleX = thumbScale; scaleY = thumbScale }
+                    .clip(CircleShape)
+                    .background(TintState.accent)
+                    .border(2.dp, Color.White.copy(alpha = 0.92f), CircleShape)
+            )
+        }
+    }
+    Row(modifier = Modifier.fillMaxWidth()) {
+        Text(formatDuration((progress * durationMs).toLong()), color = Color.White.copy(alpha = 0.78f), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+        Spacer(Modifier.weight(1f))
+        // Padrao e a minutagem total. Toque alterna total e restante,
+        // sem ocultar controles: o toque fica na minutagem.
+        Text(
+            if (display.showTotal) formatDuration(durationMs)
+            else "-" + formatDuration((durationMs - progress * durationMs).toLong().coerceAtLeast(0)),
+            color = Color.White.copy(alpha = 0.78f), fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.tap(enabled = controlsVisible && interfaceVisible) {
+                onTouch(); display.showTotal = !display.showTotal
+            }.padding(start = 12.dp, top = 4.dp, bottom = 4.dp)
+        )
+    }
+}
+
 /**
  * Progresso do classico: trilha fina de 5dp que engrossa para
  * 10dp ao arrastar, bolinha de 20dp so ao arrastar, tempos de
@@ -1956,18 +2383,27 @@ internal fun ClassicSeekBar(
     pb: PlaybackState,
     controlsVisible: Boolean,
     onTouch: () -> Unit,
-    onSeek: (Long) -> Unit
+    onSeek: (Long) -> Unit,
+    display: SeekDisplayState,
+    onScrubbing: (Boolean) -> Unit = {}
 ) {
-    var seeking by remember(song.id) { mutableStateOf<Float?>(null) }
-    val controlsNow by rememberUpdatedState(controlsVisible)
-    var showTotal by remember(song.id) { mutableStateOf(true) }
-    val durationMs = if (pb.durationMs > 0) pb.durationMs else song.durationMs
+    var seeking by remember { mutableStateOf<Float?>(null) }
+    val durationMs = if (song.durationMs > 0) song.durationMs else pb.durationMs
+    val positionMs = pb.positionMs
+    LaunchedEffect(positionMs) {
+        val target = display.optimistic
+        if (target != null && target != 0L && abs(positionMs - target) <= 1200L) {
+            display.optimistic = null
+        }
+    }
+    val shownMs = display.optimistic ?: positionMs
     val progress = seeking ?: if (durationMs > 0) {
-        (pb.positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+        (shownMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
     } else 0f
     val scrubbing = seeking != null
-    val trackHeight by animateDpAsState(
-        if (scrubbing) 10.dp else 5.dp,
+    // Trilha engrossa por escala na camada, sem relayout por quadro.
+    val trackScale by animateFloatAsState(
+        if (scrubbing) 1f else 0.5f,
         spring(dampingRatio = 0.85f, stiffness = 420f), label = "trilha-classica"
     )
     val thumbAlpha by animateFloatAsState(
@@ -1980,42 +2416,26 @@ internal fun ClassicSeekBar(
     )
     Box(
         modifier = Modifier.fillMaxWidth().height(28.dp)
-            .pointerInput(durationMs) {
-                awaitPointerEventScope {
-                    while (true) {
-                        val down = awaitPointerEvent().changes
-                            .firstOrNull { it.pressed } ?: continue
-                        val wasVisible = controlsNow
-                        onTouch()
-                        if (!wasVisible) continue
-                        seeking = (down.position.x / size.width).coerceIn(0f, 1f)
-                        var change = down
-                        try {
-                            while (change.pressed) {
-                                val event = awaitPointerEvent()
-                                change = event.changes.firstOrNull { it.id == down.id } ?: break
-                                seeking = (change.position.x / size.width).coerceIn(0f, 1f)
-                                onTouch()
-                                change.consume()
-                            }
-                            if (durationMs > 0) {
-                                seeking?.let { onSeek((it * durationMs).toLong()) }
-                            }
-                        } finally {
-                            seeking = null
-                        }
-                    }
+            .seekGesture(
+                canSeek = { controlsVisible },
+                onTouch = onTouch,
+                onScrubbing = onScrubbing,
+                onSeeking = { seeking = it },
+                onCommit = { fraction ->
+                    if (durationMs > 0) onSeek((fraction * durationMs).toLong())
                 }
-            },
+            ),
         contentAlignment = Alignment.CenterStart
     ) {
         Box(
-            modifier = Modifier.fillMaxWidth().height(trackHeight)
+            modifier = Modifier.fillMaxWidth().height(10.dp)
+                .graphicsLayer { scaleY = trackScale }
                 .clip(RoundedCornerShape(999.dp))
                 .background(Color.White.copy(alpha = 0.28f))
         )
         Box(
-            modifier = Modifier.fillMaxWidth(progress).height(trackHeight)
+            modifier = Modifier.fillMaxWidth(progress).height(10.dp)
+                .graphicsLayer { scaleY = trackScale }
                 .clip(RoundedCornerShape(999.dp))
                 .background(Color.White.copy(alpha = 0.96f))
         )
@@ -2050,12 +2470,12 @@ internal fun ClassicSeekBar(
         )
         Spacer(Modifier.weight(1f))
         Text(
-            if (showTotal) formatDuration(durationMs)
+            if (display.showTotal) formatDuration(durationMs)
             else "-" + formatDuration((durationMs - progress * durationMs).toLong().coerceAtLeast(0)),
             color = timeColor, fontSize = 12.sp, fontWeight = FontWeight.Medium,
             fontFamily = EmeryFont,
             modifier = Modifier.tap(enabled = controlsVisible) {
-                onTouch(); showTotal = !showTotal
+                onTouch(); display.showTotal = !display.showTotal
             }.padding(start = 12.dp)
         )
     }
@@ -2093,7 +2513,9 @@ internal fun ClassicControls(
     onLyrics: () -> Unit,
     onQueue: () -> Unit,
     onArtist: () -> Unit,
-    onAlbum: () -> Unit
+    onAlbum: () -> Unit,
+    seekDisplay: SeekDisplayState,
+    onScrubbing: (Boolean) -> Unit = {}
 ) {
     val titleBlock = if (landscape) 44.dp else 50.dp
     val gapAfterTitle = if (landscape) 14.dp else 48.dp
@@ -2146,7 +2568,8 @@ internal fun ClassicControls(
     }
     ClassicSeekBar(
         song = song, pb = pb, controlsVisible = controlsVisible,
-        onTouch = onTouch, onSeek = onSeek
+        onTouch = onTouch, onSeek = onSeek,
+        display = seekDisplay, onScrubbing = onScrubbing
     )
     Spacer(Modifier.height(if (landscape) 8.dp else 32.dp))
     Box(

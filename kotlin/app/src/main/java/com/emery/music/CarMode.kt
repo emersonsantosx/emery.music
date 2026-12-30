@@ -61,8 +61,10 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -117,11 +119,20 @@ internal fun CarModeScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
-    var lyricsOpen by remember { mutableStateOf(false) }
+    // Letra aberta no reprodutor atravessa para o carro.
+    var lyricsOpen by remember { mutableStateOf(SeekDisplayHolder.lyricsCarry) }
     var queueOpen by remember { mutableStateOf(false) }
     var controlsVisible by remember { mutableStateOf(true) }
     var lastTouchMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var hintVisible by remember { mutableStateOf(false) }
+    val screenActive by rememberScreenActive()
+    val seekDisplay = rememberSeekDisplay(song)
+    var seekScrubbing by remember { mutableStateOf(false) }
+    fun seekTo(target: Long) {
+        seekDisplay.optimistic = target
+        onSeek(target)
+    }
+    LaunchedEffect(lyricsOpen) { SeekDisplayHolder.lyricsCarry = lyricsOpen }
 
     fun showControls() {
         controlsVisible = true
@@ -158,7 +169,10 @@ internal fun CarModeScreen(
         }
     }
 
-    LaunchedEffect(Unit) {
+    var hintShown by remember { mutableStateOf(false) }
+    LaunchedEffect(screenActive) {
+        if (!screenActive || hintShown) return@LaunchedEffect
+        hintShown = true
         delay(700)
         hintVisible = true
         delay(3000)
@@ -166,11 +180,18 @@ internal fun CarModeScreen(
     }
     // Cinco segundos sem toque ocultam, como na previa. Com a fila
     // aberta os controles nao somem por baixo dela.
-    LaunchedEffect(controlsVisible, queueOpen, lastTouchMs) {
-        if (!controlsVisible || queueOpen) return@LaunchedEffect
+    val scrubActiveRef = remember { arrayOfNulls<LongPressScrubState>(1) }
+    LaunchedEffect(controlsVisible, queueOpen, lastTouchMs, screenActive) {
+        if (!controlsVisible || queueOpen || !screenActive) {
+            return@LaunchedEffect
+        }
         while (true) {
             delay(200)
-            if (System.currentTimeMillis() - lastTouchMs > 5000) {
+            // Segurando a barra ou a navegacao longa, mesmo parado
+            // por mais de 5s, os controles nao somem no meio.
+            if (seekScrubbing || scrubActiveRef[0]?.active == true) {
+                lastTouchMs = System.currentTimeMillis()
+            } else if (System.currentTimeMillis() - lastTouchMs > 5000) {
                 controlsVisible = false
                 break
             }
@@ -187,28 +208,37 @@ internal fun CarModeScreen(
     // Foto do artista igual ao moderno: cache primeiro, busca fora
     // da thread principal e lista marcada com o dono para a foto do
     // artista anterior nunca vazar na troca de faixa.
-    val cachedPhotos = remember(song.artist, showPhotos) {
-        if (showPhotos) ArtistArt.cachedPhotos(context, song.artist) else emptyList()
-    }
     val photoState by produceState<Pair<String, List<File>>>(
-        song.artist to cachedPhotos,
-        song.artist, showPhotos, identity
+        song.artistKey to emptyList(),
+        song.artistKey, showPhotos, identity
     ) {
-        value = song.artist to cachedPhotos
-        value = song.artist to if (showPhotos) {
-            withContext(Dispatchers.IO) { ArtistArt.photos(context, song.artist, identity) }
-        } else emptyList()
+        if (!showPhotos) {
+            value = song.artistKey to emptyList()
+        } else {
+            value = song.artistKey to withContext(Dispatchers.IO) {
+                ArtistArt.cachedPhotos(context, song.artist)
+            }
+            value = song.artistKey to withContext(Dispatchers.IO) {
+                ArtistArt.photos(context, song.artist, identity)
+            }
+        }
     }
-    val photos = if (photoState.first == song.artist) photoState.second else cachedPhotos
+    val photos = if (photoState.first == song.artistKey) photoState.second
+        else emptyList()
 
-    val controlsAlpha by animateFloatAsState(
+    val controlsAlphaState = animateFloatAsState(
         targetValue = if (controlsVisible) 1f else 0f,
         animationSpec = tween(450), label = "carro-controles"
     )
-    val lyricsAlpha by animateFloatAsState(
+    val lyricsAlphaState = animateFloatAsState(
         targetValue = if (lyricsOpen) 1f else 0f,
         animationSpec = tween(450), label = "carro-letra"
     )
+    val lyricsAlpha by remember {
+        androidx.compose.runtime.derivedStateOf {
+            (lyricsAlphaState.value * 50f).roundToInt() / 50f
+        }
+    }
     // Capa e informacoes maiores a pedido do Emerson, mantendo a
     // mesma proporcao de diminuicao ao ocultar os controles:
     // 106 com controles e 94 sem (0,887, igual aos 0,889 de
@@ -220,14 +250,6 @@ internal fun CarModeScreen(
     val carTitleSize by animateFloatAsState(
         targetValue = if (controlsVisible) 33f else 29.5f,
         animationSpec = tween(450), label = "carro-titulo"
-    )
-    val carArtistSize by animateFloatAsState(
-        targetValue = if (controlsVisible) 25f else 22.5f,
-        animationSpec = tween(450), label = "carro-artista"
-    )
-    val carAlbumSize by animateFloatAsState(
-        targetValue = if (controlsVisible) 20f else 17.5f,
-        animationSpec = tween(450), label = "carro-album"
     )
 
     // Volume do aparelho, sem o indicador do sistema por cima do
@@ -262,8 +284,12 @@ internal fun CarModeScreen(
         volumeHudVisible = true
         volumeHudToken = System.currentTimeMillis()
     }
-    LaunchedEffect(volumeHudToken) {
+    LaunchedEffect(volumeHudToken, screenActive) {
         if (volumeHudToken == 0L) return@LaunchedEffect
+        if (!screenActive) {
+            volumeHudVisible = false
+            return@LaunchedEffect
+        }
         delay(900)
         volumeHudVisible = false
     }
@@ -284,6 +310,7 @@ internal fun CarModeScreen(
             animateMetaAlpha(metaAlpha, 1f) { metaAlpha = it }
         }
     }
+    val currentSongId by rememberUpdatedState(song.id)
     fun commitSwipe(direction: Int) {
         // direction -1: arrastou para a esquerda, proxima.
         // direction 1: arrastou para a direita, anterior direta.
@@ -294,17 +321,35 @@ internal fun CarModeScreen(
                 metaOffset.animateTo(direction * 96f, tween(200))
             }
             animateMetaAlpha(metaAlpha, 0f, 200) { metaAlpha = it }
+            val oldId = currentSongId
             if (direction < 0) onNext() else onPreviousDirect()
             showControls()
-            metaOffset.snapTo(-direction * 56f)
-            metaAlpha = 0f
-            launch {
-                metaOffset.animateTo(
-                    0f,
-                    spring(dampingRatio = 0.86f, stiffness = 320f)
-                )
+            var waited = 0
+            while (currentSongId == oldId && waited < 800) {
+                delay(16); waited += 16
             }
-            animateMetaAlpha(0f, 1f, 240) { metaAlpha = it }
+            if (currentSongId != oldId) {
+                metaOffset.snapTo(-direction * 56f)
+                metaAlpha = 0f
+                launch {
+                    metaOffset.animateTo(
+                        0f,
+                        spring(dampingRatio = 0.86f, stiffness = 320f)
+                    )
+                }
+                animateMetaAlpha(0f, 1f, 240) { metaAlpha = it }
+            } else {
+                // Sem troca de verdade, fim da fila: capa e
+                // informacoes voltam pelo mesmo lado, sem fingir
+                // musica nova entrando do lado oposto.
+                launch {
+                    metaOffset.animateTo(
+                        0f,
+                        spring(dampingRatio = 0.86f, stiffness = 320f)
+                    )
+                }
+                animateMetaAlpha(metaAlpha, 1f, 240) { metaAlpha = it }
+            }
             swipeAnimating = false
         }
     }
@@ -321,6 +366,7 @@ internal fun CarModeScreen(
     // durante o arrasto e so busca ao soltar, sem virar volume
     // nem troca de musica no caminho.
     val scrubState = remember(song.id) { LongPressScrubState() }
+    scrubActiveRef[0] = scrubState
     val latestScrubActive by rememberUpdatedState(scrubState.active)
 
     BoxWithConstraints(
@@ -344,7 +390,7 @@ internal fun CarModeScreen(
                 },
                 positionMs = { pb.positionMs },
                 onActivate = { showControls() },
-                onSeek = { showControls(); onSeek(it) }
+                onSeek = { showControls(); seekTo(it) }
             )
             .pointerInput(Unit) {
                 val touchSlopPx = viewConfiguration.touchSlop
@@ -356,9 +402,32 @@ internal fun CarModeScreen(
                     var startVolume = 0f
                     var excluded = false
                     var consumeFromDown = false
+                    var blocked = false
                     while (true) {
                         val event = awaitPointerEvent(PointerEventPass.Initial)
                         val change = event.changes.firstOrNull() ?: continue
+                        if (blocked) {
+                            event.changes.forEach { it.consume() }
+                            if (event.changes.none { it.pressed }) blocked = false
+                            continue
+                        }
+                        // Segundo dedo cancela o gesto sem trocar,
+                        // sem volume e sem ocultar.
+                        if (downId != null && event.changes.any {
+                                it.pressed && it.id.value != downId
+                            }
+                        ) {
+                            event.changes.forEach { it.consume() }
+                            downId = null
+                            axis = null
+                            excluded = false
+                            consumeFromDown = false
+                            blocked = true
+                            if (metaOffset.value != 0f && !latestSwipeAnimating) {
+                                settleMeta()
+                            }
+                            continue
+                        }
                         val widthDp = size.width / density.density
                         val heightDp = size.height / density.density
                         val xDp = change.position.x / density.density
@@ -438,6 +507,12 @@ internal fun CarModeScreen(
                                 consumeFromDown = false
                                 if (wasAxis != null || wasConsume) change.consume()
                                 when {
+                                    // Cancelamento nao confirma gesto.
+                                    event.type != PointerEventType.Release -> {
+                                        if (metaOffset.value != 0f &&
+                                            !latestSwipeAnimating
+                                        ) settleMeta()
+                                    }
                                     wasExcluded -> Unit
                                     wasAxis == 'y' -> {
                                         volumeHudToken = System.currentTimeMillis()
@@ -496,7 +571,9 @@ internal fun CarModeScreen(
             allPhotos = photos,
             song = song,
             state = grooveState,
-            active = pb.playing
+            identityKey = song.artistKey + "|" +
+                normalize(song.albumArtist.ifBlank { song.artist }),
+            active = pb.playing && !queueOpen && screenActive
         )
         // Veu da previa: topo e base fecham, esquerda fecha um
         // pouco, e com a letra aberta a direita fecha mais para o
@@ -549,8 +626,10 @@ internal fun CarModeScreen(
             Box(
                 modifier = Modifier.align(Alignment.CenterEnd)
                     .fillMaxHeight().fillMaxWidth(0.49f)
-                    .alpha(lyricsAlpha)
-                    .graphicsLayer { translationX = (1f - lyricsAlpha) * 36f }
+                    .graphicsLayer {
+                        alpha = lyricsAlphaState.value
+                        translationX = (1f - lyricsAlphaState.value) * 36f
+                    }
                     .padding(start = 30.dp, end = 34.dp)
             ) {
                 LyricsView(
@@ -558,12 +637,55 @@ internal fun CarModeScreen(
                     pb = pb,
                     contrast = contrast,
                     carMode = true,
-                    onSeek = { showControls(); onSeek(it) },
+                    onSeek = { showControls(); seekTo(it) },
                     onUserTouch = { poke() },
                     onCloseLyrics = { lyricsOpen = false; showControls() },
-                    modifier = Modifier.fillMaxSize()
+                    modifier = Modifier.fillMaxSize(),
+                    interactive = lyricsOpen,
+                    active = lyricsOpen && !queueOpen && screenActive
                 )
             }
+        }
+
+        // Escudo nos vaos dos controles com a letra aberta: tocar
+        // entre botoes, tempos e transporte nao cai na linha atras
+        // e nao pula a musica. Fica por cima da letra e por baixo
+        // das fileiras de controles, que sao compostas depois.
+        if (lyricsOpen) {
+            Box(
+                modifier = Modifier.align(Alignment.TopEnd)
+                    .fillMaxWidth(0.52f).height(82.dp)
+                    .pointerInput(Unit) {
+                        awaitPointerEventScope {
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                event.changes.forEach { it.consume() }
+                                val change = event.changes.firstOrNull()
+                                    ?: continue
+                                if (!change.pressed && change.previousPressed &&
+                                    event.type == PointerEventType.Release
+                                ) poke()
+                            }
+                        }
+                    }
+            )
+            Box(
+                modifier = Modifier.align(Alignment.BottomEnd)
+                    .fillMaxWidth(0.52f).height(158.dp)
+                    .pointerInput(Unit) {
+                        awaitPointerEventScope {
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                event.changes.forEach { it.consume() }
+                                val change = event.changes.firstOrNull()
+                                    ?: continue
+                                if (!change.pressed && change.previousPressed &&
+                                    event.type == PointerEventType.Release
+                                ) poke()
+                            }
+                        }
+                    }
+            )
         }
 
         // Topo igual ao moderno: marca a esquerda, aspas, fila e
@@ -571,8 +693,10 @@ internal fun CarModeScreen(
         // altura.
         Row(
             modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth()
-                .alpha(controlsAlpha)
-                .graphicsLayer { translationY = (1f - controlsAlpha) * -14f }
+                .graphicsLayer {
+                    alpha = controlsAlphaState.value
+                    translationY = (1f - controlsAlphaState.value) * -14f
+                }
                 .statusBarsPadding()
                 .padding(start = 26.dp, end = 24.dp, top = 16.dp),
             verticalAlignment = Alignment.CenterVertically
@@ -660,7 +784,7 @@ internal fun CarModeScreen(
                 modifier = Modifier.weight(1f)
                     .graphicsLayer {
                         translationX = metaOffset.value * density.density
-                        translationY = (1f - controlsAlpha) * 10f * density.density
+                        translationY = (1f - controlsAlphaState.value) * 10f * density.density
                         alpha = metaAlpha
                     }
                     .padding(bottom = 6.dp),
@@ -668,7 +792,11 @@ internal fun CarModeScreen(
                 horizontalArrangement = Arrangement.spacedBy(22.dp)
             ) {
                 Box(
-                    modifier = Modifier.size(coverSize)
+                    modifier = Modifier.size(106.dp)
+                        .graphicsLayer {
+                            val scale = coverSize / 106.dp
+                            scaleX = scale; scaleY = scale
+                        }
                         .shadow(18.dp, RoundedCornerShape(20.dp), clip = false)
                         .clip(RoundedCornerShape(20.dp))
                         .background(TintState.deep)
@@ -681,17 +809,26 @@ internal fun CarModeScreen(
                     )
                     SizedImage(song.albumArtUri, 440, Modifier.fillMaxSize(), song.album)
                 }
-                Column(modifier = Modifier.weight(1f)) {
+                Column(
+                    modifier = Modifier.weight(1f).graphicsLayer {
+                        // Textos encolhem por escala na camada, na
+                        // mesma proporcao da capa, sem relayout de
+                        // texto a cada quadro da transicao.
+                        val scale = carTitleSize / 33f
+                        scaleX = scale; scaleY = scale
+                        transformOrigin = TransformOrigin(0f, 0.5f)
+                    }
+                ) {
                     Text(
-                        song.title, color = Color.White, fontSize = carTitleSize.sp,
-                        lineHeight = (carTitleSize * 1.08f).sp, fontWeight = FontWeight.ExtraBold,
+                        song.title, color = Color.White, fontSize = 33.sp,
+                        lineHeight = (33f * 1.08f).sp, fontWeight = FontWeight.ExtraBold,
                         letterSpacing = (-0.35).sp, fontFamily = EmeryFont,
                         maxLines = 1, overflow = TextOverflow.Ellipsis
                     )
                     Text(
                         song.artist, color = Color.White.copy(alpha = 0.78f),
-                        fontSize = carArtistSize.sp,
-                        lineHeight = (carArtistSize * 1.15f).sp,
+                        fontSize = 25.sp,
+                        lineHeight = (25f * 1.15f).sp,
                         fontWeight = FontWeight.Medium, fontFamily = EmeryFont,
                         maxLines = 1, overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.padding(top = 3.dp)
@@ -700,8 +837,8 @@ internal fun CarModeScreen(
                         listOf(song.album, if (song.year > 0) song.year.toString() else "")
                             .filter { it.isNotBlank() }.joinToString(" · "),
                         color = Color.White.copy(alpha = 0.52f),
-                        fontSize = carAlbumSize.sp,
-                        lineHeight = (carAlbumSize * 1.18f).sp,
+                        fontSize = 20.sp,
+                        lineHeight = (20f * 1.18f).sp,
                         fontWeight = FontWeight.Medium, fontFamily = EmeryFont,
                         maxLines = 1, overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.padding(top = 2.dp)
@@ -711,92 +848,19 @@ internal fun CarModeScreen(
 
             Column(
                 modifier = Modifier.width(minOf(screenWidth * 0.48f, 460.dp))
-                    .alpha(controlsAlpha)
-                    .graphicsLayer { translationY = (1f - controlsAlpha) * 16f }
-            ) {
-                var seeking by remember(song.id) { mutableStateOf<Float?>(null) }
-                var showTotal by remember(song.id) { mutableStateOf(true) }
-                val durationMs = if (pb.durationMs > 0) pb.durationMs else song.durationMs
-                val progress = seeking ?: if (durationMs > 0) {
-                    (pb.positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
-                } else 0f
-                Row(modifier = Modifier.fillMaxWidth()) {
-                    Text(
-                        formatDuration((progress * durationMs).toLong()),
-                        color = Color.White.copy(alpha = 0.8f), fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold, fontFamily = EmeryFont
-                    )
-                    Spacer(Modifier.weight(1f))
-                    Text(
-                        if (showTotal) formatDuration(durationMs)
-                        else "-" + formatDuration(
-                            (durationMs - progress * durationMs).toLong().coerceAtLeast(0)
-                        ),
-                        color = Color.White.copy(alpha = 0.8f), fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold, fontFamily = EmeryFont,
-                        modifier = Modifier.tap(enabled = controlsVisible) {
-                            showTotal = !showTotal
-                            poke()
-                        }.padding(start = 12.dp, top = 2.dp, bottom = 2.dp)
-                    )
-                }
-                Box(
-                    modifier = Modifier.fillMaxWidth().height(28.dp)
-                        .pointerInput(durationMs) {
-                            awaitPointerEventScope {
-                                while (true) {
-                                    val down = awaitPointerEvent().changes
-                                        .firstOrNull { it.pressed } ?: continue
-                                    val wasVisible = latestControlsVisible
-                                    poke()
-                                    if (!wasVisible) continue
-                                    seeking = (down.position.x / size.width).coerceIn(0f, 1f)
-                                    var change = down
-                                    try {
-                                    while (change.pressed) {
-                                        val event = awaitPointerEvent()
-                                        change = event.changes
-                                            .firstOrNull { it.id == down.id } ?: break
-                                        seeking = (change.position.x / size.width)
-                                            .coerceIn(0f, 1f)
-                                        poke()
-                                        change.consume()
-                                    }
-                                    if (durationMs > 0) {
-                                        seeking?.let { onSeek((it * durationMs).toLong()) }
-                                    }
-                                    } finally {
-                                        seeking = null
-                                    }
-                                    poke()
-                                }
-                            }
-                        },
-                    contentAlignment = Alignment.CenterStart
-                ) {
-                    Box(
-                        modifier = Modifier.fillMaxWidth().height(3.dp)
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(Color.White.copy(alpha = 0.3f))
-                    )
-                    Box(
-                        modifier = Modifier.fillMaxWidth(progress).height(3.dp)
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(Color.White.copy(alpha = 0.96f))
-                    )
-                    Box(
-                        modifier = Modifier.fillMaxWidth(progress).height(16.dp),
-                        contentAlignment = Alignment.CenterEnd
-                    ) {
-                        // Circulo branco limpo, sem sombra, igual
-                        // ao classico: sombra depois do fundo
-                        // desenhava luz estranha dentro dele.
-                        Box(
-                            modifier = Modifier.size(11.dp).clip(CircleShape)
-                                .background(Color.White)
-                        )
+                    .graphicsLayer {
+                        alpha = controlsAlphaState.value
+                        translationY = (1f - controlsAlphaState.value) * 16f
                     }
-                }
+            ) {
+                CarSeekBar(
+                    song = song, pb = pb,
+                    display = seekDisplay,
+                    controlsVisible = controlsVisible,
+                    onTouch = { poke() },
+                    onScrubbing = { seekScrubbing = it },
+                    onSeek = { seekTo(it) }
+                )
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -1093,6 +1157,89 @@ internal fun CarModeScreen(
                     }
                 }
             }
+        }
+    }
+}
+
+/** Barra do carro isolada: so ela le a posicao a cada amostra. */
+@Composable
+private fun CarSeekBar(
+    song: Song,
+    pb: PlaybackState,
+    display: SeekDisplayState,
+    controlsVisible: Boolean,
+    onTouch: () -> Unit,
+    onScrubbing: (Boolean) -> Unit,
+    onSeek: (Long) -> Unit
+) {
+    var seeking by remember { mutableStateOf<Float?>(null) }
+    val durationMs = if (song.durationMs > 0) song.durationMs else pb.durationMs
+    val positionMs = pb.positionMs
+    LaunchedEffect(positionMs) {
+        val target = display.optimistic
+        if (target != null && target != 0L &&
+            kotlin.math.abs(positionMs - target) <= 1200L
+        ) {
+            display.optimistic = null
+        }
+    }
+    val shownMs = display.optimistic ?: positionMs
+    val progress = seeking ?: if (durationMs > 0) {
+        (shownMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+    } else 0f
+    Row(modifier = Modifier.fillMaxWidth()) {
+        Text(
+            formatDuration((progress * durationMs).toLong()),
+            color = Color.White.copy(alpha = 0.8f), fontSize = 12.sp,
+            fontWeight = FontWeight.SemiBold, fontFamily = EmeryFont
+        )
+        Spacer(Modifier.weight(1f))
+        Text(
+            if (display.showTotal) formatDuration(durationMs)
+            else "-" + formatDuration(
+                (durationMs - progress * durationMs).toLong().coerceAtLeast(0)
+            ),
+            color = Color.White.copy(alpha = 0.8f), fontSize = 12.sp,
+            fontWeight = FontWeight.SemiBold, fontFamily = EmeryFont,
+            modifier = Modifier.tap(enabled = controlsVisible) {
+                display.showTotal = !display.showTotal
+                onTouch()
+            }.padding(start = 12.dp, top = 2.dp, bottom = 2.dp)
+        )
+    }
+    Box(
+        modifier = Modifier.fillMaxWidth().height(28.dp)
+            .seekGesture(
+                canSeek = { controlsVisible },
+                onTouch = onTouch,
+                onScrubbing = onScrubbing,
+                onSeeking = { seeking = it },
+                onCommit = { fraction ->
+                    if (durationMs > 0) onSeek((fraction * durationMs).toLong())
+                    onTouch()
+                }
+            ),
+        contentAlignment = Alignment.CenterStart
+    ) {
+        Box(
+            modifier = Modifier.fillMaxWidth().height(3.dp)
+                .clip(RoundedCornerShape(999.dp))
+                .background(Color.White.copy(alpha = 0.3f))
+        )
+        Box(
+            modifier = Modifier.fillMaxWidth(progress).height(3.dp)
+                .clip(RoundedCornerShape(999.dp))
+                .background(Color.White.copy(alpha = 0.96f))
+        )
+        Box(
+            modifier = Modifier.fillMaxWidth(progress).height(16.dp),
+            contentAlignment = Alignment.CenterEnd
+        ) {
+            // Circulo branco limpo, sem sombra, igual ao classico.
+            Box(
+                modifier = Modifier.size(11.dp).clip(CircleShape)
+                    .background(Color.White)
+            )
         }
     }
 }

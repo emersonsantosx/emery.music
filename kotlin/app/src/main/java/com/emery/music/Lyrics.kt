@@ -163,6 +163,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
@@ -217,6 +218,20 @@ import kotlin.math.roundToInt
  * fica legivel atras e a letra branca continua legivel.
  */
 internal val lyricsCoverCache = mutableMapOf<String, ImageBitmap?>()
+
+/** BlurEffect reaproveitado por raio quantizado e densidade: cada
+ *  linha tinha o seu mapa e criava efeito novo a cada passo. */
+private val lyricBlurCache = mutableMapOf<Int, BlurEffect>()
+
+internal fun lyricBlurEffect(radiusDp: Float, density: Float): BlurEffect? {
+    if (radiusDp <= 0f || Build.VERSION.SDK_INT < 31) return null
+    val radiusKey = (radiusDp * 2f).roundToInt().coerceIn(1, 16)
+    val key = radiusKey * 1000 + (density * 100f).roundToInt()
+    return lyricBlurCache.getOrPut(key) {
+        val radius = radiusKey / 2f * density
+        BlurEffect(radius, radius, TileMode.Decal)
+    }
+}
 
 internal fun blurredLyricsCover(context: Context, song: Song): ImageBitmap? {
     synchronized(lyricsCoverCache) {
@@ -375,7 +390,14 @@ internal fun LyricsView(
     onSeek: (Long) -> Unit,
     onUserTouch: () -> Unit,
     onCloseLyrics: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    // So aberta de verdade recebe toque: durante o fade de
+    // fechamento a letra ainda esta na tela, mas linha tocada
+    // nesse instante pulava a musica com a letra ja saindo.
+    interactive: Boolean = true,
+    // Fila por cima ou tela apagada: relogio e rolagem param sem
+    // salto, e voltam do ponto certo quando a letra reaparece.
+    active: Boolean = true
 ) {
     val context = LocalContext.current
     val result by produceState<LyricsResult?>(null, song.id) {
@@ -449,7 +471,10 @@ internal fun LyricsView(
     // degraus. Quem le este estado e so a linha cantada; a lista
     // inteira nao redesenha por quadro.
     val framePosition = remember(song.id) { mutableLongStateOf(pb.positionMs) }
-    LaunchedEffect(song.id) {
+    val interactiveNow by rememberUpdatedState(interactive)
+    val activeNow by rememberUpdatedState(active)
+    LaunchedEffect(song.id, active) {
+        if (!active) return@LaunchedEffect
         var anchorPos = pb.positionMs.toFloat()
         var anchorFrame = 0L
         var lastSample = pb.positionMs
@@ -534,6 +559,12 @@ internal fun LyricsView(
     var manual by remember(song.id) { mutableStateOf(false) }
     var manualToken by remember(song.id) { mutableIntStateOf(0) }
     var lastManualMs by remember(song.id) { mutableLongStateOf(0L) }
+    // Dedo encostado na letra: o retorno automatico espera ele
+    // sair, em vez de deslizar a coluna por baixo do dedo parado
+    // e a soltura cair como toque numa linha que nem era a dele.
+    var pointerDown by remember(song.id) { mutableStateOf(false) }
+    var downAtMs by remember(song.id) { mutableLongStateOf(0L) }
+    var suppressTap by remember(song.id) { mutableStateOf(false) }
     suspend fun scrollToLine(index: Int, force: Boolean = false) {
         if (displayLines.isNullOrEmpty() || index < 0 || viewportHeightPx <= 0) return
         var item = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == index }
@@ -555,7 +586,7 @@ internal fun LyricsView(
         var lastFrame = 0L
         var frames = 0
         while (frames++ < 240) {
-            if (manual && !force) break
+            if ((manual && !force) || !activeNow) break
             item = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == index }
             if (item == null) {
                 // Item ainda fora da lista visivel, abertura da letra
@@ -610,18 +641,18 @@ internal fun LyricsView(
     // depois de 2,8s sem tocar a letra volta assentando pela mola.
     // Rolagem automatica nao conta como toque: era isso que fazia os
     // controles reaparecerem do nada a cada linha.
-    LaunchedEffect(manual, manualToken) {
-        if (manual) {
+    LaunchedEffect(manual, manualToken, active) {
+        if (manual && active) {
             delay(2800)
-            while (listState.isScrollInProgress) delay(300)
+            while (listState.isScrollInProgress || pointerDown) delay(200)
             manual = false
             if (displayLines?.isNotEmpty() == true) {
                 launchScroll(if (currentIndexNow >= 0) currentIndexNow else 0)
             }
         }
     }
-    LaunchedEffect(currentIndex, manual, displayLines, viewportHeightPx) {
-        if (!manual && !displayLines.isNullOrEmpty() && viewportHeightPx > 0) {
+    LaunchedEffect(currentIndex, manual, displayLines, viewportHeightPx, active) {
+        if (active && !manual && !displayLines.isNullOrEmpty() && viewportHeightPx > 0) {
             launchScroll(effectiveIndex)
         }
     }
@@ -647,7 +678,9 @@ internal fun LyricsView(
                 }
                 val atTop = listState.firstVisibleItemIndex == 0 &&
                     listState.firstVisibleItemScrollOffset == 0
-                if (available.y > 0 && atTop && source == NestedScrollSource.Drag) {
+                if (interactiveNow && available.y > 0 && atTop &&
+                    source == NestedScrollSource.Drag
+                ) {
                     overscroll += available.y
                     if (overscroll > 260f) {
                         overscroll = 0f
@@ -712,7 +745,7 @@ internal fun LyricsView(
                 // cima e baixo volume, lados trocam de musica.
                 // Rolar a letra na mao fica fora, como na previa,
                 // e tocar numa linha continua pulando para ela.
-                userScrollEnabled = !carMode,
+                userScrollEnabled = !carMode && interactive,
                 modifier = modifier.fillMaxWidth()
                     .onSizeChanged { viewportHeightPx = it.height }
                     .nestedScroll(closeConnection)
@@ -721,15 +754,53 @@ internal fun LyricsView(
                         // controles de volta sem roubar o gesto da
                         // rolagem nem do toque na linha.
                         awaitPointerEventScope {
+                            var lastPokeMs = 0L
                             while (true) {
                                 val event = awaitPointerEvent(
                                     androidx.compose.ui.input.pointer.PointerEventPass.Initial
                                 )
-                                if (!carMode && event.changes.any {
-                                        it.pressed && !it.previousPressed
+                                val down = event.changes.firstOrNull {
+                                    it.pressed && !it.previousPressed
+                                }
+                                if (down != null) {
+                                    pointerDown = true
+                                    downAtMs = down.uptimeMillis
+                                    suppressTap = false
+                                    if (!carMode && interactiveNow) {
+                                        onUserTouch()
                                     }
+                                }
+                                val pressedChange = event.changes.firstOrNull {
+                                    it.pressed
+                                }
+                                if (pressedChange != null && interactiveNow &&
+                                    pressedChange.uptimeMillis - lastPokeMs > 900
                                 ) {
+                                    // Segurando ou arrastando a letra
+                                    // por mais de 5s, os controles nao
+                                    // somem no meio do gesto.
+                                    lastPokeMs = pressedChange.uptimeMillis
                                     onUserTouch()
+                                }
+                                if (event.changes.none { it.pressed }) {
+                                    // Fim do gesto zera o puxao do topo:
+                                    // sem isto, puxoes curtos separados
+                                    // somavam e fechavam a letra do nada.
+                                    overscroll = 0f
+                                    val up = event.changes.firstOrNull()
+                                    if (pointerDown && up != null &&
+                                        up.uptimeMillis - downAtMs > 700
+                                    ) {
+                                        // Segurar parado e soltar nao e
+                                        // toque na linha.
+                                        suppressTap = true
+                                    }
+                                    pointerDown = false
+                                    if (manual) {
+                                        // Conta os 2,8s a partir da
+                                        // soltura, nao do encostar.
+                                        manualToken++
+                                    }
                                 }
                             }
                         }
@@ -791,19 +862,28 @@ internal fun LyricsView(
                     // correcao medida na previa: as linhas ao redor
                     // nao mudam o desfoque todas no mesmo quadro,
                     // que era a travada sentida na troca de linha.
+                    // Longe da atual o raio assenta direto, sem
+                    // animacao propria disputando quadro: o desenho
+                    // final e o mesmo, so as vizinhas animam.
+                    val nearCurrent = signed in -2..3
                     val blurAnim = animateFloatAsState(
                         targetValue = targetBlur,
-                        animationSpec = tween(
-                            650,
-                            delayMillis = kotlin.math.abs(signed) * 70,
-                            easing = smooth
-                        ),
+                        animationSpec = if (nearCurrent) {
+                            tween(
+                                650,
+                                delayMillis = kotlin.math.abs(signed) * 70,
+                                easing = smooth
+                            )
+                        } else tween(0),
                         label = "letra-desfoque"
                     )
-                    val blurEffects = remember(index) { mutableMapOf<Int, BlurEffect>() }
                     Box(
                         modifier = Modifier.fillMaxWidth()
-                            .tap {
+                            .tap(enabled = interactive) {
+                                if (suppressTap) {
+                                    suppressTap = false
+                                    return@tap
+                                }
                                 // Tocar numa linha do meio pula pra
                                 // aquele ponto, como no Apple Music,
                                 // com os controles na tela ou ocultos:
@@ -837,16 +917,7 @@ internal fun LyricsView(
                                 // cima e apagava a diferenca entre
                                 // seguinte, segunda e longe.
                                 val radiusKey = (blurAnim.value * 2f).roundToInt().coerceIn(0, 8)
-                                val radiusDp = radiusKey / 2f
-                                renderEffect = if (radiusKey == 0 ||
-                                    Build.VERSION.SDK_INT < 31) null
-                                else blurEffects.getOrPut(radiusKey) {
-                                    BlurEffect(
-                                        radiusDp * density,
-                                        radiusDp * density,
-                                        TileMode.Decal
-                                    )
-                                }
+                                renderEffect = lyricBlurEffect(radiusKey / 2f, density)
                             }
                     ) {
                         LyricLineText(
@@ -1138,12 +1209,7 @@ internal fun LyricLineText(
                 modifier = Modifier.padding(top = 6.dp).graphicsLayer {
                     alpha = 0.78f + 0.22f * callProgress
                     val radiusDp = ((1.8f * (1f - callProgress)) * 2f).roundToInt() / 2f
-                    renderEffect = if (radiusDp <= 0f ||
-                        Build.VERSION.SDK_INT < 31) null else BlurEffect(
-                        radiusDp * density,
-                        radiusDp * density,
-                        TileMode.Decal
-                    )
+                    renderEffect = lyricBlurEffect(radiusDp, density)
                 }
             ) {
                 LyricLettersText(
@@ -1157,6 +1223,14 @@ internal fun LyricLineText(
             }
         }
     }
+}
+
+/** Texto anotado guardado da linha: enquanto o brilho quantizado
+ *  de cada letra nao muda, o mesmo objeto volta e o layout do
+ *  texto nao e refeito a cada quadro. */
+private class LyricTextCache {
+    var key: IntArray? = null
+    var text: AnnotatedString? = null
 }
 
 @Composable
@@ -1178,12 +1252,40 @@ internal fun LyricLettersText(
     // 120ms para letra curta nao acender em corte seco, e termina
     // depois dela, como rastro, sem preenchimento karaoke.
     val base = if (contrast) 0.58f else 0.42f
-    Text(
+    val cache = remember(letters, state, contrast, backing) { LyricTextCache() }
+    // Brilho quantizado em 64 passos, com o brilho suave da palavra
+    // longa no bit alto: quadro em que nenhum passo muda reaproveita
+    // o texto pronto, sem relayout da linha inteira.
+    val alphas = IntArray(letters.size)
+    for ((index, letter) in letters.withIndex()) {
+        var glow = false
+        val alpha = when {
+            !isCurrent -> 0.85f
+            else -> {
+                val ramp = maxOf(120f, (letter.endMs - letter.startMs).toFloat())
+                when {
+                    positionMs <= letter.startMs -> base
+                    positionMs >= letter.startMs + ramp -> 1f
+                    else -> {
+                        val p = lyricSmooth((positionMs - letter.startMs) / ramp)
+                        glow = !backing &&
+                            letter.wordEndMs - letter.wordStartMs >= 1100 &&
+                            p > 0.02f && p < 0.98f
+                        base + (1f - base) * p
+                    }
+                }
+            }
+        }
+        alphas[index] = (alpha * 64f).roundToInt() or (if (glow) 128 else 0)
+    }
+    val cached = cache.text
+    val annotated = if (cached != null && cache.key?.contentEquals(alphas) == true) {
+        cached
+    } else {
         buildAnnotatedString {
             // Letras vizinhas com o mesmo brilho entram num trecho
             // so: a parte cantada e a que vem viram dois trechos e
-            // so as letras da frente da luz sao individuais, para a
-            // linha atual redesenhar leve a cada quadro.
+            // so as letras da frente da luz sao individuais.
             var runText = StringBuilder()
             var runAlpha = -1
             var runGlow = false
@@ -1191,7 +1293,7 @@ internal fun LyricLettersText(
                 if (runText.isEmpty()) return
                 withStyle(
                     SpanStyle(
-                        color = Color.White.copy(alpha = runAlpha / 200f),
+                        color = Color.White.copy(alpha = runAlpha / 64f),
                         shadow = if (runGlow) Shadow(
                             color = Color.White.copy(alpha = 0.35f),
                             blurRadius = 36f
@@ -1200,34 +1302,9 @@ internal fun LyricLettersText(
                 ) { append(runText.toString()) }
                 runText = StringBuilder()
             }
-            for (letter in letters) {
-                var glow = false
-                val alpha = when {
-                    !isCurrent -> 0.85f
-                    else -> {
-                        val ramp = maxOf(
-                            120f,
-                            (letter.endMs - letter.startMs).toFloat()
-                        )
-                        when {
-                            positionMs <= letter.startMs -> base
-                            positionMs >= letter.startMs + ramp -> 1f
-                            else -> {
-                                val p = lyricSmooth(
-                                    (positionMs - letter.startMs) / ramp
-                                )
-                                // Palavra longa segurada ganha so um
-                                // brilho suave na letra que acende,
-                                // sem crescer nem se mexer.
-                                glow = !backing &&
-                                    letter.wordEndMs - letter.wordStartMs >= 1100 &&
-                                    p > 0.02f && p < 0.98f
-                                base + (1f - base) * p
-                            }
-                        }
-                    }
-                }
-                val quantized = (alpha * 200f).roundToInt()
+            for ((index, letter) in letters.withIndex()) {
+                val quantized = alphas[index] and 127
+                val glow = alphas[index] and 128 != 0
                 if (quantized != runAlpha || glow != runGlow) {
                     flush()
                     runAlpha = quantized
@@ -1237,7 +1314,13 @@ internal fun LyricLettersText(
                 runText.append(letter.text)
             }
             flush()
-        },
+        }.also {
+            cache.key = alphas
+            cache.text = it
+        }
+    }
+    Text(
+        annotated,
         fontSize = fontSize.sp,
         lineHeight = if (fontSize > 20) 38.sp else 26.sp,
         // Sem letterSpacing e sem kerning nem ligadura: a largura
