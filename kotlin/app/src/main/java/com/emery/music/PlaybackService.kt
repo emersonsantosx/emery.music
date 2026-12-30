@@ -45,6 +45,10 @@ class PlaybackService : MediaSessionService() {
     private val handler = Handler(Looper.getMainLooper())
     private var prefs: SharedPreferences? = null
     private var consecutiveErrors = 0
+    // O contador de erros so zera depois de reproducao sustentada:
+    // zerar na troca de faixa fazia a propria troca causada pelo
+    // erro apagar a contagem e a fila girar para sempre.
+    private val clearErrorsRunnable = Runnable { consecutiveErrors = 0 }
 
     private val audioAttributes = AudioAttributes.Builder()
         .setUsage(C.USAGE_MEDIA)
@@ -392,7 +396,7 @@ class PlaybackService : MediaSessionService() {
         object : Player.Listener {
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                 if (player !== activePlayer) return
-                consecutiveErrors = 0
+                handler.removeCallbacks(clearErrorsRunnable)
                 if (player.playWhenReady) recordRecent(mediaItem)
                 scheduleMonitor(0)
             }
@@ -400,7 +404,8 @@ class PlaybackService : MediaSessionService() {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 if (player !== activePlayer) return
                 if (isPlaying) {
-                    consecutiveErrors = 0
+                    handler.removeCallbacks(clearErrorsRunnable)
+                    handler.postDelayed(clearErrorsRunnable, 3000)
                     // Toque numa faixa: a transicao pode chegar antes
                     // do play, entao comecar a tocar tambem registra.
                     recordRecent(player.currentMediaItem)
