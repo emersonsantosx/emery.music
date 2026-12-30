@@ -285,7 +285,13 @@ class PlaybackService : MediaSessionService() {
                 if (!f.outgoing.isPlaying && remaining > 300 &&
                     f.outgoing.playbackState == Player.STATE_READY
                 ) {
-                    f.incoming.pause()
+                    // Ligacao: quem segurava o foco era o antigo.
+                    // Nao pausar o novo, ele assume o foco no commit
+                    // e a retomada automatica nao se perde. Fone
+                    // arrancado e pausa de verdade: os dois param.
+                    val focusLoss = f.outgoing.playbackSuppressionReason ==
+                        Player.PLAYBACK_SUPPRESSION_REASON_TRANSIENT_AUDIO_FOCUS_LOSS
+                    if (!focusLoss) f.incoming.pause()
                     commitFade()
                     return
                 }
