@@ -1983,19 +1983,21 @@ private fun classicCoverBitmap(context: Context, song: Song): ImageBitmap? {
                 var pixels = IntArray(48 * 48)
                 small.getPixels(pixels, 0, 48, 0, 0, 48, 48)
                 small.recycle()
-                // Satura a arte antes do desfoque, 2,4, perto dos
-                // 2,75 da cena da Apple: e por isso que as cores
-                // do fundo parecem mais vivas que as da capa.
-                for (i in pixels.indices) {
-                    val px = pixels[i]
+                // Cor dominante da capa, pesada pelo croma: branco,
+                // preto e cinza quase nao contam.
+                var domR = 0f; var domG = 0f; var domB = 0f; var peso = 0f
+                for (px in pixels) {
                     val r = android.graphics.Color.red(px).toFloat()
                     val g = android.graphics.Color.green(px).toFloat()
                     val b = android.graphics.Color.blue(px).toFloat()
                     val luma = 0.299f * r + 0.587f * g + 0.114f * b
-                    fun sat(v: Float) = (luma + (v - luma) * 2.4f)
-                        .roundToInt().coerceIn(0, 255)
-                    pixels[i] = android.graphics.Color.rgb(sat(r), sat(g), sat(b))
+                    val w = abs(r - luma) + abs(g - luma) + abs(b - luma)
+                    domR += (r - luma) * w
+                    domG += (g - luma) * w
+                    domB += (b - luma) * w
+                    peso += w
                 }
+                if (peso > 0f) { domR /= peso; domG /= peso; domB /= peso }
                 // Desfoque muito forte, uma vez so: seis passadas
                 // sobre 48px dao sigma perto de 13 por cento da
                 // copia, a mancha eterea da previa. Com tres
@@ -2010,6 +2012,33 @@ private fun classicCoverBitmap(context: Context, song: Song): ImageBitmap? {
                 // sobre a cena inteira, como na Apple. Mascara
                 // radial por copia desenhava circulos visiveis
                 // no fundo, o bug que o Emerson apontou.
+                // Tom como no Apple Music, ajustado DEPOIS da
+                // mistura: a luz e achatada em volta da media (capa
+                // clara fica clara e lisa, capa escura segue escura)
+                // e a cor dominante aquece as areas cinzentas.
+                var media = 0f
+                for (px in pixels) {
+                    media += 0.299f * android.graphics.Color.red(px) +
+                        0.587f * android.graphics.Color.green(px) +
+                        0.114f * android.graphics.Color.blue(px)
+                }
+                media /= pixels.size
+                val clara = ((media - 80f) / 60f).coerceIn(0f, 1f)
+                val alvo = media + (158f - media) * clara
+                for (i in pixels.indices) {
+                    val px = pixels[i]
+                    val r = android.graphics.Color.red(px).toFloat()
+                    val g = android.graphics.Color.green(px).toFloat()
+                    val b = android.graphics.Color.blue(px).toFloat()
+                    val luma = 0.299f * r + 0.587f * g + 0.114f * b
+                    val luz = alvo + (luma - media) * 0.4f
+                    fun tom(v: Float, dom: Float) =
+                        (luz + (v - luma) * 0.825f + dom * 0.5f)
+                            .roundToInt().coerceIn(0, 255)
+                    pixels[i] = android.graphics.Color.rgb(
+                        tom(r, domR), tom(g, domG), tom(b, domB)
+                    )
+                }
                 val blurred = Bitmap.createBitmap(48, 48, Bitmap.Config.ARGB_8888)
                 blurred.setPixels(pixels, 0, 48, 0, 0, 48, 48)
                 result = blurred.asImageBitmap()
@@ -2077,13 +2106,13 @@ internal fun ClassicAlbumBackground(
     // Apple. O tempo e lido so dentro das camadas graficas das
     // copias, entao nao recompõe a tela a cada quadro.
     val sceneTime = remember { mutableFloatStateOf(0f) }
-    val sceneSpeed = remember { mutableFloatStateOf(1.7f) }
+    val sceneSpeed = remember { mutableFloatStateOf(5f) }
     LaunchedEffect(playing, lyricsOpen, queueOpen) {
         if (!playing) return@LaunchedEffect
         val target = when {
-            lyricsOpen -> 2.4f
-            queueOpen -> 2.0f
-            else -> 1.7f
+            lyricsOpen -> 10f
+            queueOpen -> 5.5f
+            else -> 5f
         }
         var last = System.nanoTime()
         while (true) {
@@ -2101,34 +2130,36 @@ internal fun ClassicAlbumBackground(
     // a fila fica no meio do caminho e tudo desliza em 1,1 segundo.
     val satExtraState = animateFloatAsState(
         targetValue = when {
-            lyricsOpen -> 1.08f
-            queueOpen -> 1.04f
+            lyricsOpen -> 1.5f
+            queueOpen -> 1.08f
             else -> 1f
         },
         animationSpec = tween(1100), label = "fundo-saturacao"
     )
     val brightnessState = animateFloatAsState(
         targetValue = when {
-            lyricsOpen -> 0.94f
-            queueOpen -> 0.91f
-            else -> 0.88f
+            lyricsOpen -> 0.97f
+            queueOpen -> 0.98f
+            else -> 1f
         },
         animationSpec = tween(1100), label = "fundo-brilho"
     )
     val contrastValueState = animateFloatAsState(
         targetValue = when {
-            lyricsOpen -> 1.09f
-            queueOpen -> 1.08f
-            else -> 1.06f
+            lyricsOpen -> 1.04f
+            queueOpen -> 1f
+            else -> 1f
         },
         animationSpec = tween(1100), label = "fundo-contraste"
     )
     val veilOpacityState = animateFloatAsState(
-        targetValue = (when {
-            lyricsOpen -> 0.48f
-            queueOpen -> 0.52f
-            else -> 0.55f
-        } + if (lyricsOpen && contrast) 0.25f else 0f).coerceAtMost(1f),
+        // Quase sem veu, como na Apple. So o modo de alto
+        // contraste da letra escurece de verdade.
+        targetValue = when {
+            lyricsOpen && contrast -> 0.75f
+            lyricsOpen -> 0.2f
+            else -> 0.12f
+        },
         animationSpec = tween(1100), label = "fundo-veu"
     )
     // Desfoque forte sobre o conjunto, o passo que faltava:
@@ -2139,9 +2170,9 @@ internal fun ClassicAlbumBackground(
     // mesmo: nenhuma forma geometrica reconhecivel, so nevoa.
     val sceneBlurState = animateFloatAsState(
         targetValue = when {
-            lyricsOpen -> 52f
-            queueOpen -> 56f
-            else -> 60f
+            lyricsOpen -> 64f
+            queueOpen -> 84f
+            else -> 90f
         },
         animationSpec = tween(1100), label = "fundo-desfoque"
     )
