@@ -507,7 +507,7 @@ internal fun SettingsScreen(
                             "ou carregamento, o timer passa para a música que ficou tocando.",
                         color = c.muted, fontSize = 13.sp, lineHeight = 18.sp,
                         fontFamily = EmeryFont,
-                        modifier = Modifier.padding(horizontal = 16.dp, top = 4.dp, bottom = 14.dp)
+                        modifier = Modifier.padding(start = 16.dp, top = 4.dp, end = 16.dp, bottom = 14.dp)
                     )
                     }
                 }
