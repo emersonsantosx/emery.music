@@ -76,6 +76,16 @@ class PlaybackService : MediaSessionService() {
         var incomingBufferingSinceMs: Long = 0
         var outgoingBufferingSinceMs: Long = 0
         var frozen: Boolean = false
+        // "No fim desta musica" ligado durante a mistura (item
+        // 36): a referencia e a musica mais alta no momento de
+        // ligar, decidida uma vez e guardada aqui. Sem guardar,
+        // a referencia trocaria sozinha quando o fade passasse
+        // da metade, que era o problema. Se a referencia e a
+        // que esta saindo, a pausa acontece quando ela termina,
+        // mesmo com a proxima ja entrando; se e a que esta
+        // entrando, vale o fim dela, como fora do crossfade.
+        var endOfSongDecided: Boolean = false
+        var endOfSongOnOutgoing: Boolean = false
     }
 
     private var fade: FadeState? = null
@@ -95,12 +105,45 @@ class PlaybackService : MediaSessionService() {
     // Timer de sono mora no servico: na tela ele dependia de
     // recomposicao, que para com a tela apagada ou o app em segundo
     // plano, e a musica seguia tocando a noite inteira.
+    //
+    // Semantica unica, a mesma que a tela explica (itens 36 e
+    // 70): o timer de minutos conta tempo de reproducao, nao
+    // relogio. So anda enquanto alguma musica esta audivel;
+    // pausar, ligacao, foco perdido e carregamento congelam a
+    // contagem, e ela nunca expira em silencio com a musica
+    // parada. A chave "timer-termina-em" guarda agora o tempo
+    // que falta em milissegundos de reproducao (o nome ficou
+    // porque a tela le e grava a mesma chave), atualizado pelo
+    // servico enquanto toca e ao congelar: o rotulo das
+    // configuracoes le esse restante e nao fica velho. Valor
+    // grande demais para ser restante e o prazo absoluto da
+    // versao antiga, convertido na primeira leitura.
+    private var timerArmed: Boolean = false
+    // Restante no instante da ancora; congelado, e o restante.
+    private var timerRemainingMs: Long = 0
+    // uptimeMillis de quando a contagem (re)comecou; nulo e
+    // contagem congelada. uptime para no sono profundo, igual
+    // ao Handler, entao silencio de aparelho dormindo nao conta.
+    private var timerAnchorUptimeMs: Long? = null
+    // Gravacao do proprio servico nao pode realimentar o
+    // listener e reancorar a contagem no valor gravado, que ja
+    // nasce alguns milissegundos velho. O listener do
+    // SharedPreferences e chamado na mesma thread do apply.
+    private var writingTimerPrefs: Boolean = false
+
     private val timerRunnable = Runnable {
-        activePlayer?.pause()
-        prefs?.edit()
-            ?.putInt("timer-minutos", 0)
-            ?.putLong("timer-termina-em", 0)
-            ?.apply()
+        if (!timerArmed || timerAnchorUptimeMs == null) return@Runnable
+        val remaining = timerRemainingNowMs()
+        if (remaining <= 0) {
+            expireSleepTimer()
+        } else {
+            // Grava o restante de tempos em tempos: o rotulo da
+            // tela anda junto e, se o processo morrer tocando,
+            // o timer retoma do ultimo restante gravado em vez
+            // de expirar ou voltar ao comeco.
+            persistTimerRemaining(remaining)
+            scheduleTimerTick()
+        }
     }
 
     private val monitorRunnable = Runnable { tickCrossfade() }
@@ -108,40 +151,253 @@ class PlaybackService : MediaSessionService() {
     private val prefsListener =
         SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
             when (key) {
-                "timer-minutos", "timer-termina-em", "timer-fim-musica" -> {
-                    applySleepTimer()
-                    scheduleMonitor(0)
+                // Cada chave cuida da sua parte: desligar o fim
+                // da musica nao reancora o timer de minutos, e
+                // escolher minutos nao troca a referencia do fim
+                // da musica no meio de um fade.
+                "timer-minutos", "timer-termina-em" -> {
+                    if (!writingTimerPrefs) {
+                        syncTimedTimerFromPrefs()
+                        scheduleMonitor(0)
+                    }
+                }
+                "timer-fim-musica" -> {
+                    if (!writingTimerPrefs) {
+                        applyEndOfSongSetting()
+                        scheduleMonitor(0)
+                    }
                 }
                 "crossfade-segundos" -> scheduleMonitor(0)
             }
         }
 
-    private fun applySleepTimer() {
-        val p = prefs ?: return
-        val exo = activePlayer ?: return
-        handler.removeCallbacks(timerRunnable)
-        val endsAt = p.getLong("timer-termina-em", 0)
-        if (p.getInt("timer-minutos", 0) > 0 && endsAt > 0) {
-            val wait = endsAt - System.currentTimeMillis()
-            if (wait <= 0) {
-                exo.pause()
-                p.edit().putInt("timer-minutos", 0).putLong("timer-termina-em", 0).apply()
-            } else {
-                handler.postDelayed(timerRunnable, wait)
-            }
+    private fun timerRemainingNowMs(): Long {
+        if (!timerArmed) return 0
+        val anchor = timerAnchorUptimeMs ?: return timerRemainingMs
+        val elapsed = SystemClock.uptimeMillis() - anchor
+        return (timerRemainingMs - elapsed).coerceAtLeast(0)
+    }
+
+    // Musica audivel agora: fora do fade e o ativo tocando;
+    // durante o fade, qualquer um dos dois tocando e musica no
+    // ar, e a contagem anda uma vez so, sem dobrar nem trocar
+    // de dono quando a sessao troca no comeco da mistura.
+    private fun audiblePlaying(): Boolean {
+        val f = fade
+        return if (f != null) {
+            f.incoming.isPlaying || f.outgoing.isPlaying
+        } else {
+            activePlayer?.isPlaying == true
         }
-        // No fim desta musica: pausa no fim do item, inclusive com
-        // repetir uma faixa e na ultima da fila, onde a troca de
-        // musica observada pela tela nunca acontecia. Durante um
-        // fade o ativo ja e a musica nova, entao o timer passa a
-        // valer para o fim dela, e o antigo ja esta marcado para
-        // parar no fim dele pelo proprio fade.
-        exo.setPauseAtEndOfMediaItems(p.getBoolean("timer-fim-musica", false))
+    }
+
+    private fun scheduleTimerTick() {
+        handler.removeCallbacks(timerRunnable)
+        if (!timerArmed || timerAnchorUptimeMs == null) return
+        // Acorda no vencimento ou antes, para gravar o restante.
+        val delay = minOf(timerRemainingNowMs(), 10_000L).coerceAtLeast(0)
+        handler.postDelayed(timerRunnable, delay)
+    }
+
+    private fun persistTimerRemaining(remainingMs: Long) {
+        val p = prefs ?: return
+        if (p.getLong("timer-termina-em", 0) == remainingMs) return
+        writingTimerPrefs = true
+        try {
+            p.edit().putLong("timer-termina-em", remainingMs).apply()
+        } finally {
+            writingTimerPrefs = false
+        }
+    }
+
+    private fun clearTimedTimerPrefs() {
+        val p = prefs ?: return
+        writingTimerPrefs = true
+        try {
+            p.edit()
+                .putInt("timer-minutos", 0)
+                .putLong("timer-termina-em", 0)
+                .apply()
+        } finally {
+            writingTimerPrefs = false
+        }
+    }
+
+    private fun cancelTimedTimer() {
+        timerArmed = false
+        timerRemainingMs = 0
+        timerAnchorUptimeMs = null
+        handler.removeCallbacks(timerRunnable)
+    }
+
+    // Contagem congela quando o som para, qualquer que seja o
+    // motivo, e o restante gravado e o que a tela mostra.
+    private fun freezeTimerCounting() {
+        if (!timerArmed || timerAnchorUptimeMs == null) return
+        if (audiblePlaying()) return
+        val remaining = timerRemainingNowMs()
+        timerRemainingMs = remaining
+        timerAnchorUptimeMs = null
+        handler.removeCallbacks(timerRunnable)
+        if (remaining <= 0) expireSleepTimer() else persistTimerRemaining(remaining)
+    }
+
+    private fun resumeTimerCounting() {
+        if (!timerArmed || timerAnchorUptimeMs != null) return
+        if (!audiblePlaying()) return
+        timerAnchorUptimeMs = SystemClock.uptimeMillis()
+        scheduleTimerTick()
+    }
+
+    private fun expireSleepTimer() {
+        cancelTimedTimer()
+        clearTimedTimerPrefs()
+        val f = fade
+        if (f != null) {
+            // Vencer no meio do crossfade pausa a mistura como
+            // ela esta, sem descartar a musica que estava
+            // saindo: dar play retoma o fade de onde parou.
+            f.outgoing.pause()
+            f.incoming.pause()
+            resetFadeClocks(f)
+        } else {
+            activePlayer?.pause()
+        }
+    }
+
+    private fun syncTimedTimerFromPrefs() {
+        val p = prefs ?: return
+        val minutes = p.getInt("timer-minutos", 0)
+        if (minutes <= 0) {
+            cancelTimedTimer()
+            return
+        }
+        var stored = p.getLong("timer-termina-em", 0)
+        // Prazo absoluto da versao antiga: vira restante de
+        // reproducao a partir de agora. Prazo ja vencido era
+        // timer expirado, entao desliga de vez em vez de o
+        // rotulo ficar mostrando um minuto que nao existe.
+        if (stored > 86_400_000L) {
+            val remaining = stored - System.currentTimeMillis()
+            if (remaining <= 0) {
+                cancelTimedTimer()
+                clearTimedTimerPrefs()
+                return
+            }
+            stored = remaining
+            persistTimerRemaining(stored)
+        }
+        if (stored <= 0) {
+            cancelTimedTimer()
+            clearTimedTimerPrefs()
+            return
+        }
+        val maxRemaining = minutes * 60_000L
+        if (stored > maxRemaining) {
+            stored = maxRemaining
+            persistTimerRemaining(stored)
+        }
+        // Mesmo timer reaplicado (outra chave mexeu, ou a tela
+        // regravou os mesmos valores): a ancora fica, para a
+        // contagem nao ganhar os segundos desde a ultima
+        // gravacao. Escolha nova chega com restante bem
+        // diferente do atual e recomeca daqui.
+        if (timerArmed && abs(stored - timerRemainingNowMs()) <= 1500) {
+            if (audiblePlaying()) resumeTimerCounting() else freezeTimerCounting()
+            return
+        }
+        timerArmed = true
+        timerRemainingMs = stored
+        timerAnchorUptimeMs = null
+        handler.removeCallbacks(timerRunnable)
+        // Ligar o timer pausado nao conta nada ate dar play.
+        resumeTimerCounting()
+    }
+
+    // Progresso da mistura pelo que falta da musica que sai:
+    // metade do fade e onde os volumes se cruzam, entao antes
+    // disso a mais alta e a que sai, depois e a que entra.
+    private fun fadeProgress(f: FadeState): Float {
+        val remaining = f.outgoingDurationMs - f.outgoing.currentPosition
+        return (1f - remaining.toFloat() / f.fadeMs.toFloat()).coerceIn(0f, 1f)
+    }
+
+    private fun applyEndOfSongSetting() {
+        val armed = prefs?.getBoolean("timer-fim-musica", false) == true
+        val f = fade
+        if (f == null) {
+            // No fim desta musica: pausa no fim do item, inclusive
+            // com repetir uma faixa e na ultima da fila, onde a
+            // troca de musica observada pela tela nunca acontecia.
+            activePlayer?.setPauseAtEndOfMediaItems(armed)
+            return
+        }
+        if (!armed) {
+            f.endOfSongDecided = false
+            f.endOfSongOnOutgoing = false
+            f.incoming.setPauseAtEndOfMediaItems(false)
+            return
+        }
+        // Ligado durante o fade: a referencia e decidida agora,
+        // pela musica mais alta neste momento, e nao muda mais
+        // quando a mistura passar da metade (item 36). Desligar
+        // e ligar de novo decide de novo, no momento novo.
+        if (f.endOfSongDecided) return
+        f.endOfSongDecided = true
+        f.endOfSongOnOutgoing = fadeProgress(f) < 0.5f
+        f.incoming.setPauseAtEndOfMediaItems(!f.endOfSongOnOutgoing)
     }
 
     private fun clearEndOfSongTimer() {
+        fade?.let {
+            it.endOfSongDecided = false
+            it.endOfSongOnOutgoing = false
+        }
         prefs?.edit()?.putBoolean("timer-fim-musica", false)?.apply()
         activePlayer?.setPauseAtEndOfMediaItems(false)
+    }
+
+    // Pausar durante o fade congela a mistura inteira em vez de
+    // encerrar e jogar fora o resto da musica que estava
+    // saindo, que no comeco do fade ainda e a mais alta. Os
+    // relogios do fade zeram aqui e na retomada para o tempo
+    // pausado nao parecer um seek nem estourar o prazo do
+    // carregamento quando voltar.
+    private fun resetFadeClocks(f: FadeState) {
+        f.lastIncomingPositionMs = f.incoming.currentPosition
+        f.lastTickAtMs = SystemClock.elapsedRealtime()
+        f.incomingBufferingSinceMs = 0
+        f.outgoingBufferingSinceMs = 0
+    }
+
+    private fun freezeFade(f: FadeState) {
+        f.outgoing.pause()
+        resetFadeClocks(f)
+        freezeTimerCounting()
+    }
+
+    private fun resumeFade(f: FadeState) {
+        // Play durante ligacao com a mistura congelada: quem
+        // segura o foco e a que sai, e a que entra tocaria na
+        // chamada ate o monitor perceber. Encerra a mistura e
+        // a nova assume o foco, suprimida ate a ligacao acabar,
+        // com a retomada automatica preservada.
+        if (f.outgoing.playbackSuppressionReason ==
+            Player.PLAYBACK_SUPPRESSION_REASON_TRANSIENT_AUDIO_FOCUS_LOSS
+        ) {
+            commitFade()
+            return
+        }
+        resetFadeClocks(f)
+        f.outgoing.playbackParameters = f.incoming.playbackParameters
+        // Se a que entra estava carregando e a que sai ja estava
+        // congelada por isso, ela continua parada ate a nova
+        // voltar; o updateFade solta as duas juntas.
+        if (!f.frozen && f.outgoing.playbackState != Player.STATE_ENDED) {
+            f.outgoing.play()
+        }
+        resumeTimerCounting()
+        scheduleMonitor(0)
     }
 
     // Chave reserva titulo/artista/album, mesma normalizacao da
@@ -273,6 +529,13 @@ class PlaybackService : MediaSessionService() {
         }
         incoming.repeatMode = outgoing.repeatMode
         incoming.playbackParameters = outgoing.playbackParameters
+        // Fim desta musica ligado nao comeca fade (o monitor
+        // segura a troca), entao aqui ele esta desligado; o
+        // false explicito garante que ligar durante a mistura
+        // decide a referencia na hora, sem heranca do reserva.
+        // O timer de minutos nem percebe a troca de sessao: a
+        // ancora continua e o tempo audivel conta uma vez so.
+        incoming.setPauseAtEndOfMediaItems(false)
         // O antigo para no fim dele em vez de avancar sozinho para
         // a mesma musica nova e tocar duplicado em silencio.
         outgoing.setPauseAtEndOfMediaItems(true)
@@ -294,18 +557,30 @@ class PlaybackService : MediaSessionService() {
         applyFadeVolumes(0f)
     }
 
-    // Terminar o fade, por qualquer caminho: fim natural, pausa,
-    // pulo, seek, fila editada ou interrupcao. O novo fica como
-    // ativo com volume cheio e foco de audio, o antigo para, limpa
-    // e vira reserva. Um caminho so, para nenhum estado ficar
-    // preso no meio da mistura.
-    private fun commitFade() {
+    // Terminar o fade: fim natural, pulo, seek, fila editada ou
+    // interrupcao. Pausa nao termina mais, congela a mistura
+    // (freezeFade). O novo fica como ativo com volume cheio e
+    // foco de audio, o antigo para, limpa e vira reserva. Um
+    // caminho so, para nenhum estado ficar preso no meio da
+    // mistura. endOfSongFires so no fim natural com a
+    // referencia na musica que sai: a pausa prometida acontece
+    // e o timer desliga. Nos outros caminhos a mistura foi
+    // interrompida e o timer, se ligado, passa para a musica
+    // que ficou tocando, como a tela explica.
+    private fun commitFade(endOfSongFires: Boolean = false) {
         val f = fade ?: return
+        val fires = endOfSongFires && f.endOfSongOnOutgoing &&
+            prefs?.getBoolean("timer-fim-musica", false) == true
         fade = null
         disarm()
         f.incoming.volume = 1f
         f.incoming.setAudioAttributes(audioAttributes, true)
-        if (f.incoming.playWhenReady &&
+        if (fires) {
+            // Desliga antes de pausar para o listener de pausa
+            // nao tratar esta pausa como fim de item (item 35).
+            clearEndOfSongTimer()
+            f.incoming.pause()
+        } else if (f.incoming.playWhenReady &&
             f.incoming.playbackState != Player.STATE_ENDED
         ) {
             f.incoming.play()
@@ -326,7 +601,15 @@ class PlaybackService : MediaSessionService() {
         f.outgoing.setAudioAttributes(audioAttributes, false)
         activePlayer = f.incoming
         standbyPlayer = f.outgoing
-        applySleepTimer()
+        // So o fim da musica se reaplica no novo ativo. O timer
+        // de minutos segue com a mesma ancora atraves do fade:
+        // reaplicar aqui reancoraria no restante gravado e cada
+        // troca ganharia segundos de graca.
+        if (!fires) applyEndOfSongSetting()
+        // Se a mistura terminou em silencio (carregamento, foco
+        // perdido), a contagem congela; se o novo ja esta
+        // audivel, ela continua ou retoma daqui.
+        if (audiblePlaying()) resumeTimerCounting() else freezeTimerCounting()
         scheduleMonitor(200)
     }
 
@@ -343,9 +626,24 @@ class PlaybackService : MediaSessionService() {
         val seeked = f.incoming.isPlaying && timeDelta > 0 &&
             abs(positionDelta - timeDelta) > 1500
         when {
-            // Pausa, timer ou fone arrancado: os dois param, a
-            // musica nova fica pausada onde estava.
-            !f.incoming.playWhenReady -> commitFade()
+            // Pausa, timer vencido ou fone arrancado no meio da
+            // mistura: os dois param onde estao e o fade fica
+            // congelado, sem jogar fora o resto da musica que
+            // estava saindo. So encerra se, pausado, o usuario
+            // pulou, buscou ou editou a fila: ai a musica nova
+            // escolhida assume sozinha. Sem isso, fica congelado
+            // e o monitor nao fica acordando a toa; o play religa.
+            !f.incoming.playWhenReady -> {
+                if (f.incoming.currentMediaItemIndex != f.targetIndex ||
+                    queueSignature(f.incoming, includeRepeat = false) != f.queueHash ||
+                    f.outgoing.currentMediaItemIndex != f.outgoingIndex ||
+                    abs(positionDelta) > 1500
+                ) {
+                    commitFade()
+                } else {
+                    freezeFade(f)
+                }
+            }
             // Pulo manual, tocar outra musica ou fila editada no
             // meio do fade: a musica nova ja e a ativa, so falta
             // tirar o antigo de baixo e devolver o volume cheio.
@@ -370,6 +668,9 @@ class PlaybackService : MediaSessionService() {
                 ) {
                     f.outgoing.pause()
                     f.frozen = true
+                    // Silencio dos dois lados: o timer de sono
+                    // congela junto, nao conta carregamento.
+                    freezeTimerCounting()
                 }
             }
             // Buffering longo da antiga: ela nao volta a tempo de
@@ -381,10 +682,7 @@ class PlaybackService : MediaSessionService() {
                     f.outgoingBufferingSinceMs = nowMs
                 }
                 if (nowMs - f.outgoingBufferingSinceMs > 1500) commitFade()
-                else applyFadeVolumes(
-                    (1f - (f.outgoingDurationMs - f.outgoing.currentPosition)
-                        .toFloat() / f.fadeMs.toFloat()).coerceIn(0f, 1f)
-                )
+                else applyFadeVolumes(fadeProgress(f))
             }
             else -> {
                 if (f.frozen) {
@@ -395,6 +693,7 @@ class PlaybackService : MediaSessionService() {
                     if (f.outgoing.playbackState != Player.STATE_ENDED) {
                         f.outgoing.play()
                     }
+                    resumeTimerCounting()
                 }
                 f.outgoingBufferingSinceMs = 0
                 val remaining = f.outgoingDurationMs - f.outgoing.currentPosition
@@ -414,13 +713,15 @@ class PlaybackService : MediaSessionService() {
                     commitFade()
                     return
                 }
-                val progress =
-                    (1f - remaining.toFloat() / f.fadeMs.toFloat()).coerceIn(0f, 1f)
+                val progress = fadeProgress(f)
                 applyFadeVolumes(progress)
                 if (progress >= 1f ||
                     f.outgoing.playbackState == Player.STATE_ENDED
                 ) {
-                    commitFade()
+                    // Fim natural da que sai: se o fim desta
+                    // musica foi ligado com ela mais alta, e aqui
+                    // que a pausa prometida acontece.
+                    commitFade(endOfSongFires = true)
                 }
             }
         }
@@ -431,9 +732,11 @@ class PlaybackService : MediaSessionService() {
         if (currentFade != null) {
             // Desligar o crossfade no meio da mistura nao
             // interrompe a que ja comecou: ela termina suave e a
-            // proxima troca ja e corte seco (item 68).
+            // proxima troca ja e corte seco (item 68). Fade
+            // congelado por pausa nao reagenda: eventos de pulo,
+            // busca, fila e play chamam o monitor quando precisa.
             updateFade(currentFade)
-            if (fade != null) scheduleMonitor(40)
+            if (fade?.incoming?.playWhenReady == true) scheduleMonitor(40)
             return
         }
         val active = activePlayer ?: return
@@ -581,6 +884,28 @@ class PlaybackService : MediaSessionService() {
                 ) {
                     saveResume(player)
                 }
+                // Busca manual durante o fade, tocando ou com a
+                // mistura congelada: a posicao buscada e da musica
+                // nova que a tela mostra, entao ela assume sozinha
+                // e a antiga sai de baixo na hora, sem esperar o
+                // monitor perceber o pulo de posicao. O seek
+                // interno que posiciona o reserva na musica nova
+                // chega aqui tambem, ja com o fade ativo: ele sai
+                // de outra musica e pousa no comeco da nova, entao
+                // nao conta como busca do usuario. Busca pequena
+                // no comecinho da nova nao encerra, so desloca a
+                // mistura um pouco; busca grande o monitor pega.
+                val f = fade
+                val seekFromIncoming =
+                    oldPosition.mediaItemIndex == f?.targetIndex &&
+                        oldPosition.positionMs > 250
+                val seekAway = newPosition.mediaItemIndex != f?.targetIndex
+                if (reason == Player.DISCONTINUITY_REASON_SEEK &&
+                    f != null && f.incoming === player &&
+                    (seekFromIncoming || seekAway)
+                ) {
+                    commitFade()
+                }
             }
 
             override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) {
@@ -598,9 +923,17 @@ class PlaybackService : MediaSessionService() {
                     // Toque numa faixa: a transicao pode chegar antes
                     // do play, entao comecar a tocar tambem registra.
                     recordRecent(player.currentMediaItem)
+                    // Som de volta, play, fim da ligacao ou do
+                    // carregamento: a contagem do timer retoma.
+                    resumeTimerCounting()
                     scheduleMonitor(0)
                     return
                 }
+                // Som parou, pausa, ligacao, foco ou carregamento:
+                // a contagem congela no restante atual. Durante o
+                // fade, se a outra musica ainda esta audivel, o
+                // freezeTimerCounting segura a contagem andando.
+                freezeTimerCounting()
                 // A pausa no fim do item desarma o timer, para o
                 // proximo play nao pausar de novo no mesmo ponto.
                 // So o fim de verdade desarma (item 35): pausar nos
@@ -616,13 +949,20 @@ class PlaybackService : MediaSessionService() {
 
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
                 if (player !== activePlayer) return
+                val f = fade
                 if (playWhenReady) {
+                    // Play com a mistura congelada retoma as duas
+                    // musicas de onde pararam, nao so a nova.
+                    if (f != null && f.incoming === player) resumeFade(f)
                     scheduleMonitor(0)
                 } else {
                     // Pausa salva posicao e musica na hora, sem
                     // esperar o polling da tela (item 40).
                     saveResume(player)
-                    if (fade?.incoming === player) commitFade()
+                    // Pausa durante o fade congela a mistura em
+                    // vez de encerrar e descartar o resto da
+                    // musica que estava saindo (item 36).
+                    if (f != null && f.incoming === player) freezeFade(f)
                 }
             }
 
@@ -712,7 +1052,11 @@ class PlaybackService : MediaSessionService() {
         first.addListener(playerListener(first))
         second.addListener(playerListener(second))
         prefs?.registerOnSharedPreferenceChangeListener(prefsListener)
-        applySleepTimer()
+        // Timer gravado volta congelado: so conta quando der
+        // play, nunca expira com o servico recem-criado e a
+        // musica parada.
+        syncTimedTimerFromPrefs()
+        applyEndOfSongSetting()
         val openApp = PendingIntent.getActivity(
             this, 0,
             Intent(this, MainActivity::class.java),
@@ -769,6 +1113,10 @@ class PlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        // Restante exato gravado antes de soltar os
+        // reprodutores: se o servico voltar, o timer continua
+        // do tempo de reproducao que faltava, congelado.
+        if (timerArmed) persistTimerRemaining(timerRemainingNowMs())
         handler.removeCallbacks(timerRunnable)
         handler.removeCallbacks(monitorRunnable)
         prefs?.unregisterOnSharedPreferenceChangeListener(prefsListener)

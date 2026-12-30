@@ -418,26 +418,44 @@ internal fun SettingsScreen(
                         }
                         Text(
                             "Mistura o fim de uma música com o começo da próxima. " +
-                                "Zero desliga e a troca volta a ser direta.",
+                                "Zero desliga e a troca volta a ser direta. " +
+                                "Pausar no meio da mistura congela as duas músicas; " +
+                                "retomar continua a mistura de onde parou.",
                             color = c.muted, fontSize = 13.sp, lineHeight = 18.sp,
                             fontFamily = EmeryFont, modifier = Modifier.padding(top = 4.dp)
                         )
                     }
                 }
                 SettingsDivider()
-                // Rotulo do timer anda com o relogio: sem o tique
-                // ele ficava congelado no minuto da abertura.
+                // O timer conta tempo de reproducao: a chave
+                // guarda o restante em milissegundos, atualizado
+                // pelo servico enquanto toca e congelado ao
+                // pausar. O rotulo le esse restante, entao nao
+                // fica velho nem anda com a musica parada. Valor
+                // grande demais e o prazo absoluto da versao
+                // antiga, ainda nao convertido pelo servico: ai
+                // o restante sai do relogio, com tique so nesse
+                // caso, ate a conversao gravar o restante.
                 var timerTick by remember { mutableLongStateOf(System.currentTimeMillis()) }
-                LaunchedEffect(config.timerMinutes, config.timerEndsAt) {
-                    while (config.timerMinutes > 0 && config.timerEndsAt > System.currentTimeMillis()) {
+                LaunchedEffect(config.timerEndsAt) {
+                    timerTick = System.currentTimeMillis()
+                    while (config.timerEndsAt > 86_400_000L) {
                         delay(20_000)
                         timerTick = System.currentTimeMillis()
                     }
                 }
+                val timerRemainingMs = if (config.timerEndsAt > 86_400_000L) {
+                    (config.timerEndsAt - timerTick).coerceAtLeast(0)
+                } else {
+                    config.timerEndsAt.coerceAtLeast(0)
+                }
                 val timerLabel = when {
                     config.timerEndOfSong -> "Fim da música"
-                    config.timerMinutes > 0 -> {
-                        val left = ((config.timerEndsAt - timerTick) / 60000L).coerceAtLeast(1)
+                    config.timerMinutes > 0 && timerRemainingMs > 0 -> {
+                        // Teto, nao piso: com 14 min e 59 s
+                        // tocando pela frente, o rotulo e 15 min,
+                        // e so cai para 14 quando falta 14 cheios.
+                        val left = (timerRemainingMs + 59_999L) / 60_000L
                         "Pausa em $left min"
                     }
                     else -> "Desligado"
@@ -464,7 +482,10 @@ internal fun SettingsScreen(
                                     else -> {
                                         config.timerEndOfSong = false
                                         config.timerMinutes = value
-                                        config.timerEndsAt = System.currentTimeMillis() + value * 60000L
+                                        // Restante de reproducao, nao
+                                        // prazo no relogio: pausar
+                                        // congela a contagem.
+                                        config.timerEndsAt = value * 60000L
                                     }
                                 }
                                 onChanged()
@@ -476,6 +497,18 @@ internal fun SettingsScreen(
                             if (chosen) LineIcon(LineIcons.check, TintState.accent, Modifier.size(18.dp), 2.2f)
                         }
                     }
+                    Text(
+                        "O timer conta só o tempo tocando: pausar, ligação ou " +
+                            "carregamento congelam a contagem. No fim desta música, " +
+                            "vale a música mais alta no momento de ligar: durante o " +
+                            "crossfade, se for a que está saindo, pausa quando ela " +
+                            "termina; se for a que está entrando, pausa no fim dela. " +
+                            "Se a mistura for interrompida por pulo, busca, ligação " +
+                            "ou carregamento, o timer passa para a música que ficou tocando.",
+                        color = c.muted, fontSize = 13.sp, lineHeight = 18.sp,
+                        fontFamily = EmeryFont,
+                        modifier = Modifier.padding(horizontal = 16.dp, top = 4.dp, bottom = 14.dp)
+                    )
                     }
                 }
             }
