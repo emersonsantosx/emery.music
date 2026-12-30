@@ -30,7 +30,10 @@ private fun httpGet(
         HttpResult(conn.inputStream.bufferedReader().use { it.readText() }, true)
     } else {
         try { conn.errorStream?.close() } catch (_: Exception) {}
-        HttpResult(null, true)
+        // Erro de servidor nao e resposta: 429/500/403 nao podem
+        // marcar ausencia de letra ou foto por dias. So 404 diz
+        // de verdade que nao tem.
+        HttpResult(null, code == 404)
     }
 } catch (_: Exception) {
     HttpResult(null, false)
@@ -1403,18 +1406,21 @@ object Lyrics {
             CacheStore.touch(file)
             readCache(file)?.let { return it }
         }
-        val noneFile = File(dir, "$key.none")
-        if (noneFile.exists()) {
-            val markedAt = try { noneFile.readText().trim().toLongOrNull() ?: 0L } catch (_: Exception) { 0L }
-            // Ausencia marcada vale tres dias: fonte nova ou letra
-            // recem-cadastrada nao fica escondida para sempre.
-            if (System.currentTimeMillis() - markedAt < 3L * 24 * 3600 * 1000) {
-                return LyricsResult(emptyList())
-            }
-        }
         val prefs = context.getSharedPreferences("emery", Context.MODE_PRIVATE)
         val config = loadConfig(prefs.getString("fontes-letra-v1", null))
             .filter { it.enabled }
+        val configSig = saveConfig(config)
+        val noneFile = File(dir, "$key.none")
+        if (noneFile.exists() && config.isNotEmpty()) {
+            val parts = try { noneFile.readText().trim().split("|", limit = 2) } catch (_: Exception) { emptyList() }
+            val markedAt = parts.firstOrNull()?.toLongOrNull() ?: 0L
+            // Ausencia vale tres dias e so para a mesma configuracao:
+            // ligar fonte nova fura a ausencia na hora.
+            if (parts.getOrNull(1) == configSig &&
+                System.currentTimeMillis() - markedAt < 3L * 24 * 3600 * 1000) {
+                return LyricsResult(emptyList())
+            }
+        }
         if (config.isEmpty()) return LyricsResult(emptyList(), noSources = true)
         var allResponded = true
         for (state in config) {
@@ -1447,7 +1453,7 @@ object Lyrics {
         // Ausencia so depois de todas falharem respondendo. Sem
         // internet em alguma fonte, a proxima abertura tenta de novo.
         if (allResponded) {
-            try { noneFile.writeText(System.currentTimeMillis().toString()) } catch (_: Exception) {}
+            try { noneFile.writeText(System.currentTimeMillis().toString() + "|" + configSig) } catch (_: Exception) {}
         }
         return LyricsResult(emptyList(), offline = !allResponded)
     }
