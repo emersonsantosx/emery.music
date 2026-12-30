@@ -19,7 +19,9 @@ import java.util.concurrent.atomic.AtomicLong
  */
 object CacheStore {
     /** Teto dos downloads guardados, em bytes: 64 MB. */
-    const val MAX_BYTES: Long = 64L * 1024 * 1024
+    // 40 MB gerenciados + 24 MB do Coil = teto real de 64 MB
+    // (auditoria 26: antes o Coil ficava fora da conta).
+    const val MAX_BYTES: Long = 40L * 1024 * 1024
 
     /** Pastas gerenciadas dentro do cache do Android. */
     private val MANAGED = listOf(
@@ -32,10 +34,45 @@ object CacheStore {
         "letra-v3", "letra-v2", "letra-v1", "sobre-v3", "sobre-v2", "rostos-v1", "pasta-tags"
     )
 
+    /** Versoes antigas do cache: nao sao mais lidas, so ocupam o
+     *  teto. A poda apaga o conteudo delas sempre, nao so quando
+     *  estoura o limite. */
+    private val OBSOLETE = listOf(
+        "artista-v13", "artista-v12", "artista-v11", "artista-v10", "artista-v9",
+        "artista-v8", "artista-v7", "artista-thumb-v7", "artista-thumb-v6",
+        "letra-v2", "letra-v1", "sobre-v2"
+    )
+
     private val lastPruneAt = AtomicLong(0L)
 
     fun dir(context: Context, name: String): File =
         File(context.cacheDir, name).apply { mkdirs() }
+
+    /** Escreve sem disputar temporario nem deixar arquivo pela
+     *  metade: cada escrita usa um temporario unico na mesma pasta
+     *  e so troca pelo destino no fim, com rename. Duas buscas ao
+     *  mesmo tempo, pular faixas rapido ou o aplicativo fechar no
+     *  meio nao corrompem o cache que ja estava bom. */
+    fun writeAtomically(file: File, bytes: ByteArray): Boolean {
+        val parent = file.parentFile ?: return false
+        var tmp: File? = null
+        return try {
+            parent.mkdirs()
+            tmp = File.createTempFile(file.name + ".", ".tmp", parent)
+            tmp.writeBytes(bytes)
+            if (!tmp.renameTo(file)) {
+                tmp.copyTo(file, overwrite = true)
+                tmp.delete()
+            }
+            true
+        } catch (_: Exception) {
+            try { tmp?.delete() } catch (_: Exception) {}
+            false
+        }
+    }
+
+    fun writeTextAtomically(file: File, text: String): Boolean =
+        writeAtomically(file, text.toByteArray(Charsets.UTF_8))
 
     /** Marca uso recente para a limpeza apagar primeiro o que ninguem
      *  abre ha mais tempo. So mexe no arquivo se ele ja estiver velho,
@@ -62,23 +99,40 @@ object CacheStore {
         if (now - last < 60_000L) return
         if (!lastPruneAt.compareAndSet(last, now)) return
         try {
+            // Cache de versao antiga nao e mais lido: apaga sempre,
+            // para nao roubar o teto das fotos e letras atuais.
+            // Temporario velho e resto de escrita interrompida.
+            for (name in OBSOLETE) {
+                File(context.cacheDir, name).walkTopDown().forEach { file ->
+                    if (file.isFile) try { file.delete() } catch (_: Exception) {}
+                }
+            }
             val files = mutableListOf<File>()
             var total = 0L
             for (name in MANAGED) {
+                if (name in OBSOLETE) continue
                 val dir = File(context.cacheDir, name)
                 dir.walkTopDown().forEach { file ->
-                    if (file.isFile) {
-                        files += file
-                        total += file.length()
+                    if (!file.isFile) return@forEach
+                    if (file.name.endsWith(".tmp") &&
+                        now - file.lastModified() > 3600_000L
+                    ) {
+                        try { file.delete() } catch (_: Exception) {}
+                        return@forEach
                     }
+                    files += file
+                    total += file.length()
                 }
             }
             if (total <= MAX_BYTES) return
             // Apaga ate 90% do teto, para nao limpar de novo no
-            // proximo download pequeno.
+            // proximo download pequeno. Arquivo recem-baixado nao
+            // entra: a poda roda logo depois do download e nao pode
+            // apagar justamente o que acabou de chegar e esta em uso.
             val target = MAX_BYTES * 9 / 10
             for (file in files.sortedBy { it.lastModified() }) {
                 if (total <= target) break
+                if (now - file.lastModified() < 60_000L) continue
                 val size = file.length()
                 if (file.delete()) total -= size
             }

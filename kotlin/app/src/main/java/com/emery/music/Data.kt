@@ -2,12 +2,15 @@ package com.emery.music
 
 import android.content.ContentUris
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
 import androidx.compose.runtime.Immutable
 import androidx.documentfile.provider.DocumentFile
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.security.MessageDigest
 import java.text.Normalizer
@@ -23,6 +26,13 @@ data class Song(
     val albumId: Long,
     val genre: String,
     val year: Int,
+    // Chave de ordem do disco: disco * 1000 + faixa, como o
+    // MediaStore entrega. Album de varios discos ordena disco a
+    // disco em todas as telas que ordenam por track, sem cada tela
+    // precisar saber do disco. Disco e faixa separados ficam em
+    // disc e trackNumber, para exibir e conferir sem desfazer a
+    // conta. Antes o % 1000 jogava o disco fora e a faixa 1 do
+    // disco 2 caia no meio do disco 1.
     val track: Int,
     val durationMs: Long,
     val uri: Uri,
@@ -35,6 +45,12 @@ data class Song(
     val addedAt: Long = 0,
     // Artista do album: coletanea e participacao nao despedaçam o disco.
     val albumArtist: String = "",
+    // Disco e faixa separados: disc 0 quando a tag nao diz, faixa
+    // so o numero dentro do disco. Mostrar "disco 2" na tela do
+    // album exige mexer nas telas, fora daqui; a ordem ja sai
+    // certa pelo track combinado.
+    val disc: Int = 0,
+    val trackNumber: Int = 0,
 ) {
     // Chaves prontas, calculadas uma vez na leitura (thread de IO).
     // Antes normalize() com regex rodava em cada linha, busca e agrupamento.
@@ -160,7 +176,11 @@ object Library {
             projection += MediaStore.Audio.Media.GENRE
             projection += "album_artist"
         }
-        val selection = "${MediaStore.Audio.Media.IS_MUSIC} != 0 AND ${MediaStore.Audio.Media.DURATION} > 10000"
+        // Sem corte de 10 segundos: interludio e introducao curta
+        // sao musica da biblioteca e sumiam da lista, enquanto no
+        // modo pasta apareciam. IS_MUSIC ja separa toque e aviso.
+        // Duracao zero ou negativa e registro quebrado, fica fora.
+        val selection = "${MediaStore.Audio.Media.IS_MUSIC} != 0 AND ${MediaStore.Audio.Media.DURATION} > 0"
         try {
             context.contentResolver.query(
                 collection, projection.toTypedArray(), selection, null,
@@ -179,6 +199,8 @@ object Library {
                 val addedCol = cursor.getColumnIndex(MediaStore.Audio.Media.DATE_ADDED)
                 while (cursor.moveToNext()) {
                     val id = cursor.getLong(idCol)
+                    // TRACK do MediaStore vem disco * 1000 + faixa.
+                    val rawTrack = cursor.getInt(trackCol).coerceAtLeast(0)
                     val artist = cursor.getString(artistCol)?.takeIf { it.isNotBlank() && it != "<unknown>" } ?: "Artista desconhecido"
                     val rawTitle = cursor.getString(titleCol)?.takeIf { it.isNotBlank() } ?: "Sem título"
                     songs += Song(
@@ -190,12 +212,14 @@ object Library {
                         genre = (if (genreCol >= 0) cursor.getString(genreCol) else null)
                             ?.takeIf { it.isNotBlank() } ?: "Gênero desconhecido",
                         year = cursor.getInt(yearCol),
-                        track = cursor.getInt(trackCol) % 1000,
+                        track = rawTrack,
                         durationMs = cursor.getLong(durationCol),
                         uri = ContentUris.withAppendedId(collection, id),
                         addedAt = if (addedCol >= 0) cursor.getLong(addedCol) else 0,
                         albumArtist = (if (albumArtistCol >= 0) cursor.getString(albumArtistCol) else null)
                             ?.takeIf { it.isNotBlank() && it != "<unknown>" } ?: "",
+                        disc = rawTrack / 1000,
+                        trackNumber = rawTrack % 1000,
                     )
                 }
             }
@@ -214,8 +238,12 @@ object Library {
                 if (child.isDirectory) walk(child, depth + 1)
                 else {
                     val name = child.name?.lowercase() ?: continue
+                    // .aac entra: arquivo AAC solto toca no aparelho
+                    // e aparecia no modo aparelho, mas sumia no modo
+                    // pasta por nao estar na lista.
                     if (name.endsWith(".mp3") || name.endsWith(".flac") || name.endsWith(".m4a") ||
-                        name.endsWith(".ogg") || name.endsWith(".opus") || name.endsWith(".wav")
+                        name.endsWith(".aac") || name.endsWith(".ogg") ||
+                        name.endsWith(".opus") || name.endsWith(".wav")
                     ) files += child
                 }
             }
@@ -227,6 +255,7 @@ object Library {
         // albumId = 0 deixava a biblioteca da pasta inteira sem capa.
         val coverDir = CacheStore.dir(context, "capas-pasta")
         val covers = mutableMapOf<String, Uri?>()
+        val coversConfirmedNone = mutableSetOf<String>()
         // Cache das tags: reler todas com MediaMetadataRetriever a
         // cada abertura era o custo do modo pasta. Vale enquanto o
         // arquivo nao muda de tamanho nem de data; mudou, relê so ele.
@@ -235,32 +264,141 @@ object Library {
             if (tagsFile.exists()) JSONObject(tagsFile.readText()) else JSONObject()
         } catch (_: Exception) { JSONObject() }
         var tagsDirty = false
+        // Grava a capa embutida sem deixar arquivo pela metade e
+        // sem guardar JPEG gigante inteiro no cache: acima de
+        // 4 MB decodifica amostrado ate 1200px e recomprime, que
+        // e mais do que a tela mostra. PNG fica como veio, para
+        // nao perder transparencia virando JPEG.
+        fun writeCover(coverFile: File, bytes: ByteArray): Boolean {
+            if (bytes.size > 4 * 1024 * 1024) {
+                try {
+                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+                    if (bounds.outMimeType == "image/jpeg" &&
+                        maxOf(bounds.outWidth, bounds.outHeight) > 1200
+                    ) {
+                        var sample = 1
+                        while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= 1200) sample *= 2
+                        val bitmap = BitmapFactory.decodeByteArray(
+                            bytes, 0, bytes.size,
+                            BitmapFactory.Options().apply { inSampleSize = sample }
+                        )
+                        if (bitmap != null) {
+                            val scale = 1200f / maxOf(bitmap.width, bitmap.height)
+                            val out = if (scale < 1f) Bitmap.createScaledBitmap(
+                                bitmap,
+                                (bitmap.width * scale).toInt().coerceAtLeast(1),
+                                (bitmap.height * scale).toInt().coerceAtLeast(1),
+                                true
+                            ) else bitmap
+                            val buffer = ByteArrayOutputStream()
+                            out.compress(Bitmap.CompressFormat.JPEG, 92, buffer)
+                            if (out !== bitmap) out.recycle()
+                            bitmap.recycle()
+                            return CacheStore.writeAtomically(coverFile, buffer.toByteArray())
+                        }
+                    }
+                } catch (_: Exception) {}
+            }
+            return CacheStore.writeAtomically(coverFile, bytes)
+        }
+        // Extrai a capa do arquivo para o cache, uma vez por album
+        // nesta leitura. O segundo valor diz se confirmou que nao
+        // ha capa embutida: erro de leitura nao vira "sem capa"
+        // para sempre, tenta de novo na proxima abertura.
+        fun extractCover(
+            retriever: MediaMetadataRetriever, coverKey: String
+        ): Pair<Uri?, Boolean> {
+            if (covers.containsKey(coverKey)) {
+                return covers[coverKey] to (coverKey in coversConfirmedNone)
+            }
+            val coverFile = File(coverDir, shortHash(coverKey) + ".jpg")
+            var confirmedNone = false
+            val uri = try {
+                if (!coverFile.exists() || coverFile.length() == 0L) {
+                    val bytes = retriever.embeddedPicture
+                    if (bytes == null || bytes.isEmpty()) {
+                        confirmedNone = true
+                    } else {
+                        writeCover(coverFile, bytes)
+                    }
+                }
+                if (coverFile.exists() && coverFile.length() > 0) {
+                    CacheStore.touch(coverFile)
+                    Uri.fromFile(coverFile)
+                } else null
+            } catch (_: Exception) { null }
+            covers[coverKey] = uri
+            if (confirmedNone) coversConfirmedNone += coverKey
+            return uri to confirmedNone
+        }
         for ((index, file) in files.withIndex()) {
             val stableId = stableFolderId(file.uri)
             oldToNew[-(index + 1).toLong()] = stableId
             val cacheKey = shortHash(file.uri.toString())
+            // Entrada antiga sem disco e relida uma vez: sem isso
+            // album de varios discos da pasta continuava sem disco
+            // ate o arquivo mudar.
             val hit = tagsCache.optJSONObject(cacheKey)?.takeIf {
                 it.optLong("tam") == file.length() &&
-                    it.optLong("data") == file.lastModified()
+                    it.optLong("data") == file.lastModified() &&
+                    it.has("disco")
             }
             if (hit != null) {
+                val artist = hit.optString("artista", "Artista desconhecido")
+                val album = hit.optString("album", "Álbum desconhecido")
+                val albumArtist = hit.optString("artistaAlbum")
+                val coverKey = normalize(album) +
+                    "|" + normalize(albumArtist.ifBlank { artist })
                 val coverName = hit.optString("capa")
                 val coverFile = if (coverName.isNotBlank()) File(coverDir, coverName) else null
+                // Capa que a poda do cache apagou e reextraida do
+                // arquivo: antes o cache de tags apontava para um
+                // arquivo que nao existia mais e o album ficava sem
+                // capa para sempre. Album confirmado sem capa
+                // embutida nao tenta de novo a cada abertura.
+                val artworkUri = when {
+                    covers.containsKey(coverKey) -> covers[coverKey]
+                    coverFile != null && coverFile.exists() && coverFile.length() > 0 -> {
+                        CacheStore.touch(coverFile)
+                        Uri.fromFile(coverFile).also { covers[coverKey] = it }
+                    }
+                    hit.optBoolean("semCapa") -> null.also { covers[coverKey] = null }
+                    else -> {
+                        val retriever = MediaMetadataRetriever()
+                        try {
+                            retriever.setDataSource(context, file.uri)
+                            val (uri, confirmedNone) = extractCover(retriever, coverKey)
+                            hit.put("capa", uri?.path?.substringAfterLast('/') ?: "")
+                            hit.put("semCapa", confirmedNone)
+                            tagsDirty = true
+                            uri
+                        } catch (_: Exception) {
+                            null
+                        } finally {
+                            try { retriever.release() } catch (_: Exception) {}
+                        }
+                    }
+                }
+                val disc = hit.optInt("disco").coerceAtLeast(0)
+                val trackNumber = hit.optInt("faixaNumero", hit.optInt("faixa") % 1000)
+                    .coerceAtLeast(0)
                 songs += Song(
                     id = stableId,
                     title = hit.optString("titulo", "Sem título"),
-                    artist = hit.optString("artista", "Artista desconhecido"),
-                    album = hit.optString("album", "Álbum desconhecido"),
+                    artist = artist,
+                    album = album,
                     albumId = 0,
                     genre = hit.optString("genero", "Gênero desconhecido"),
                     year = hit.optInt("ano"),
-                    track = hit.optInt("faixa"),
+                    track = disc * 1000 + trackNumber,
                     durationMs = hit.optLong("duracao"),
                     uri = file.uri,
-                    artworkUri = coverFile?.takeIf { it.exists() && it.length() > 0 }
-                        ?.let { CacheStore.touch(it); Uri.fromFile(it) },
+                    artworkUri = artworkUri,
                     addedAt = file.lastModified() / 1000,
-                    albumArtist = hit.optString("artistaAlbum"),
+                    albumArtist = albumArtist,
+                    disc = disc,
+                    trackNumber = trackNumber,
                 )
                 continue
             }
@@ -277,24 +415,15 @@ object Library {
                 val album = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM)
                     ?.takeIf { it.isNotBlank() } ?: "Álbum desconhecido"
                 val coverKey = normalize(album) + "|" + normalize(albumArtist.ifBlank { artist })
-                val artworkUri = if (covers.containsKey(coverKey)) {
-                    covers[coverKey]
-                } else {
-                    val coverFile = File(coverDir, shortHash(coverKey) + ".jpg")
-                    val uri = try {
-                        if (!coverFile.exists() || coverFile.length() == 0L) {
-                            retriever.embeddedPicture?.let { bytes ->
-                                coverFile.writeBytes(bytes)
-                            }
-                        }
-                        if (coverFile.exists() && coverFile.length() > 0) {
-                            CacheStore.touch(coverFile)
-                            Uri.fromFile(coverFile)
-                        } else null
-                    } catch (_: Exception) { null }
-                    covers[coverKey] = uri
-                    uri
-                }
+                val (artworkUri, coverConfirmedNone) = extractCover(retriever, coverKey)
+                // Disco e faixa vem separados nas tags da pasta:
+                // "2/3" e disco 2 de 3, faixa "1/12" e faixa 1.
+                val disc = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DISC_NUMBER)
+                    ?.substringBefore('/')?.filter { it.isDigit() }?.toIntOrNull()
+                    ?.coerceAtLeast(0) ?: 0
+                val trackNumber = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_CD_TRACK_NUMBER)
+                    ?.substringBefore('/')?.filter { it.isDigit() }?.toIntOrNull()
+                    ?.coerceAtLeast(0) ?: 0
                 val song = Song(
                     id = stableId,
                     title = cleanTitle(rawTitle, artist),
@@ -305,14 +434,15 @@ object Library {
                         ?.takeIf { it.isNotBlank() } ?: "Gênero desconhecido",
                     year = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_YEAR)
                         ?.filter { it.isDigit() }?.take(4)?.toIntOrNull() ?: 0,
-                    track = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_CD_TRACK_NUMBER)
-                        ?.substringBefore('/')?.filter { it.isDigit() }?.toIntOrNull() ?: 0,
+                    track = disc * 1000 + trackNumber,
                     durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
                         ?.toLongOrNull() ?: 0,
                     uri = file.uri,
                     artworkUri = artworkUri,
                     addedAt = file.lastModified() / 1000,
                     albumArtist = albumArtist,
+                    disc = disc,
+                    trackNumber = trackNumber,
                 )
                 songs += song
                 tagsCache.put(cacheKey, JSONObject().apply {
@@ -325,8 +455,11 @@ object Library {
                     put("genero", song.genre)
                     put("ano", song.year)
                     put("faixa", song.track)
+                    put("disco", song.disc)
+                    put("faixaNumero", song.trackNumber)
                     put("duracao", song.durationMs)
                     put("capa", artworkUri?.path?.substringAfterLast('/') ?: "")
+                    put("semCapa", coverConfirmedNone)
                 })
                 tagsDirty = true
             } catch (_: Exception) {
@@ -335,11 +468,16 @@ object Library {
             }
         }
         if (tagsDirty) {
-            try { tagsFile.writeText(tagsCache.toString()) } catch (_: Exception) {}
+            CacheStore.writeTextAtomically(tagsFile, tagsCache.toString())
         }
         migrateFolderIds(context, oldToNew)
         CacheStore.prune(context)
-        return songs.sortedWith(compareBy({ normalize(it.artist) }, { normalize(it.album) }, { it.track }))
+        return songs.sortedWith(
+            compareBy(
+                { normalize(it.artist) }, { normalize(it.album) },
+                { it.disc }, { it.trackNumber }, { it.titleKey }
+            )
+        )
     }
 }
 

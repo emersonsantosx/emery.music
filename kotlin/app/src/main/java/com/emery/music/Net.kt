@@ -3,8 +3,11 @@ package com.emery.music
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.media.ExifInterface
+import android.util.LruCache
+import java.io.ByteArrayOutputStream
 import java.io.FileOutputStream
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Semaphore
 import org.json.JSONObject
 import java.io.File
@@ -18,25 +21,79 @@ import java.security.MessageDigest
  *  marcador de 24h bloqueando a foto depois que a rede volta. */
 private class HttpResult(val body: String?, val responded: Boolean)
 
+/** Teto de resposta de texto: pagina de canal e busca grande
+ *  cabem, resposta infinita ou gigante nao entra na memoria. */
+private const val MAX_HTTP_BYTES = 8 * 1024 * 1024
+
+/** Teto de foto baixada: fanart oficial fica bem abaixo disso. */
+private const val MAX_PHOTO_BYTES = 32L * 1024 * 1024
+
 private fun httpGet(
     url: String, userAgent: String = "emery-music/0.3.59 (Android)"
-): HttpResult = try {
-    val conn = URL(url).openConnection() as HttpURLConnection
-    conn.connectTimeout = 10000
-    conn.readTimeout = 15000
-    conn.setRequestProperty("User-Agent", userAgent)
-    val code = conn.responseCode
-    if (code in 200..299) {
-        HttpResult(conn.inputStream.bufferedReader().use { it.readText() }, true)
-    } else {
-        try { conn.errorStream?.close() } catch (_: Exception) {}
-        // Erro de servidor nao e resposta: 429/500/403 nao podem
-        // marcar ausencia de letra ou foto por dias. So 404 diz
-        // de verdade que nao tem.
-        HttpResult(null, code == 404)
+): HttpResult {
+    var conn: HttpURLConnection? = null
+    return try {
+        conn = URL(url).openConnection() as HttpURLConnection
+        conn.connectTimeout = 10000
+        conn.readTimeout = 15000
+        conn.setRequestProperty("User-Agent", userAgent)
+        val code = conn.responseCode
+        if (code in 200..299) {
+            if (conn.contentLengthLong > MAX_HTTP_BYTES) {
+                // Grande demais nao e ausencia: nao marca nada e a
+                // proxima abertura tenta de novo.
+                HttpResult(null, false)
+            } else {
+                val out = ByteArrayOutputStream()
+                val buffer = ByteArray(16384)
+                var tooBig = false
+                conn.inputStream.use { input ->
+                    while (true) {
+                        val count = input.read(buffer)
+                        if (count < 0) break
+                        if (out.size() + count > MAX_HTTP_BYTES) {
+                            tooBig = true
+                            break
+                        }
+                        out.write(buffer, 0, count)
+                    }
+                }
+                if (tooBig) HttpResult(null, false)
+                else HttpResult(out.toString(Charsets.UTF_8.name()), true)
+            }
+        } else {
+            try { conn.errorStream?.close() } catch (_: Exception) {}
+            // Erro de servidor nao e resposta: 429/500/403 nao podem
+            // marcar ausencia de letra ou foto por dias. So 404 diz
+            // de verdade que nao tem.
+            HttpResult(null, code == 404)
+        }
+    } catch (_: Exception) {
+        HttpResult(null, false)
+    } finally {
+        try { conn?.disconnect() } catch (_: Exception) {}
     }
-} catch (_: Exception) {
-    HttpResult(null, false)
+}
+
+/** Travas em faixas para deduplicar busca igual ao mesmo tempo,
+ *  letra e biografia: mesma chave espera e aproveita o cache da
+ *  primeira, chave diferente quase nunca cai na mesma faixa.
+ *  Numero fixo de travas, sem mapa crescendo para sempre. */
+private val stripedLocks = Array(64) { Any() }
+
+private fun lockFor(key: String): Any =
+    stripedLocks[(key.hashCode() and Int.MAX_VALUE) % stripedLocks.size]
+
+/** Texto como sequencia de palavras, com espaco nas pontas:
+ *  conferir presenca assim exige fronteira de palavra, "queen"
+ *  nao casa dentro de "queensryche" nem "lover" dentro de
+ *  "clover", que era o falso positivo de homonimo por substring. */
+private fun wordKey(text: String): String =
+    " " + normalize(text).replace(Regex("[^a-z0-9]+"), " ").trim() + " "
+
+private fun containsWords(haystack: String, needle: String): Boolean {
+    val wanted = wordKey(needle)
+    return wanted.trim().isNotEmpty() && wordKey(haystack).contains(wanted)
 }
 
 private data class DownloadedPhoto(
@@ -79,22 +136,32 @@ private data class DownloadedPhoto(
  *  variacao, a partir de cada borda. Embaixo pesa inteiro, porque
  *  e onde o limite aparece atras do titulo; em cima pesa menos,
  *  fundo liso no topo e composicao comum de foto editorial. */
-private fun emptyBandScore(file: File): Float {
-    return try {
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeFile(file.absolutePath, bounds)
+/** Decodifica amostrado, sem ler a foto inteira na memoria: o
+ *  menor lado fica perto de 96px, o bastante para medir faixa
+ *  vazia e tirar a impressao visual da mesma decodificacao, em
+ *  vez de decodificar a mesma foto tres vezes no download. */
+private fun sampledBitmap(file: File): Bitmap? = try {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeFile(file.absolutePath, bounds)
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) null else {
         var sample = 1
         while (bounds.outWidth / (sample * 2) >= 96 &&
             bounds.outHeight / (sample * 2) >= 96) sample *= 2
-        val bitmap = BitmapFactory.decodeFile(
+        BitmapFactory.decodeFile(
             file.absolutePath,
             BitmapFactory.Options().apply { inSampleSize = sample }
-        ) ?: return 0f
+        )
+    }
+} catch (_: Exception) {
+    null
+}
+
+private fun emptyBandScore(bitmap: Bitmap): Float {
+    return try {
         val w = bitmap.width; val h = bitmap.height
-        if (w < 16 || h < 16) { bitmap.recycle(); return 0f }
+        if (w < 16 || h < 16) return 0f
         val pixels = IntArray(w * h)
         bitmap.getPixels(pixels, 0, w, 0, 0, w, h)
-        bitmap.recycle()
         fun luminance(pixel: Int): Float =
             ((pixel shr 16) and 0xFF) * 0.299f +
                 ((pixel shr 8) and 0xFF) * 0.587f + (pixel and 0xFF) * 0.114f
@@ -137,21 +204,14 @@ private fun emptyBandScore(file: File): Float {
  *  e nos Beatles. Com a impressao, foto repetida sai da selecao e
  *  da rotacao, inclusive na virada do ciclo e quando a lista
  *  atualiza no meio da musica. */
-private val fingerprintCache = ConcurrentHashMap<String, LongArray>()
+// LRU pequeno: antes o mapa crescia sem limite com cada foto ja
+// vista na sessao. Impressao e barata de refazer amostrado.
+private val fingerprintCache = LruCache<String, LongArray>(256)
 
-internal fun photoFingerprint(file: File): LongArray? {
-    val cacheKey = file.absolutePath + "|" + file.length() + "|" + file.lastModified()
-    fingerprintCache[cacheKey]?.let { return it }
+private fun fingerprintOf(bitmap: Bitmap): LongArray? {
     val result = try {
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeFile(file.absolutePath, bounds)
-        var sample = 1
-        while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= 64) sample *= 2
-        val bitmap = BitmapFactory.decodeFile(
-            file.absolutePath,
-            BitmapFactory.Options().apply { inSampleSize = sample }
-        ) ?: return null
         val side = minOf(bitmap.width, bitmap.height)
+        if (side <= 0) return null
         val cropped = Bitmap.createBitmap(
             bitmap, (bitmap.width - side) / 2, (bitmap.height - side) / 2, side, side
         )
@@ -160,7 +220,6 @@ internal fun photoFingerprint(file: File): LongArray? {
         scaled.getPixels(pixels, 0, 17, 0, 0, 17, 16)
         if (scaled !== cropped) scaled.recycle()
         if (cropped !== bitmap) cropped.recycle()
-        bitmap.recycle()
         fun gray(pixel: Int): Double =
             ((pixel shr 16) and 0xFF) * 0.299 + ((pixel shr 8) and 0xFF) * 0.587 +
                 (pixel and 0xFF) * 0.114
@@ -178,7 +237,19 @@ internal fun photoFingerprint(file: File): LongArray? {
     } catch (_: Exception) {
         null
     }
-    if (result != null) fingerprintCache[cacheKey] = result
+    return result
+}
+
+internal fun photoFingerprint(file: File): LongArray? {
+    val cacheKey = file.absolutePath + "|" + file.length() + "|" + file.lastModified()
+    fingerprintCache[cacheKey]?.let { return it }
+    val bitmap = sampledBitmap(file) ?: return null
+    val result = try {
+        fingerprintOf(bitmap)
+    } finally {
+        bitmap.recycle()
+    }
+    if (result != null) fingerprintCache.put(cacheKey, result)
     return result
 }
 
@@ -189,56 +260,150 @@ internal fun samePhotoFingerprint(a: LongArray?, b: LongArray?): Boolean {
     return distance <= 24
 }
 
+/** Orientacao EXIF do JPEG baixado. Foto editorial com orientacao
+ *  6 ou 8 sem aplicar aparece deitada, e a largura e altura
+ *  trocadas enganam a conferencia de proporcao. */
+private fun exifOrientation(file: File): Int = try {
+    ExifInterface(file.absolutePath).getAttributeInt(
+        ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL
+    )
+} catch (_: Exception) {
+    ExifInterface.ORIENTATION_NORMAL
+}
+
 /** Baixa ja conferindo qualidade e proporcao na origem. Foto pequena,
  *  estreita demais ou paisagem extrema nem entra no cache: era assim
- *  que imagem de fa e paparazzi acabava em tela cheia. */
+ *  que imagem de fa e paparazzi acabava em tela cheia.
+ *
+ *  So resposta 2xx e imagem de verdade entra, com teto de bytes.
+ *  Temporario unico por download, para buscas ao mesmo tempo nao
+ *  disputarem o mesmo arquivo, e o destino so e trocado quando a
+ *  foto nova ja esta pronta e conferida: renovacao que falha
+ *  nunca apaga nem sobrescreve a foto boa que ja estava em cache. */
 private fun downloadPhoto(
     url: String, file: File, minWidth: Int, minHeight: Int, maxAspect: Float
-): DownloadedPhoto? { return try {
-    val conn = URL(url).openConnection() as HttpURLConnection
-    conn.connectTimeout = 10000
-    conn.readTimeout = 20000
-    conn.setRequestProperty("User-Agent", "emery-music/0.3.59 (Android)")
-    val tmp = File(file.parentFile, file.name + ".tmp")
-    conn.inputStream.use { input -> tmp.outputStream().use { input.copyTo(it) } }
-    if (tmp.length() <= 8000) { tmp.delete(); return null }
-    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    BitmapFactory.decodeFile(tmp.absolutePath, bounds)
-    val w = bounds.outWidth; val h = bounds.outHeight
-    val aspect = if (h > 0) w.toFloat() / h else 0f
-    if (w < minWidth || h < minHeight || aspect > maxAspect || aspect < 0.42f) {
-        tmp.delete(); return null
+): DownloadedPhoto? {
+    val parent = file.parentFile ?: return null
+    var tmp: File? = null
+    var staged: File? = null
+    var conn: HttpURLConnection? = null
+    return try {
+        parent.mkdirs()
+        conn = URL(url).openConnection() as HttpURLConnection
+        conn.connectTimeout = 10000
+        conn.readTimeout = 20000
+        conn.setRequestProperty("User-Agent", "emery-music/0.3.59 (Android)")
+        val code = conn.responseCode
+        if (code !in 200..299) return null
+        val contentType = conn.contentType?.lowercase().orEmpty()
+        if (contentType.startsWith("text/") ||
+            contentType.contains("html") || contentType.contains("json")
+        ) return null
+        if (conn.contentLengthLong > MAX_PHOTO_BYTES) return null
+        tmp = File.createTempFile(file.name + ".", ".tmp", parent)
+        var total = 0L
+        conn.inputStream.use { input ->
+            tmp.outputStream().use { output ->
+                val buffer = ByteArray(16384)
+                while (true) {
+                    val count = input.read(buffer)
+                    if (count < 0) break
+                    total += count
+                    if (total > MAX_PHOTO_BYTES) return null
+                    output.write(buffer, 0, count)
+                }
+            }
+        }
+        if (tmp.length() <= 8000) return null
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(tmp.absolutePath, bounds)
+        if (bounds.outMimeType?.startsWith("image/") != true) return null
+        val orientation = exifOrientation(tmp)
+        val swapped = orientation in 5..8
+        val w = if (swapped) bounds.outHeight else bounds.outWidth
+        val h = if (swapped) bounds.outWidth else bounds.outHeight
+        val aspect = if (h > 0) w.toFloat() / h else 0f
+        if (w < minWidth || h < minHeight || aspect > maxAspect || aspect < 0.42f) {
+            return null
+        }
+        staged = File.createTempFile(file.name + ".", ".tmp", parent)
+        downscale(tmp, staged, 2560, orientation)
+        if (staged.length() <= 8000) return null
+        // Faixa vazia e impressao da mesma decodificacao amostrada
+        // do arquivo pronto, ja na orientacao certa.
+        val sampled = sampledBitmap(staged)
+        val emptyBand = sampled?.let { emptyBandScore(it) } ?: 0f
+        val fingerprint = sampled?.let { fingerprintOf(it) }
+        sampled?.recycle()
+        if (!staged.renameTo(file)) {
+            staged.copyTo(file, overwrite = true)
+            staged.delete()
+        }
+        if (fingerprint != null && file.length() > 8000) {
+            fingerprintCache.put(
+                file.absolutePath + "|" + file.length() + "|" + file.lastModified(),
+                fingerprint
+            )
+        }
+        if (file.length() > 8000) DownloadedPhoto(
+            file, w, h, emptyBand = emptyBand, fingerprint = fingerprint
+        ) else null
+    } catch (_: Exception) {
+        null
+    } finally {
+        try { tmp?.delete() } catch (_: Exception) {}
+        try { staged?.delete() } catch (_: Exception) {}
+        try { conn?.disconnect() } catch (_: Exception) {}
     }
-    downscale(tmp, file, 2560)
-    tmp.delete()
-    if (file.length() > 8000) DownloadedPhoto(
-        file, w, h, emptyBand = emptyBandScore(file), fingerprint = photoFingerprint(file)
-    ) else null
-} catch (_: Exception) {
-    file.delete()
-    null
-} }
+}
 
 /** Guarda a foto na maior qualidade da fonte: ate 2560px os bytes
  *  originais sao copiados sem recompressao, porque o JPEG 86 de
  *  antes amolecia justamente a arte de alta qualidade pedida para a
  *  tela cheia. So acima disso reduz, e com JPEG 92. */
-private fun downscale(source: File, target: File, maxSide: Int) {
+private fun downscale(
+    source: File, target: File, maxSide: Int,
+    orientation: Int = ExifInterface.ORIENTATION_NORMAL
+) {
     try {
         val head = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeFile(source.absolutePath, head)
-        if (maxOf(head.outWidth, head.outHeight) in 1..maxSide) {
-            source.copyTo(target, overwrite = true)
-            return
+        // Bytes originais so quando ja esta na orientacao certa:
+        // com EXIF virado, copiar cru deixava a foto deitada e a
+        // recompressao sem aplicar a orientacao tambem.
+        if (orientation == ExifInterface.ORIENTATION_NORMAL ||
+            orientation == ExifInterface.ORIENTATION_UNDEFINED
+        ) {
+            if (maxOf(head.outWidth, head.outHeight) in 1..maxSide) {
+                source.copyTo(target, overwrite = true)
+                return
+            }
         }
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeFile(source.absolutePath, bounds)
         var sample = 1
-        while (bounds.outWidth / (sample * 2) >= maxSide || bounds.outHeight / (sample * 2) >= maxSide) sample *= 2
-        val bitmap = BitmapFactory.decodeFile(
+        while (head.outWidth / (sample * 2) >= maxSide ||
+            head.outHeight / (sample * 2) >= maxSide) sample *= 2
+        val decoded = BitmapFactory.decodeFile(
             source.absolutePath,
             BitmapFactory.Options().apply { inSampleSize = sample }
         ) ?: run { source.copyTo(target, overwrite = true); return }
+        val matrix = Matrix()
+        when (orientation) {
+            ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.postScale(-1f, 1f)
+            ExifInterface.ORIENTATION_ROTATE_180 -> matrix.postRotate(180f)
+            ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.postScale(1f, -1f)
+            ExifInterface.ORIENTATION_TRANSPOSE -> {
+                matrix.postRotate(90f); matrix.postScale(-1f, 1f)
+            }
+            ExifInterface.ORIENTATION_ROTATE_90 -> matrix.postRotate(90f)
+            ExifInterface.ORIENTATION_TRANSVERSE -> {
+                matrix.postRotate(90f); matrix.postScale(1f, -1f)
+            }
+            ExifInterface.ORIENTATION_ROTATE_270 -> matrix.postRotate(270f)
+        }
+        val bitmap = if (matrix.isIdentity) decoded else Bitmap.createBitmap(
+            decoded, 0, 0, decoded.width, decoded.height, matrix, true
+        )
+        if (bitmap !== decoded) decoded.recycle()
         val scale = maxSide.toFloat() / maxOf(bitmap.width, bitmap.height)
         val out = if (scale < 1f) {
             Bitmap.createScaledBitmap(
@@ -370,14 +535,24 @@ private fun titleVariants(title: String): Set<String> {
 }
 
 private val GENERIC_TITLES = setOf(
-    "greatesthits", "bestof", "thebest", "love", "live", "acoustic",
-    "singles", "collection", "essentials", "debut", "intro", "outro",
-    "interlude", "home", "stay", "you", "me", "us", "forever",
-    "unplugged", "remixes", "covers", "gold", "hits", "thehits"
+    "greatesthits", "bestof", "thebest", "thebestof", "love", "live",
+    "acoustic", "singles", "collection", "thecollection", "essentials",
+    "debut", "intro", "outro", "interlude", "home", "stay", "you",
+    "me", "us", "forever", "unplugged", "remixes", "covers", "gold",
+    "hits", "thehits", "anthology", "compilation", "discography",
+    "completecollection", "ultimatecollection", "verybestof",
+    "theverybestof", "greatest", "best", "classics", "originals"
 )
 
+/** Titulo generico nao prova identidade nem pontua: "Greatest
+ *  Hits", "The Best Of..." e "Live at..." existem para qualquer
+ *  homonimo. Prefixo generico tambem sai, nao so o titulo inteiro. */
 private fun distinctive(key: String): Boolean =
-    key.length >= 5 && key !in GENERIC_TITLES
+    key.length >= 5 && key !in GENERIC_TITLES &&
+        !key.startsWith("greatesthits") && !key.startsWith("thebestof") &&
+        !key.startsWith("bestof") && !key.startsWith("verybestof") &&
+        !key.startsWith("theverybest") && !key.startsWith("liveat") &&
+        !key.startsWith("livein") && !key.startsWith("thecomplete")
 
 /** Pontos de identidade do candidato contra a biblioteca local.
  *  Album distintivo vale 3, faixa distintiva vale 2 e genero
@@ -439,8 +614,10 @@ object ArtistArt {
     // na fila de um por vez. Quem ficou para tras desiste da fila e
     // aborta entre as fontes, sem gravar marcador nem galeria.
     @Volatile private var latestPlayerArtist: String = ""
-    private val memory = ConcurrentHashMap<String, List<File>>()
-    private val thumbMemory = ConcurrentHashMap<String, File>()
+    // LRU pequeno: grade de artistas com centenas de nomes nao
+    // guarda caminho de foto de todos para sempre na memoria.
+    private val memory = LruCache<String, List<File>>(48)
+    private val thumbMemory = LruCache<String, File>(128)
 
 
     /** Candidato da Deezer ja conferido contra a biblioteca local.
@@ -544,6 +721,10 @@ object ArtistArt {
     ): Pair<AudioDbPick?, Boolean> {
         var responded = false
         val evaluated = mutableSetOf<String>()
+        // Mesma consulta de faixas para cada homonimo da mesma
+        // variante nao repete na rede: a resposta e a mesma, so o
+        // id conferido muda.
+        val topByVariant = mutableMapOf<String, HttpResult>()
         for (variant in nameVariants(artist).distinctBy { normalize(it) }) {
             val result = httpGet(
                 "https://www.theaudiodb.com/api/v1/json/123/search.php?s=${enc(variant)}"
@@ -607,9 +788,11 @@ object ArtistArt {
                         .replace(Regex("\\[[^]]*]"), " ")
                         .replace(Regex("(?i)\\b(feat|ft)\\..*$"), " ")
                         .replace(Regex("\\s+"), " ").trim()
-                    val top = httpGet(
-                        "https://www.theaudiodb.com/api/v1/json/123/track-top10.php?s=${enc(variant)}"
-                    )
+                    val top = topByVariant.getOrPut(variant) {
+                        httpGet(
+                            "https://www.theaudiodb.com/api/v1/json/123/track-top10.php?s=${enc(variant)}"
+                        )
+                    }
                     responded = responded || top.responded
                     top.body?.let { topBody ->
                         try {
@@ -859,16 +1042,23 @@ object ArtistArt {
                 responded = responded || page.responded
                 val body = page.body ?: continue
                 // Albuns e faixas locais presentes na pagina do
-                // canal: titulo distintivo de verdade, chave curta
-                // ou generica aparece em qualquer pagina e nao
-                // prova nada.
-                val blob = normalize(body).replace("\\u0026", "&")
-                    .replace(Regex("[^a-z0-9]"), "")
+                // canal: titulo distintivo de verdade, com fronteira
+                // de palavra. Substring na pagina inteira casava
+                // pedaco de outra palavra e titulo generico, e
+                // provava homonimo que nao era.
+                val pageWords = wordKey(body.replace("\\u0026", "&"))
                 fun present(titles: List<String>): List<String> =
                     titles.filter { title ->
-                        titleVariants(title).any {
-                            it.length >= 5 && blob.contains(it)
-                        }
+                        titleVariants(title).any { distinctive(it) } &&
+                            listOf(
+                                title,
+                                title.replace(Regex("\\([^)]*\\)"), " ")
+                                    .replace(Regex("\\[[^]]*]"), " ")
+                            ).any { variant ->
+                                val wanted = wordKey(variant)
+                                wanted.trim().length >= 5 &&
+                                    pageWords.contains(wanted)
+                            }
                     }
                 val score = identityScore(
                     identity, present(identity.albums),
@@ -918,7 +1108,7 @@ object ArtistArt {
         val cached = (0..5).map { File(dir, "$key-$it.jpg") }
             .filter { it.exists() && it.length() > 8000 }
         if (cached.isNotEmpty()) {
-            memory[memKey] = cached
+            memory.put(memKey, cached)
             cached.forEach { CacheStore.touch(it) }
         }
         return cached
@@ -938,7 +1128,8 @@ object ArtistArt {
             val result = photosLocked(context, artist, identity) {
                 latestPlayerArtist == memKey
             }
-            if (result.isNotEmpty()) memory[memKey] = result
+            if (result.isNotEmpty()) memory.put(memKey, result)
+            else memory.remove(memKey)
             return result
         } finally {
             playerGate.release()
@@ -961,14 +1152,32 @@ object ArtistArt {
         // Spotify e no Deezer: renova uma vez por semana em vez de
         // ficar para sempre com a primeira foto baixada. Cache
         // artista-thumb-v8 descarta a miniatura errada ja baixada.
-        val fresh = file.exists() && file.length() > 4000 &&
+        fun goodFile(): Boolean = file.exists() && file.length() > 4000
+        fun freshFile(): Boolean = goodFile() &&
             System.currentTimeMillis() - file.lastModified() < 7L * 24 * 3600 * 1000
-        if (fresh) { thumbMemory[memKey] = file; CacheStore.touch(file); return file }
+        if (freshFile()) { thumbMemory.put(memKey, file); CacheStore.touch(file); return file }
         val marker = File(dir, "$key.ok")
-        if (marker.exists() && System.currentTimeMillis() - marker.lastModified() < 24L * 3600 * 1000) return null
+        fun markerFresh(): Boolean = marker.exists() &&
+            System.currentTimeMillis() - marker.lastModified() < 24L * 3600 * 1000
+        // Marcador de ausencia nao descarta miniatura boa ja
+        // confirmada neste cache: ela continua valendo ate a
+        // proxima renovacao, em vez de sumir por 24h.
+        if (markerFresh()) {
+            return if (goodFile()) {
+                thumbMemory.put(memKey, file); file
+            } else null
+        }
         gate.acquire()
         try {
-            if (fresh) return file
+            // Outra busca do mesmo artista pode ter baixado
+            // enquanto esta esperava na fila: confere de novo em
+            // vez de baixar a mesma miniatura outra vez.
+            if (freshFile()) { thumbMemory.put(memKey, file); return file }
+            if (markerFresh()) {
+                return if (goodFile()) {
+                    thumbMemory.put(memKey, file); file
+                } else null
+            }
             // Foto so de candidato confirmado pela discografia
             // local: homonimo de nome exato sem album nem faixa
             // batendo nao entrega foto, fica sem foto oficial.
@@ -984,17 +1193,23 @@ object ArtistArt {
             // sairam, era de la que vinha foto de fa e paparazzi.
             val ok = url?.let { downloadPhoto(it, file, 500, 500, 1.6f) } != null
             // Marcador so quando a consulta respondeu, ou a foto veio:
-            // sem internet nao bloqueia a busca por 24h.
+            // sem internet nao bloqueia a busca por 24h. Download
+            // que falhou nao marca: a proxima abertura tenta de novo.
             if (ok || (responded && url == null)) {
-                try { marker.writeText(System.currentTimeMillis().toString()) } catch (_: Exception) {}
+                CacheStore.writeTextAtomically(
+                    marker, System.currentTimeMillis().toString()
+                )
             }
-            if (ok) { thumbMemory[memKey] = file; CacheStore.prune(context); return file }
-            // Sem rede na renovacao, a foto anterior, ja confirmada
-            // neste cache, continua valendo. Fonte respondeu e
-            // nenhum candidato confirmou: nao ressuscita foto velha.
-            if (!responded && file.exists() && file.length() > 4000) {
-                thumbMemory[memKey] = file; return file
+            if (ok) { thumbMemory.put(memKey, file); CacheStore.prune(context); return file }
+            // Renovacao falhou, sem rede ou download quebrado: a
+            // foto anterior, ja confirmada neste cache, continua
+            // valendo e nao foi apagada pelo download. Fonte
+            // respondeu e nenhum candidato confirmou: nao
+            // ressuscita foto velha.
+            if ((url != null || !responded) && goodFile()) {
+                thumbMemory.put(memKey, file); return file
             }
+            thumbMemory.remove(memKey)
             return null
         } finally {
             gate.release()
@@ -1017,6 +1232,16 @@ object ArtistArt {
         if (cached.size >= 3 && markerAge < 7L * 24 * 3600 * 1000) return cached
         if (cached.isNotEmpty() && markerAge < 24L * 3600 * 1000) return cached
         if (cached.isEmpty() && markerAge < 24L * 3600 * 1000) return cached
+        // Candidata e temporario de busca interrompida nao ficam
+        // ocupando o teto nem disputando com a busca nova.
+        try {
+            dir.listFiles()?.forEach { entry ->
+                val stale = entry.name.startsWith("$key-cand-") ||
+                    (entry.name.endsWith(".tmp") &&
+                        System.currentTimeMillis() - entry.lastModified() > 600_000L)
+                if (stale) entry.delete()
+            }
+        } catch (_: Exception) {}
 
         // Galeria em cascata de fontes, como as letras: junta
         // todas as fontes confirmadas pela discografia local ate
@@ -1046,8 +1271,11 @@ object ArtistArt {
         // baixadas, conferidas e ordenadas por proporcao e resolucao.
         val candidates = mutableListOf<DownloadedPhoto>()
         var candidateIndex = 0
+        // Mesma URL vinda de duas fontes baixa uma vez so, tambem
+        // entre a primeira leva e a cascata do YouTube.
+        val seenUrls = mutableSetOf<String>()
         fun downloadCandidates(newUrls: List<String>) {
-            for (url in newUrls.distinct().take(12)) {
+            for (url in newUrls.distinct().filter { seenUrls.add(it) }.take(12)) {
                 if (!stillWanted()) return
                 val file = File(dir, "$key-cand-${candidateIndex++}.jpg")
                 downloadPhoto(url, file, 700, 500, 2.4f)?.let {
@@ -1123,24 +1351,59 @@ object ArtistArt {
         // Paralamas na Deezer, com fundo vazio embaixo, perde para
         // a editorial da Apple, que preenche a tela toda.
         val chosen = completed.sortedByDescending { it.rotationScore }
+        // Pulou de faixa no meio: nao grava galeria velha por cima
+        // do cache, a busca da faixa nova manda.
+        if (!stillWanted()) {
+            candidates.forEach { try { it.file.delete() } catch (_: Exception) {} }
+            return cached
+        }
         val files = mutableListOf<File>()
+        val writtenIndices = mutableSetOf<Int>()
         for ((index, candidate) in chosen.withIndex()) {
             val file = File(dir, "$key-$index.jpg")
             try {
                 candidate.file.copyTo(file, overwrite = true)
-                if (file.length() > 8000) files += file
+                if (file.length() > 8000) {
+                    files += file
+                    writtenIndices += index
+                }
             } catch (_: Exception) {}
         }
         candidates.forEach { try { it.file.delete() } catch (_: Exception) {} }
-        // Marcador so se alguma consulta respondeu: sem internet a
-        // proxima abertura tenta de novo, sem bloqueio de 24h.
-        if (responded && (files.isNotEmpty() || urls.isEmpty())) {
-            try { marker.writeText(System.currentTimeMillis().toString()) } catch (_: Exception) {}
+        if (files.isNotEmpty()) {
+            // Indice excedente da galeria anterior sai: sem isso a
+            // foto velha dos indices alem da galeria nova
+            // ressuscitava na proxima leitura do cache, misturada
+            // com a galeria renovada.
+            for (index in 0..5) {
+                if (index !in writtenIndices) {
+                    try { File(dir, "$key-$index.jpg").delete() } catch (_: Exception) {}
+                }
+            }
+            if (responded) {
+                CacheStore.writeTextAtomically(
+                    marker, System.currentTimeMillis().toString()
+                )
+            }
+            CacheStore.prune(context)
+            return files
         }
-        if (files.isNotEmpty()) CacheStore.prune(context)
-        // Sem rede, a galeria ja confirmada neste cache continua.
-        // Fonte respondeu e nada confirmou: vazio, sem foto errada.
-        return files.ifEmpty { if (responded) emptyList() else cached }
+        // Nenhuma foto nova. Fonte respondeu e nenhum candidato
+        // confirmou: apaga a galeria guardada para ela nao
+        // ressuscitar na proxima leitura, e marca a ausencia.
+        // Download falhou ou sem rede: a galeria ja confirmada
+        // neste cache continua valendo, sem marcador bloqueando
+        // a proxima tentativa.
+        if (urls.isEmpty() && responded) {
+            for (index in 0..5) {
+                try { File(dir, "$key-$index.jpg").delete() } catch (_: Exception) {}
+            }
+            CacheStore.writeTextAtomically(
+                marker, System.currentTimeMillis().toString()
+            )
+            return emptyList()
+        }
+        return cached
     }
 }
 
@@ -1176,26 +1439,56 @@ object Biography {
      *  comum demais nao conta sozinho. */
     private fun identityHits(extract: String, identity: ArtistIdentity?): Int {
         if (identity == null) return 0
-        val normalized = normalize(extract)
+        val pageWords = wordKey(extract)
         val names = (identity.albums + identity.tracks)
-            .map { normalize(it) }
-            .filter { it.length >= 5 }
-            .distinct()
-        return names.count { normalized.contains(it) }
+            .filter { title ->
+                // Album generico citado no artigo nao prova nada:
+                // todo homonimo tem um "Greatest Hits".
+                titleVariants(title).any { distinctive(it) }
+            }
+            .distinctBy { normalize(it) }
+        return names.count { title ->
+            val wanted = wordKey(title)
+            wanted.trim().length >= 5 && pageWords.contains(wanted)
+        }
     }
 
     fun fetch(context: Context, artist: String, identity: ArtistIdentity? = null): String? {
+        // Mesma biografia pedida duas vezes ao mesmo tempo busca
+        // uma vez so: a segunda espera e aproveita o cache.
+        return synchronized(lockFor("sobre|" + normalize(artist))) {
+            fetchLocked(context, artist, identity)
+        }
+    }
+
+    private fun fetchLocked(
+        context: Context, artist: String, identity: ArtistIdentity?
+    ): String? {
         // sobre-v3: o cache antigo podia guardar artigo errado de
         // nome comum, buscado so pelo nome. Descarta e busca de novo
         // com a conferencia musical.
         val dir = CacheStore.dir(context, "sobre-v3")
-        val file = File(dir, "${hash(normalize(artist))}.txt")
+        val key = hash(normalize(artist))
+        val file = File(dir, "$key.txt")
         if (file.exists()) {
-            CacheStore.touch(file)
-            return try {
+            val cached = try {
                 file.readText().take(5000).takeIf { it.isNotBlank() }
             } catch (_: Exception) { null }
+            if (cached != null) {
+                CacheStore.touch(file)
+                return cached
+            }
+            // Arquivo vazio ou quebrado nao bloqueia para sempre.
+            try { file.delete() } catch (_: Exception) {}
         }
+        // Cache negativo com validade: artista sem artigo provado
+        // nao refaz as duas consultas da Wikipedia a cada abertura
+        // da pagina. Vale uma semana e so nasce quando as duas
+        // linguas responderam sem entregar, nunca por falta de rede.
+        val noneFile = File(dir, "$key.none")
+        if (noneFile.exists() &&
+            System.currentTimeMillis() - noneFile.lastModified() < 7L * 24 * 3600 * 1000
+        ) return null
         // Titulos qualificados entram na mesma consulta: quando o
         // nome puro e outra coisa, a Wikipedia guarda o artista em
         // "Nome (banda)", "Nome (cantor)" e afins.
@@ -1209,13 +1502,16 @@ object Biography {
                 " (rapper)", " (musical group)", " (duo)"
             )
         )
+        var allResponded = true
         for (lang in listOf("pt", "en")) {
             val titles = qualifiers.getValue(lang).joinToString("|") { artist + it }
-            val body = httpGet(
+            val result = httpGet(
                 "https://$lang.wikipedia.org/w/api.php?action=query" +
                     "&prop=extracts|description|categories&explaintext=1&exlimit=max" +
                     "&cllimit=max&titles=${enc(titles)}&format=json&redirects=1"
-            ).body ?: continue
+            )
+            if (!result.responded) allResponded = false
+            val body = result.body ?: continue
             try {
                 val pages = JSONObject(body).getJSONObject("query").getJSONObject("pages")
                 var best: Pair<Int, String>? = null
@@ -1258,11 +1554,20 @@ object Biography {
                 }
                 val chosen = best?.second
                 if (chosen != null) {
-                    try { file.writeText(chosen) } catch (_: Exception) {}
+                    CacheStore.writeTextAtomically(file, chosen)
+                    try { noneFile.delete() } catch (_: Exception) {}
                     CacheStore.prune(context)
                     return chosen
                 }
-            } catch (_: Exception) {}
+            } catch (_: Exception) {
+                // Resposta ilegivel nao e ausencia provada.
+                allResponded = false
+            }
+        }
+        if (allResponded) {
+            CacheStore.writeTextAtomically(
+                noneFile, System.currentTimeMillis().toString()
+            )
         }
         return null
     }
@@ -1402,23 +1707,52 @@ object Lyrics {
         val credit: String = ""
     )
 
+    // Faixa da busca de letra mais recente: pular varias faixas
+    // fazia cada busca velha percorrer a cascata inteira na rede
+    // mesmo ja tendo outra musica tocando. Quem ficou para tras
+    // desiste entre uma fonte e outra, sem marcar ausencia.
+    @Volatile private var latestLyricKey: String = ""
+
     fun fetch(context: Context, song: Song): LyricsResult {
+        // Chave com album e duracao: versao ao vivo, acustica e de
+        // estudio da mesma musica, mesmo artista e titulo, nao
+        // colidem mais na mesma letra em cache.
+        val key = hash(
+            normalize(song.artist) + "|" + normalize(song.title) + "|" +
+                normalize(song.album) + "|" + (song.durationMs / 1000)
+        )
+        latestLyricKey = key
+        // Mesma letra pedida duas vezes ao mesmo tempo busca uma
+        // vez so: a segunda espera e aproveita o cache da primeira,
+        // sem disputar o mesmo arquivo temporario.
+        return synchronized(lockFor("letra|" + key)) {
+            fetchLocked(context, song, key)
+        }
+    }
+
+    private fun fetchLocked(context: Context, song: Song, key: String): LyricsResult {
         // letra-v3: o cache antigo guarda as palavras ja montadas
         // com espaco errado, "themo ney,ho ney", e precisa ser
         // descartado para a letra ser buscada e montada de novo.
         val dir = CacheStore.dir(context, "letra-v3")
-        val key = hash(normalize(song.artist) + "|" + normalize(song.title))
         val file = File(dir, "$key.json")
-        if (file.exists()) {
-            CacheStore.touch(file)
-            readCache(file)?.let { return it }
-        }
         val prefs = context.getSharedPreferences("emery", Context.MODE_PRIVATE)
         val config = loadConfig(prefs.getString("fontes-letra-v1", null))
             .filter { it.enabled }
+        if (config.isEmpty()) return LyricsResult(emptyList(), noSources = true)
+        if (file.exists()) {
+            val cached = readCache(file)
+            // Letra guardada por fonte que o usuario desligou nao
+            // volta do cache ignorando a configuracao: busca de
+            // novo so nas fontes ligadas.
+            if (cached != null && config.any { it.source.id == cached.sourceId }) {
+                CacheStore.touch(file)
+                return cached
+            }
+        }
         val configSig = saveConfig(config)
         val noneFile = File(dir, "$key.none")
-        if (noneFile.exists() && config.isNotEmpty()) {
+        if (noneFile.exists()) {
             val parts = try { noneFile.readText().trim().split("|", limit = 2) } catch (_: Exception) { emptyList() }
             val markedAt = parts.firstOrNull()?.toLongOrNull() ?: 0L
             // Ausencia vale tres dias e so para a mesma configuracao:
@@ -1428,9 +1762,10 @@ object Lyrics {
                 return LyricsResult(emptyList())
             }
         }
-        if (config.isEmpty()) return LyricsResult(emptyList(), noSources = true)
         var allResponded = true
         for (state in config) {
+            // Ainda e a faixa atual? Pulou, desiste da cascata.
+            if (latestLyricKey != key) return LyricsResult(emptyList())
             val result = try {
                 when (state.source.id) {
                     "paxsenix" -> fromPaxsenix(song)
@@ -1449,18 +1784,23 @@ object Lyrics {
             val lines = result.lines
             if (!lines.isNullOrEmpty()) {
                 val done = LyricsResult(lines, state.source.id, result.credit)
-                try {
-                    file.writeText(writeCache(done))
-                    noneFile.delete()
-                } catch (_: Exception) {}
+                // Escrita atomica com temporario unico: pular de
+                // faixa no meio nao deixa letra pela metade.
+                if (CacheStore.writeTextAtomically(file, writeCache(done))) {
+                    try { noneFile.delete() } catch (_: Exception) {}
+                }
                 CacheStore.prune(context)
                 return done
             }
         }
+        if (latestLyricKey != key) return LyricsResult(emptyList())
         // Ausencia so depois de todas falharem respondendo. Sem
         // internet em alguma fonte, a proxima abertura tenta de novo.
         if (allResponded) {
-            try { noneFile.writeText(System.currentTimeMillis().toString() + "|" + configSig) } catch (_: Exception) {}
+            CacheStore.writeTextAtomically(
+                noneFile,
+                System.currentTimeMillis().toString() + "|" + configSig
+            )
         }
         return LyricsResult(emptyList(), offline = !allResponded)
     }
@@ -1489,9 +1829,10 @@ object Lyrics {
         if (sameArtist(candidate, song.artist)) return true
         val parts = candidate.split(Regex("""\s*(,|&| and | feat\.? | ft\.? | x )\s*""", RegexOption.IGNORE_CASE))
         if (parts.any { sameArtist(it.trim(), song.artist) }) return true
-        val wanted = normalize(song.artist).replace(Regex("[^a-z0-9]"), "")
-        val got = normalize(candidate).replace(Regex("[^a-z0-9]"), "")
-        return wanted.length >= 4 && got.contains(wanted)
+        // Nome inteiro como sequencia de palavras na lista da
+        // fonte, com fronteira: substring solta casava homonimo
+        // dentro de outro nome, "queen" em "queensryche".
+        return containsWords(candidate, song.artist)
     }
 
     private fun durationMatches(candidateSec: Double, song: Song): Boolean {
@@ -1900,7 +2241,7 @@ object Lyrics {
         val hashes = mutableListOf<String>()
         for (keyword in listOf(
             "${searchTitle(song)} ${song.artist}", searchTitle(song)
-        )) {
+        ).distinct()) {
             val search = httpGet(
                 "https://mobileservice.kugou.com/api/v3/search/song" +
                     "?version=9108&plat=0&pagesize=10&showtype=0&keyword=${enc(keyword)}"
@@ -1912,28 +2253,40 @@ object Lyrics {
                     ?.optJSONArray("info") ?: continue
                 var bestHash = ""
                 var bestScore = -1
+                var bestProven = false
                 for (i in 0 until infos.length()) {
                     val item = infos.optJSONObject(i) ?: continue
                     if (!titleMatches(item.optString("songname"), song)) continue
                     if (!durationMatches(item.optDouble("duration"), song)) continue
-                    var score = 50
-                    if (artistMatches(item.optString("singername"), song)) score += 40
+                    // Duracao desconhecida nao vale os pontos de
+                    // duracao batendo: titulo sozinho e fraco.
+                    var score = if (item.optDouble("duration") > 0) 50 else 30
+                    val artistOk = artistMatches(item.optString("singername"), song)
+                    if (artistOk) score += 40
                     // Artista pode vir no nome chines, como o LOONA:
-                    // titulo, album e duracao juntos confirmam.
+                    // titulo, album distintivo e duracao juntos
+                    // confirmam. Album generico, "Greatest Hits",
+                    // nao pontua nem prova: qualquer homonimo tem um.
                     val album = item.optString("album_name")
-                    if (album.isNotBlank() &&
-                        titleVariants(album).any { it in titleVariants(song.album) }
-                    ) score += 30
+                    val albumOk = album.isNotBlank() &&
+                        titleVariants(album).intersect(titleVariants(song.album))
+                            .any { distinctive(it) }
+                    if (albumOk) score += 30
                     val wanted = song.durationMs / 1000.0
-                    if (wanted > 0) {
+                    if (wanted > 0 && item.optDouble("duration") > 0) {
                         score -= kotlin.math.abs(item.optDouble("duration") - wanted).toInt()
                     }
                     if (score > bestScore) {
                         bestScore = score
                         bestHash = item.optString("hash")
+                        bestProven = artistOk || albumOk
                     }
                 }
-                if (bestScore >= 70 && bestHash.isNotBlank() && bestHash !in hashes) {
+                // Titulo e duracao sozinhos nao aceitam: precisa
+                // artista batendo ou album distintivo batendo.
+                if (bestScore >= 70 && bestProven &&
+                    bestHash.isNotBlank() && bestHash !in hashes
+                ) {
                     hashes += bestHash
                 }
             } catch (_: Exception) {}
