@@ -216,6 +216,8 @@ internal fun SettingsScreen(
     songCount: Int,
     onLyricSources: () -> Unit = {},
     onCarMode: () -> Unit = {},
+    onBackup: () -> Unit = {},
+    onRestore: () -> Unit = {},
     // Rolagem guardada na pilha do App, para voltar das fontes
     // de letras onde estava nas configuracoes.
     listState: LazyListState = rememberLazyListState()
@@ -584,6 +586,10 @@ internal fun SettingsScreen(
                     SettingsDivider()
                     SettingsRow(Color(0xFF3A3F4A), LineIcons.music, "Usar todas as músicas do aparelho", "") { onUseAll() }
                 }
+                SettingsDivider()
+                SettingsRow(Color(0xFF2E6E5E), LineIcons.share, "Salvar cópia das playlists", "") { onBackup() }
+                SettingsDivider()
+                SettingsRow(Color(0xFF5B4A8A), LineIcons.queueAdd, "Restaurar cópia", "") { onRestore() }
             }
 
             SettingsGroup("Permissões") {

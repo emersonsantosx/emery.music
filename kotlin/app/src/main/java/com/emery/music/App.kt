@@ -504,6 +504,7 @@ internal fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
     // em vez de sobrescrever o que o usuario escolheu depois.
     var queueGeneration by remember { mutableIntStateOf(0) }
     var libraryGeneration by remember { mutableIntStateOf(0) }
+    var syncSong by remember { mutableStateOf<Song?>(null) }
     var createForSong by remember { mutableStateOf<Song?>(null) }
     var createForSongs by remember { mutableStateOf<List<Song>>(emptyList()) }
     var creatingPlaylist by remember { mutableStateOf(false) }
@@ -572,12 +573,14 @@ internal fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
     // na tela inicial sem nada aberto.
     BackHandler(
         enabled = pickerSong != null || pickerBlock != null || optionsSong != null || blockOptions != null || queueOpen || sortSheet != null ||
+            syncSong != null ||
             creatingPlaylist || renameTarget != null ||
             deleteTarget != null || lyricsOpen || playerOpen || carOpen || searchOpen ||
             detailStack.isNotEmpty() || tab != Tab.Inicio
     ) {
         when {
             sortSheet != null -> sortSheet = null
+            syncSong != null -> syncSong = null
             pickerSong != null -> pickerSong = null
             pickerBlock != null -> pickerBlock = null
             optionsSong != null -> {
@@ -770,6 +773,79 @@ internal fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
         // album e playlist nao mostram: a pilula confirma.
         if (announce) notice =
             if (adding) "Adicionada às Favoritas" else "Removida das Favoritas"
+    }
+
+    // Copia de playlists, favoritas e ajustes de letra num arquivo
+    // que ele escolhe onde guardar.
+    val backupSaveLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        val byId = songs.associateBy { it.id }
+        val data = BackupData(
+            favoriteKeys = favoriteKeys +
+                favorites.mapNotNull { byId[it] }.map { songReserveKey(it) },
+            favoriteDates = favoriteDates,
+            playlists = playlists.map { pl ->
+                pl.copy(songKeys = pl.songIds.mapIndexed { index, id ->
+                    byId[id]?.let { songReserveKey(it) }
+                        ?: pl.songKeys.getOrElse(index) { "" }
+                })
+            },
+            lyricOffsets = LyricOffsets.all(context)
+        )
+        scope.launch {
+            val saved = withContext(Dispatchers.IO) {
+                try {
+                    context.contentResolver.openOutputStream(uri, "wt")?.use {
+                        it.write(encodeBackup(data).toByteArray())
+                        true
+                    } ?: false
+                } catch (_: Exception) { false }
+            }
+            notice = if (saved) "Cópia salva" else "Não foi possível salvar a cópia"
+        }
+    }
+    val backupOpenLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val data = withContext(Dispatchers.IO) {
+                try {
+                    context.contentResolver.openInputStream(uri)?.use {
+                        decodeBackup(it.readBytes().decodeToString())
+                    }
+                } catch (_: Exception) { null }
+            }
+            if (data == null) {
+                notice = "Esse arquivo não é uma cópia do e. music"
+                return@launch
+            }
+            if (songs.isEmpty()) {
+                notice = "Espere as músicas carregarem e tente de novo"
+                return@launch
+            }
+            // So acrescenta: nada do que ja existe e apagado.
+            val byKey = songs.groupBy { songReserveKey(it) }
+            favoriteKeys = favoriteKeys + data.favoriteKeys
+            favorites = favorites +
+                data.favoriteKeys.flatMap { key -> byKey[key].orEmpty().map { it.id } }
+            favoriteDates = data.favoriteDates + favoriteDates
+            prefs.edit()
+                .putStringSet("favoritos", favorites.map { it.toString() }.toSet())
+                .putStringSet("favoritos-chaves-v2", favoriteKeys)
+                .apply()
+            saveFavoriteDates()
+            LyricOffsets.merge(context, data.lyricOffsets)
+            if (playlistsParseFailed) {
+                notice = "Favoritas restauradas. As playlists guardadas estão com erro."
+            } else {
+                playlists = mergePlaylists(playlists, data.playlists, songs)
+                savePlaylists()
+                notice = "Cópia restaurada"
+            }
+        }
     }
 
     // Quando foi a ultima leitura, e se o MediaStore avisou
@@ -1327,6 +1403,7 @@ internal fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                     JSONArray(source.map { songReserveKey(it) }).toString()
                 )
                 .apply()
+            saveQueueItems(appContext, queue)
         }
     }
 
@@ -1893,6 +1970,12 @@ internal fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
         queueSource = sourceIds?.let {
             resolveSaved(it, savedKeys("retomar-fila-origem-chaves"))
         }?.takeIf { it.isNotEmpty() } ?: savedQueue
+        // Fila de antes desta versao: guarda ja os itens para o
+        // servico retomar pelo fone.
+        val appContext = context.applicationContext
+        queueSaver.execute {
+            if (!hasQueueItems(appContext)) saveQueueItems(appContext, queue)
+        }
         pb.currentId = start.id
         pb.positionMs = prefs.getLong("retomar-posicao", 0)
         pb.durationMs = start.durationMs
@@ -2215,6 +2298,8 @@ internal fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                     onUseAll = { useAllSongs() },
                     songCount = songs.size,
                     onLyricSources = { pushDetail(Detail.LyricSources) },
+                    onBackup = { backupSaveLauncher.launch("emery-music-copia.json") },
+                    onRestore = { backupOpenLauncher.launch(arrayOf("*/*")) },
                     onCarMode = {
                         if (currentSong == null) {
                             notice = "Toque uma música para abrir o modo carro"
@@ -2379,7 +2464,10 @@ internal fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                     onMore = { optionsSong = it },
                     onArtistOptions = { blockOptions = artistTarget(it) },
                     onAlbumOptions = { blockOptions = albumTarget(it) },
-                    listState = searchScrollState
+                    listState = searchScrollState,
+                    playlists = playlists,
+                    onPlaylist = { pushDetail(Detail.Playlist(it)) },
+                    onPlaylistOptions = { blockOptions = playlistTarget(it) }
                 )
                 else -> when (tab) {
                     Tab.Inicio -> HomeScreen(
@@ -2939,9 +3027,17 @@ internal fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                     onFavorite = favoriteAction,
                     onAlbum = albumAction,
                     onArtist = artistAction,
-                    onShare = shareAction
+                    onShare = shareAction,
+                    onLyricSync = if (optSong.id == pb.currentId && config.lyrics) ({
+                        optionsSong = null
+                        syncSong = optSong
+                    }) else null
                 )
             }
+        }
+
+        syncSong?.let { song ->
+            LyricSyncSheet(song) { syncSong = null }
         }
 
         // Bloco pressionado e segurado, album, artista, genero ou

@@ -297,6 +297,18 @@ internal fun searchScore(name: String, q: String, qwords: List<String>): Float {
     return Float.POSITIVE_INFINITY
 }
 
+/** Artista e nome na mesma busca, "bruno magic": cada palavra
+ *  comeca uma palavra do nome ou do artista. Vale acima de quem so
+ *  contem o texto ou casa uma palavra solta. */
+private fun combinedScore(
+    name: String, artist: String, qwords: List<String>, score: Float
+): Float {
+    if (score <= 2.2f || qwords.size < 2) return score
+    return if (qwords.all { wordStartsWith(name, it) || wordStartsWith(artist, it) }) {
+        2.2f
+    } else score
+}
+
 private val QUERY_SPLIT = Regex("\\s+")
 
 internal fun buildSearch(index: SearchIndex, query: String): SearchData {
@@ -320,11 +332,14 @@ internal fun buildSearch(index: SearchIndex, query: String): SearchData {
     for (album in index.albums) {
         val first = album.first
         // Titulo casa antes do nome do artista, como na previa.
-        val score = minOf(
-            searchScore(first.albumTitleKey, q, qwords),
-            searchScore(first.artistKey, q, qwords).let {
-                if (it == Float.POSITIVE_INFINITY) it else it + 0.4f
-            }
+        val score = combinedScore(
+            first.albumTitleKey, first.artistKey, qwords,
+            minOf(
+                searchScore(first.albumTitleKey, q, qwords),
+                searchScore(first.artistKey, q, qwords).let {
+                    if (it == Float.POSITIVE_INFINITY) it else it + 0.4f
+                }
+            )
         )
         if (score != Float.POSITIVE_INFINITY) albumMatches += album to score
     }
@@ -334,11 +349,14 @@ internal fun buildSearch(index: SearchIndex, query: String): SearchData {
     )
     val songMatches = ArrayList<Pair<Song, Float>>()
     for (song in index.songs) {
-        val score = minOf(
-            searchScore(song.titleKey, q, qwords),
-            searchScore(song.artistKey, q, qwords).let {
-                if (it == Float.POSITIVE_INFINITY) it else it + 0.4f
-            }
+        val score = combinedScore(
+            song.titleKey, song.artistKey, qwords,
+            minOf(
+                searchScore(song.titleKey, q, qwords),
+                searchScore(song.artistKey, q, qwords).let {
+                    if (it == Float.POSITIVE_INFINITY) it else it + 0.4f
+                }
+            )
         )
         if (score != Float.POSITIVE_INFINITY) songMatches += song to score
     }
@@ -406,9 +424,22 @@ internal fun SearchScreen(
     onAlbumOptions: (String) -> Unit = {},
     // Rolagem guardada no App, para voltar do artista ou do
     // album aberto pela busca onde estava nos resultados.
-    listState: LazyListState = rememberLazyListState()
+    listState: LazyListState = rememberLazyListState(),
+    playlists: List<UserPlaylist> = emptyList(),
+    onPlaylist: (Long) -> Unit = {},
+    onPlaylistOptions: (Long) -> Unit = {}
 ) {
     ReportTopVeil(listState)
+    // Playlists sao poucas e mudam fora do indice: filtradas aqui.
+    val foundPlaylists = remember(query, playlists) {
+        val q = normalize(query)
+        val qwords = q.split(QUERY_SPLIT).filter { it.isNotEmpty() }
+        playlists.map { it to searchScore(normalize(it.name), q, qwords) }
+            .filter { it.second != Float.POSITIVE_INFINITY }
+            .sortedBy { it.second }
+            .map { it.first }
+    }
+    val songsById = remember(songs) { songs.associateBy { it.id } }
     var artistsExpanded by remember(query) {
         mutableStateOf(SearchExpandState.isExpanded(query, "artistas"))
     }
@@ -436,7 +467,9 @@ internal fun SearchScreen(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(top = LayoutState.topPad, bottom = LayoutState.bottomPad + 18.dp)
     ) {
-        if (data.artists.isEmpty() && data.albums.isEmpty() && data.songs.isEmpty() && emptyReady) {
+        if (data.artists.isEmpty() && data.albums.isEmpty() && data.songs.isEmpty() &&
+            foundPlaylists.isEmpty() && emptyReady
+        ) {
             item(contentType = "vazio") {
                 Column(
                     modifier = Modifier.fillMaxWidth().padding(start = 32.dp, end = 32.dp, top = 64.dp),
@@ -566,6 +599,38 @@ internal fun SearchScreen(
                     ) {
                         albumsExpanded = SearchExpandState.toggle(query, "albuns")
                     }
+                }
+            }
+        }
+        if (foundPlaylists.isNotEmpty()) {
+            item(contentType = "cabeca") { SearchSectionHead("Playlists", foundPlaylists.size) }
+            items(foundPlaylists, key = { "playlist-" + it.id }, contentType = { "playlist" }) { playlist ->
+                val found = playlist.songIds.mapNotNull { songsById[it] }
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp)
+                        .clip(RoundedCornerShape(16.dp)).press(onClick = { onPlaylist(playlist.id) }, onLongPress = { onPlaylistOptions(playlist.id) })
+                        .padding(vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    PlaylistMosaic(
+                        found.distinctBy { it.albumKey }.take(4), playlist.name,
+                        Modifier.size(52.dp).clip(RoundedCornerShape(12.dp))
+                    )
+                    Column(modifier = Modifier.weight(1f).padding(start = 13.dp, end = 10.dp)) {
+                        Text(
+                            playlist.name, color = ThemeState.colors.text, fontSize = 15.5.sp,
+                            fontWeight = FontWeight.SemiBold, letterSpacing = (-0.15).sp,
+                            fontFamily = EmeryFont, maxLines = 1, overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            "Playlist · " + songsLabel(found.size),
+                            color = ThemeState.colors.muted, fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium, fontFamily = EmeryFont,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(top = 2.dp)
+                        )
+                    }
+                    LineIcon(LineIcons.chevronRight, ThemeState.colors.faint, Modifier.size(17.dp), 2f)
                 }
             }
         }

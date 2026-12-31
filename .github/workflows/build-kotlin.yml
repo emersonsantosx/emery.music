@@ -59,8 +59,15 @@ jobs:
           AAPT=$(ls "$ANDROID_HOME"/build-tools/*/aapt | sort -V | tail -1)
           "$AAPT" dump badging emery-music-v0.3.0.apk | head -5
 
+      - name: Nomear com a versao
+        run: |
+          VERSAO=$(sed -n 's/.*versionName *= *"\([^"]*\)".*/\1/p' kotlin/app/build.gradle.kts | head -1)
+          test -n "$VERSAO"
+          echo "VERSAO=$VERSAO" >> "$GITHUB_ENV"
+          mv emery-music-v0.3.0.apk "emery-music-v$VERSAO.apk"
+
       - name: Guardar o APK
         uses: actions/upload-artifact@v4
         with:
-          name: emery-music-kotlin-v0.3.0
-          path: emery-music-v0.3.0.apk
+          name: emery-music-kotlin-v${{ env.VERSAO }}
+          path: emery-music-v${{ env.VERSAO }}.apk

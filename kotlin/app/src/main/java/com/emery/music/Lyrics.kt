@@ -481,7 +481,11 @@ internal fun LyricsView(
     // so chega a cada 100ms e a luz letra por letra ficaria em
     // degraus. Quem le este estado e so a linha cantada; a lista
     // inteira nao redesenha por quadro.
-    val framePosition = remember(song.id) { mutableLongStateOf(pb.positionMs) }
+    // Ajuste de sincronia desta musica, somado ao relogio da letra.
+    val offsetKey = remember(song.id) { songReserveKey(song) }
+    val offsetMs = LyricOffsets.get(context, offsetKey)
+    val offsetNow by rememberUpdatedState(offsetMs)
+    val framePosition = remember(song.id) { mutableLongStateOf(pb.positionMs + offsetMs) }
     val interactiveNow by rememberUpdatedState(interactive)
     val activeNow by rememberUpdatedState(active)
     LaunchedEffect(song.id, active) {
@@ -491,7 +495,7 @@ internal fun LyricsView(
         var lastSample = pb.positionMs
         while (true) {
             if (!pb.playing) {
-                framePosition.value = pb.positionMs
+                framePosition.value = pb.positionMs + offsetNow
                 anchorPos = pb.positionMs.toFloat()
                 anchorFrame = 0L
                 lastSample = pb.positionMs
@@ -522,7 +526,7 @@ internal fun LyricsView(
                     }
                     lastSample = sample
                 }
-                framePosition.value = extrapolated.toLong()
+                framePosition.value = extrapolated.toLong() + offsetNow
             }
         }
     }
@@ -948,7 +952,8 @@ internal fun LyricsView(
                                 // ainda nao seria a atual depois
                                 // do toque.
                                 onSeek(
-                                    activationMs.getOrElse(index) { line.timeMs } + 10
+                                    (activationMs.getOrElse(index) { line.timeMs } + 10 - offsetNow)
+                                        .coerceAtLeast(0)
                                 )
                                 launchScroll(index, force = true)
                             }

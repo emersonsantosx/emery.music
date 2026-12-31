@@ -19,6 +19,8 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
+import com.google.common.util.concurrent.ListenableFuture
+import com.google.common.util.concurrent.SettableFuture
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
@@ -1085,6 +1087,37 @@ class PlaybackService : MediaSessionService() {
                         .AcceptedResultBuilder(session)
                         .setAvailablePlayerCommands(playerCommands)
                         .build()
+                }
+
+                // Play do fone ou do carro com o aplicativo fechado:
+                // volta a fila guardada, na musica e no ponto.
+                @OptIn(UnstableApi::class)
+                override fun onPlaybackResumption(
+                    mediaSession: MediaSession,
+                    controller: MediaSession.ControllerInfo
+                ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
+                    val future = SettableFuture.create<MediaSession.MediaItemsWithStartPosition>()
+                    val app = applicationContext
+                    val saved = app.getSharedPreferences("emery", Context.MODE_PRIVATE)
+                    mediaSession.player.repeatMode =
+                        saved.getInt("retomar-repetir", Player.REPEAT_MODE_OFF)
+                    queueSaver.execute {
+                        try {
+                            val items = loadQueueItems(app)
+                            check(items.isNotEmpty()) { "sem fila guardada" }
+                            val id = saved.getLong("retomar-musica", Long.MIN_VALUE).toString()
+                            val index = items.indexOfFirst { it.mediaId == id }
+                            future.set(
+                                MediaSession.MediaItemsWithStartPosition(
+                                    items, index.coerceAtLeast(0),
+                                    if (index < 0) 0L else saved.getLong("retomar-posicao", 0L)
+                                )
+                            )
+                        } catch (e: Exception) {
+                            future.setException(e)
+                        }
+                    }
+                    return future
                 }
             })
             .build()

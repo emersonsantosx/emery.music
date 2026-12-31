@@ -365,7 +365,8 @@ internal fun SongOptionsSheet(
     onFavorite: () -> Unit,
     onAlbum: () -> Unit,
     onArtist: () -> Unit,
-    onShare: () -> Unit
+    onShare: () -> Unit,
+    onLyricSync: (() -> Unit)? = null
 ) {
     BottomSheet(onDismiss, scrollable = true) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -398,6 +399,48 @@ internal fun SongOptionsSheet(
         SheetItem(LineIcons.album, "Ir para o álbum") { onAlbum() }
         SheetItem(LineIcons.person, "Ir para o artista") { onArtist() }
         SheetItem(LineIcons.share, "Compartilhar") { onShare() }
+        if (onLyricSync != null) {
+            SheetItem(LineIcons.quotes, "Sincronia da letra") { onLyricSync() }
+        }
+    }
+}
+
+/** Adianta ou atrasa a letra desta musica, de meio em meio
+ *  segundo, com o efeito aparecendo na hora por tras. */
+@Composable
+internal fun LyricSyncSheet(song: Song, onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    val key = remember(song.id) { songReserveKey(song) }
+    val offset = LyricOffsets.get(context, key)
+    val seconds = String.format(
+        java.util.Locale("pt", "BR"), "%.1f", kotlin.math.abs(offset) / 1000f
+    )
+    BottomSheet(onDismiss, scrollable = true) {
+        Text(
+            "Sincronia da letra", color = ThemeState.colors.text, fontSize = 17.sp,
+            fontWeight = FontWeight.Bold, fontFamily = EmeryFont
+        )
+        Text(
+            when {
+                offset > 0 -> "Letra adiantada em $seconds s"
+                offset < 0 -> "Letra atrasada em $seconds s"
+                else -> "Sem ajuste"
+            },
+            color = ThemeState.colors.muted, fontSize = 13.5.sp,
+            fontWeight = FontWeight.Medium, fontFamily = EmeryFont,
+            modifier = Modifier.padding(top = 4.dp, bottom = 10.dp)
+        )
+        SheetItem(LineIcons.chevronRight, "Adiantar 0,5 s", "A letra está atrasada") {
+            LyricOffsets.set(context, key, offset + 500)
+        }
+        SheetItem(LineIcons.chevronLeft, "Atrasar 0,5 s", "A letra está adiantada") {
+            LyricOffsets.set(context, key, offset - 500)
+        }
+        if (offset != 0L) {
+            SheetItem(LineIcons.quotes, "Voltar ao original") {
+                LyricOffsets.set(context, key, 0)
+            }
+        }
     }
 }
 
