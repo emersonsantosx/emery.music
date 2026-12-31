@@ -82,8 +82,23 @@ internal data class EqSettings(
     fun withBand(index: Int, db: Int): EqSettings {
         val next = bands.toMutableList()
         next[index] = db.coerceIn(-12, 12)
-        return copy(on = true, preset = EQ_CUSTOM, bands = next, custom = next)
+        // Numa predefinicao salva o nome fica, para dar para salvar
+        // a alteracao nela mesma.
+        val builtIn = preset == EQ_CUSTOM || EQ_PRESETS.any { it.first == preset }
+        return if (builtIn) copy(on = true, preset = EQ_CUSTOM, bands = next, custom = next)
+        else copy(on = true, bands = next)
     }
+
+    /**
+     * Aplica uma predefinicao salva: barras e efeitos. Balanco e mono
+     * ficam como estao, porque sao do fone e do ouvido de quem usa.
+     */
+    fun withSaved(name: String, saved: EqSettings): EqSettings = copy(
+        on = true, preset = name, bands = saved.bands, bass = saved.bass, wide = saved.wide,
+        surround = saved.surround, surroundAmount = saved.surroundAmount,
+        reverbPreset = saved.reverbPreset, reverbMix = saved.reverbMix,
+        reverbSize = saved.reverbSize, reverbDamp = saved.reverbDamp, reverbPre = saved.reverbPre
+    )
 
     fun withReverb(preset: ReverbPreset): EqSettings = copy(
         on = true, reverbPreset = preset.name, reverbMix = preset.mix,
@@ -147,6 +162,10 @@ internal data class EqSettings(
         }
     }
 }
+
+/** Nome como vai ser gravado: sem os sinais que o formato usa. */
+internal fun cleanPresetName(name: String): String =
+    name.replace(Regex("[;=\\s]+"), " ").trim().take(30).trim()
 
 /** Converte as 5 bandas do equalizador antigo nas 10 novas. */
 internal fun eqFromFiveBands(old: List<Int>): List<Int> {

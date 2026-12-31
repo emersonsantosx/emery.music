@@ -359,7 +359,7 @@ internal fun SettingsScreen(
                 SettingsDivider()
                 SettingsRow(
                     Color(0xFF8A3B54), LineIcons.equalizer, "Equalizador",
-                    if (Eq.settings.on) Eq.settings.preset else "Desligado"
+                    if (Eq.settings.on) Eq.presetName else "Desligado"
                 ) { onEqualizer() }
                 SettingsDivider()
                 // Como no Samsung Music: na secao de reproducao,

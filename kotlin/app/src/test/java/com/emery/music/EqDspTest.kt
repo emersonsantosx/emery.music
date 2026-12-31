@@ -121,4 +121,17 @@ class EqDspTest {
         assertTrue(levelGainDb(loud) < 0f)
         assertTrue(levelGainDb(quiet) > 0f)
     }
+
+    @Test fun predefinicaoSalvaTrazBarrasEEfeitosSemMexerNoBalanco() {
+        val mine = EqSettings(surround = 2, bass = 40).withBand(0, 7)
+        val now = EqSettings(balance = -20).withSaved("Meu fone", mine)
+        assertEquals(mine.bands, now.bands)
+        assertEquals(2, now.surround)
+        assertEquals(40, now.bass)
+        assertEquals(-20, now.balance)
+        // Mexer numa barra mantem o nome, para dar para salvar nela.
+        assertEquals("Meu fone", now.withBand(3, 2).preset)
+        assertEquals("Personalizado", EqSettings().withBand(3, 2).preset)
+        assertEquals("a b c", cleanPresetName("  a;b=\nc  "))
+    }
 }

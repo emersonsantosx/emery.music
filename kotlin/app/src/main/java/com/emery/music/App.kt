@@ -525,6 +525,7 @@ internal fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
     var createForSong by remember { mutableStateOf<Song?>(null) }
     var createForSongs by remember { mutableStateOf<List<Song>>(emptyList()) }
     var creatingPlaylist by remember { mutableStateOf(false) }
+    var namingEqPreset by remember { mutableStateOf(false) }
     var renameTarget by remember { mutableStateOf<UserPlaylist?>(null) }
     var deleteTarget by remember { mutableStateOf<UserPlaylist?>(null) }
     fun savePlaylists() {
@@ -591,7 +592,7 @@ internal fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
     BackHandler(
         enabled = pickerSong != null || pickerBlock != null || optionsSong != null || blockOptions != null || queueOpen || sortSheet != null ||
             syncSong != null ||
-            creatingPlaylist || renameTarget != null ||
+            creatingPlaylist || namingEqPreset || renameTarget != null ||
             deleteTarget != null || lyricsOpen || playerOpen || carOpen || searchOpen ||
             detailStack.isNotEmpty() || tab != Tab.Inicio
     ) {
@@ -609,6 +610,7 @@ internal fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                 FloatingPressState.clearRequest()
             }
             queueOpen -> queueOpen = false
+            namingEqPreset -> namingEqPreset = false
             creatingPlaylist -> { creatingPlaylist = false; createForSong = null; createForSongs = emptyList() }
             renameTarget != null -> renameTarget = null
             deleteTarget != null -> deleteTarget = null
@@ -2335,6 +2337,7 @@ internal fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                     listState = detailScrollState?.list ?: fallbackScrollState
                 )
                 detail is Detail.Equalizer -> EqualizerScreen(
+                    onSavePreset = { namingEqPreset = true },
                     onBack = { popDetail() },
                     listState = detailScrollState?.list ?: fallbackScrollState
                 )
@@ -3204,6 +3207,21 @@ internal fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                     notice = if (sheetSong.id in pl.songIds) "Já está em ${pl.name}"
                         else "Adicionada a ${pl.name}"
                     addToPlaylist(pl, sheetSong); pickerSong = null
+                }
+            )
+        }
+        if (namingEqPreset) {
+            PlaylistNameSheet(
+                title = "Salvar predefinição",
+                initial = "",
+                existing = EQ_PRESETS.map { it.first } + EQ_CUSTOM + Eq.saved.map { it.first },
+                confirmLabel = "Salvar",
+                what = "predefinição",
+                onDismiss = { namingEqPreset = false },
+                onConfirm = { name ->
+                    Eq.savePreset(name)
+                    namingEqPreset = false
+                    notice = "Predefinição salva"
                 }
             )
         }

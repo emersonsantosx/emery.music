@@ -64,6 +64,7 @@ private fun dbText(value: Int) = if (value > 0) "+$value" else "$value"
 /** Tela do equalizador, no jeito do Groove Music: lista de predefinicoes e barras em pe. */
 @Composable
 internal fun EqualizerScreen(
+    onSavePreset: () -> Unit,
     onBack: () -> Unit,
     listState: LazyListState = rememberLazyListState()
 ) {
@@ -141,7 +142,7 @@ internal fun EqualizerScreen(
                             fontWeight = FontWeight.Bold, fontFamily = EmeryFont
                         )
                         Text(
-                            eq.preset, color = c.text, fontSize = 17.sp,
+                            if (Eq.changed) "${Eq.presetName} (alterado)" else Eq.presetName, color = c.text, fontSize = 17.sp,
                             fontWeight = FontWeight.SemiBold, fontFamily = EmeryFont
                         )
                     }
@@ -156,28 +157,44 @@ internal fun EqualizerScreen(
                     exit = fadeOut() + shrinkVertically()
                 ) {
                     Column {
-                        (EQ_PRESETS.map { it.first } + EQ_CUSTOM).forEach { name ->
-                            val active = eq.preset == name
-                            SettingsDivider()
-                            Row(
-                                modifier = Modifier.fillMaxWidth()
-                                    .tap { change(eq.withPreset(name)); presetsOpen = false }
-                                    .padding(horizontal = 18.dp, vertical = 13.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Box(
-                                    modifier = Modifier.size(width = 3.dp, height = 18.dp)
-                                        .background(if (active) TintState.accent else Color.Transparent)
-                                )
-                                Spacer(Modifier.size(12.dp))
+                        var deleting by remember { mutableStateOf<String?>(null) }
+                        Eq.saved.forEach { (name, _) ->
+                            PresetRow(name, Eq.presetName == name, { Eq.pick(name); presetsOpen = false }) {
+                                // Um toque pede confirmacao, o segundo apaga.
                                 Text(
-                                    name, color = if (active) TintState.accent else c.text,
-                                    fontSize = 15.5.sp,
-                                    fontWeight = if (active) FontWeight.Bold else FontWeight.SemiBold,
-                                    fontFamily = EmeryFont
+                                    if (deleting == name) "Confirmar" else "Excluir",
+                                    color = if (deleting == name) Color(0xFFFF453A) else c.muted,
+                                    fontSize = 13.sp, fontWeight = FontWeight.Bold, fontFamily = EmeryFont,
+                                    modifier = Modifier.tap {
+                                        if (deleting == name) {
+                                            Eq.deletePreset(name)
+                                            deleting = null
+                                        } else deleting = name
+                                    }.padding(horizontal = 8.dp, vertical = 6.dp)
                                 )
                             }
                         }
+                        (EQ_PRESETS.map { it.first } + EQ_CUSTOM).forEach { name ->
+                            PresetRow(name, Eq.presetName == name, { Eq.pick(name); presetsOpen = false }) {}
+                        }
+                    }
+                }
+                SettingsDivider()
+                Row(modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        "Salvar com nome", color = TintState.accent, fontSize = 14.5.sp,
+                        fontWeight = FontWeight.Bold, fontFamily = EmeryFont,
+                        modifier = Modifier.tap { onSavePreset() }
+                            .padding(horizontal = 18.dp, vertical = 14.dp)
+                    )
+                    Spacer(Modifier.weight(1f))
+                    if (Eq.changed) {
+                        Text(
+                            "Salvar alterações", color = TintState.accent, fontSize = 14.5.sp,
+                            fontWeight = FontWeight.Bold, fontFamily = EmeryFont,
+                            modifier = Modifier.tap { Eq.savePreset(Eq.presetName) }
+                                .padding(horizontal = 18.dp, vertical = 14.dp)
+                        )
                     }
                 }
             }
@@ -320,6 +337,34 @@ internal fun EqualizerScreen(
                     .padding(horizontal = 4.dp, vertical = 16.dp)
             )
         }
+    }
+}
+
+@Composable
+private fun PresetRow(
+    name: String,
+    active: Boolean,
+    onPick: () -> Unit,
+    trailing: @Composable () -> Unit
+) {
+    val c = ThemeState.colors
+    SettingsDivider()
+    Row(
+        modifier = Modifier.fillMaxWidth().tap(onClick = onPick)
+            .padding(horizontal = 18.dp, vertical = 9.dp).height(30.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier.size(width = 3.dp, height = 18.dp)
+                .background(if (active) TintState.accent else Color.Transparent)
+        )
+        Spacer(Modifier.size(12.dp))
+        Text(
+            name, color = if (active) TintState.accent else c.text, fontSize = 15.5.sp,
+            fontWeight = if (active) FontWeight.Bold else FontWeight.SemiBold,
+            fontFamily = EmeryFont, maxLines = 1, modifier = Modifier.weight(1f)
+        )
+        trailing()
     }
 }
 

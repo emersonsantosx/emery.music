@@ -19,6 +19,8 @@ import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import java.nio.ByteBuffer
+import org.json.JSONArray
+import org.json.JSONObject
 
 /** Para onde o som esta saindo. Cada um pode ter o proprio ajuste. */
 internal data class EqDevice(val key: String, val label: String)
@@ -43,6 +45,9 @@ internal object Eq {
         private set
     var level by mutableStateOf(false)
         private set
+    /** Predefinicoes que o usuario salvou, na ordem em que criou. */
+    var saved by mutableStateOf(listOf<Pair<String, EqSettings>>())
+        private set
 
     /** O servico ouve para refazer o volume das faixas. */
     var levelListener: (() -> Unit)? = null
@@ -53,10 +58,11 @@ internal object Eq {
     fun init(context: Context) {
         if (prefs != null) return
         val app = context.applicationContext
-        val saved = app.getSharedPreferences("emery", Context.MODE_PRIVATE)
-        prefs = saved
-        perDevice = saved.getBoolean("eqPorAparelho", true)
-        level = saved.getBoolean("eqNivelar", false)
+        val stored = app.getSharedPreferences("emery", Context.MODE_PRIVATE)
+        prefs = stored
+        perDevice = stored.getBoolean("eqPorAparelho", true)
+        level = stored.getBoolean("eqNivelar", false)
+        saved = readSaved(stored)
         val audio = app.getSystemService(Context.AUDIO_SERVICE) as AudioManager
         val handler = Handler(Looper.getMainLooper())
         val check = Runnable { use(currentDevice(audio)) }
@@ -82,9 +88,9 @@ internal object Eq {
     }
 
     private fun load() {
-        val saved = prefs ?: return
-        val own = if (perDevice) saved.getString("eqAparelho:" + device.key, null) else null
-        settings = own?.let { EqSettings.decode(it) } ?: loadEqSettings(saved)
+        val stored = prefs ?: return
+        val own = if (perDevice) stored.getString("eqAparelho:" + device.key, null) else null
+        settings = own?.let { EqSettings.decode(it) } ?: loadEqSettings(stored)
         params = settings.toParams()
     }
 
@@ -96,17 +102,70 @@ internal object Eq {
     }
 
     fun save() {
-        val saved = prefs ?: return
+        val stored = prefs ?: return
         val key = if (perDevice) "eqAparelho:" + device.key else "eqGeral"
-        saved.edit().putString(key, settings.encode()).apply()
+        stored.edit().putString(key, settings.encode()).apply()
+    }
+
+    /** Nome a mostrar: predefinicao apagada vira Personalizado. */
+    val presetName: String
+        get() = settings.preset.takeIf { name ->
+            name == EQ_CUSTOM || EQ_PRESETS.any { it.first == name } || saved.any { it.first == name }
+        } ?: EQ_CUSTOM
+
+    /** A predefinicao salva em uso foi mexida depois de escolhida. */
+    val changed: Boolean
+        get() {
+            val own = saved.firstOrNull { it.first == settings.preset }?.second ?: return false
+            return settings.withSaved(settings.preset, own) != settings.copy(on = true)
+        }
+
+    fun pick(name: String) {
+        val own = saved.firstOrNull { it.first == name }?.second
+        update(if (own != null) settings.withSaved(name, own) else settings.withPreset(name))
+    }
+
+    /** Guarda o som atual com um nome; o mesmo nome e substituido. */
+    fun savePreset(name: String) {
+        val clean = cleanPresetName(name)
+        if (clean.isEmpty()) return
+        val entry = clean to settings.copy(preset = clean)
+        saved = if (saved.any { it.first == clean }) saved.map { if (it.first == clean) entry else it }
+        else saved + entry
+        writeSaved()
+        update(settings.copy(on = true, preset = clean))
+    }
+
+    fun deletePreset(name: String) {
+        saved = saved.filter { it.first != name }
+        writeSaved()
+        if (settings.preset == name) {
+            update(settings.copy(preset = EQ_CUSTOM, custom = settings.bands))
+        }
+    }
+
+    private fun writeSaved() {
+        val array = JSONArray()
+        saved.forEach { (name, eq) -> array.put(JSONObject().put("n", name).put("d", eq.encode())) }
+        prefs?.edit()?.putString("eqMinhas", array.toString())?.apply()
+    }
+
+    private fun readSaved(stored: SharedPreferences): List<Pair<String, EqSettings>> = try {
+        val array = JSONArray(stored.getString("eqMinhas", "[]"))
+        (0 until array.length()).map {
+            val item = array.getJSONObject(it)
+            item.getString("n") to EqSettings.decode(item.getString("d"))
+        }
+    } catch (_: Exception) {
+        emptyList()
     }
 
     fun changePerDevice(on: Boolean) {
-        val saved = prefs ?: return
+        val stored = prefs ?: return
         // Ao desligar, o que esta tocando agora vira o ajuste geral.
-        if (!on) saved.edit().putString("eqGeral", settings.encode()).apply()
+        if (!on) stored.edit().putString("eqGeral", settings.encode()).apply()
         perDevice = on
-        saved.edit().putBoolean("eqPorAparelho", on).apply()
+        stored.edit().putBoolean("eqPorAparelho", on).apply()
         load()
     }
 

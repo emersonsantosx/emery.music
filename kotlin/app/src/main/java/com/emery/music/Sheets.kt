@@ -1377,6 +1377,7 @@ internal fun PlaylistNameSheet(
     existing: List<String>,
     confirmLabel: String,
     onDismiss: () -> Unit,
+    what: String = "playlist",
     onConfirm: (String) -> Unit
 ) {
     var name by remember(initial) { mutableStateOf(initial) }
@@ -1399,7 +1400,7 @@ internal fun PlaylistNameSheet(
                 cursorBrush = SolidColor(TintState.accent),
                 modifier = Modifier.weight(1f),
                 decorationBox = { inner ->
-                    if (name.isEmpty()) Text("Nome da playlist", color = ThemeState.colors.faint, fontSize = 16.sp, fontWeight = FontWeight.Medium, fontFamily = EmeryFont)
+                    if (name.isEmpty()) Text("Nome da $what", color = ThemeState.colors.faint, fontSize = 16.sp, fontWeight = FontWeight.Medium, fontFamily = EmeryFont)
                     inner()
                 }
             )
@@ -1415,9 +1416,9 @@ internal fun PlaylistNameSheet(
                 .tap {
                     val clean = name.trim()
                     when {
-                        clean.isEmpty() -> error = "Dê um nome à playlist"
+                        clean.isEmpty() -> error = "Dê um nome à $what"
                         existing.any { normalize(it) == normalize(clean) } ->
-                            error = "Já existe uma playlist com esse nome"
+                            error = "Já existe uma $what com esse nome"
                         else -> onConfirm(clean)
                     }
                 },
