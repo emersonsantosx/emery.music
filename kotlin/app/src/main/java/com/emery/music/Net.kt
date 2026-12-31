@@ -2579,31 +2579,14 @@ object Lyrics {
         return finishLines(lines)
     }
 
-    /** Ordena, tira linha repetida no mesmo tempo e marca o trecho
-     *  instrumental longo com linha vazia, para os pontinhos
-     *  acenderem como no Apple Music. */
+    /** Ordena e tira linha repetida no mesmo tempo. Os pontinhos do
+     *  instrumental sao decididos na tela, em withInterludes. */
     private fun finishLines(lines: List<LyricLine>): List<LyricLine>? {
         val sorted = lines
             .filter { it.text.isNotBlank() || it.words.isNotEmpty() || it.timeMs > 0 }
             .sortedBy { it.timeMs }
             .distinctBy { it.timeMs to it.text }
-        if (sorted.none { it.text.isNotBlank() }) return null
-        val out = mutableListOf<LyricLine>()
-        for ((index, line) in sorted.withIndex()) {
-            val previous = sorted.getOrNull(index - 1)
-            if (previous != null && previous.text.isNotBlank() && line.text.isNotBlank()) {
-                val previousEnd = if (previous.endMs > previous.timeMs) {
-                    previous.endMs
-                } else {
-                    previous.words.maxOfOrNull { it.endMs } ?: previous.timeMs
-                }
-                if (line.timeMs - previousEnd >= 8000) {
-                    out += LyricLine(previousEnd + 400, "")
-                }
-            }
-            out += line
-        }
-        return out
+        return sorted.takeIf { list -> list.any { it.text.isNotBlank() } }
     }
 
     // ---------- cache com a fonte que entregou ----------

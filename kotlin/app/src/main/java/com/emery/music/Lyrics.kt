@@ -418,33 +418,7 @@ internal fun LyricsView(
     // do zero, como o Emerson viu. Com os pontinhos como linha
     // atual do trecho, a primeira frase espera apagada e desfocada
     // abaixo deles e so acende quando o canto comeca.
-    val displayLines = remember(lines) {
-        val raw = lines ?: return@remember null
-        val out = mutableListOf<LyricLine>()
-        for ((index, line) in raw.withIndex()) {
-            val previous = raw.getOrNull(index - 1)
-            if (line.text.isNotBlank()) {
-                when {
-                    previous == null && line.timeMs >= 4000 -> {
-                        out += LyricLine(0L, "", endMs = line.timeMs)
-                    }
-                    previous != null && previous.text.isNotBlank() -> {
-                        val previousEnd = when {
-                            previous.endMs > previous.timeMs -> previous.endMs
-                            previous.words.isNotEmpty() ->
-                                previous.words.maxOf { it.endMs }
-                            else -> previous.timeMs
-                        }.coerceAtLeast(previous.timeMs)
-                        if (line.timeMs - previousEnd >= 5000) {
-                            out += LyricLine(previousEnd + 400, "", endMs = line.timeMs)
-                        }
-                    }
-                }
-            }
-            out += line
-        }
-        out
-    }
+    val displayLines = remember(lines) { lines?.let(::withInterludes) }
     // Letras com tempo proprio, repartindo o tempo de cada palavra
     // pelas suas letras. Palavra por palavra quando a fonte marca;
     // quando so marca a linha, o tempo da linha e repartido pelas
