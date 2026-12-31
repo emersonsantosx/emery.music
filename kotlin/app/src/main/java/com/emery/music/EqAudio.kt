@@ -144,6 +144,12 @@ internal object Eq {
         }
     }
 
+    /** Predefinicoes vindas de uma copia de seguranca. */
+    fun restorePresets(incoming: List<Pair<String, EqSettings>>) {
+        saved = mergePresets(saved, incoming)
+        writeSaved()
+    }
+
     private fun writeSaved() {
         val array = JSONArray()
         saved.forEach { (name, eq) -> array.put(JSONObject().put("n", name).put("d", eq.encode())) }
