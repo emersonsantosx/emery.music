@@ -35,7 +35,9 @@ private val VERSION_MARKS = listOf(
     "instrumental" to Regex("""\binstrumental\b|\bkaraoke\b"""),
     "spedup" to Regex("""\bsped[ -]?up\b|\bspeed up\b|\bnightcore\b"""),
     "slowed" to Regex("""\bslowed\b"""),
-    "demo" to Regex("""\bdemo\b""")
+    "demo" to Regex("""\bdemo\b"""),
+    // Regravacao: o tempo da letra muda.
+    "regravacao" to Regex("""\btaylors version\b""")
 )
 // "X Version" so vale como convidado quando X e um nome.
 private val NOT_A_NAME = setOf(
