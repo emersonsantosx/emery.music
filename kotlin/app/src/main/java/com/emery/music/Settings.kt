@@ -584,7 +584,7 @@ internal fun SettingsScreen(
                     SettingsRow(Color(0xFF3A3F4A), LineIcons.music, "Usar todas as músicas do aparelho", "") { onUseAll() }
                 }
                 SettingsDivider()
-                SettingsRow(Color(0xFF2E6E5E), LineIcons.share, "Salvar cópia das playlists", "") { onBackup() }
+                SettingsRow(Color(0xFF2E6E5E), LineIcons.share, "Salvar cópia de segurança", "") { onBackup() }
                 SettingsDivider()
                 SettingsRow(Color(0xFF5B4A8A), LineIcons.queueAdd, "Restaurar cópia", "") { onRestore() }
             }

@@ -167,6 +167,22 @@ internal data class EqSettings(
 internal fun cleanPresetName(name: String): String =
     name.replace(Regex("[;=\\s]+"), " ").trim().take(30).trim()
 
+/**
+ * Junta as predefinicoes de uma copia as atuais sem apagar nada:
+ * nome que ja existe fica como esta no aparelho.
+ */
+internal fun mergePresets(
+    current: List<Pair<String, EqSettings>>,
+    incoming: List<Pair<String, EqSettings>>
+): List<Pair<String, EqSettings>> {
+    val taken = (current.map { it.first } + EQ_PRESETS.map { it.first } + EQ_CUSTOM).toMutableSet()
+    val added = incoming.mapNotNull { (name, eq) ->
+        val clean = cleanPresetName(name)
+        if (clean.isEmpty() || !taken.add(clean)) null else clean to eq.copy(preset = clean)
+    }
+    return current + added
+}
+
 /** Converte as 5 bandas do equalizador antigo nas 10 novas. */
 internal fun eqFromFiveBands(old: List<Int>): List<Int> {
     val centers = listOf(60.0, 230.0, 910.0, 3600.0, 14000.0)

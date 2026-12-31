@@ -793,7 +793,8 @@ internal fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                         ?: pl.songKeys.getOrElse(index) { "" }
                 })
             },
-            lyricOffsets = LyricOffsets.all(context)
+            lyricOffsets = LyricOffsets.all(context),
+            eqPresets = Eq.saved.map { (name, eq) -> name to eq.encode() }
         )
         scope.launch {
             val saved = withContext(Dispatchers.IO) {
@@ -848,6 +849,7 @@ internal fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                 .apply()
             saveFavoriteDates()
             LyricOffsets.merge(context, data.lyricOffsets)
+            Eq.restorePresets(data.eqPresets.map { (name, eq) -> name to EqSettings.decode(eq) })
             if (playlistsParseFailed) {
                 notice = "Favoritas restauradas. As playlists guardadas estão com erro."
             } else {

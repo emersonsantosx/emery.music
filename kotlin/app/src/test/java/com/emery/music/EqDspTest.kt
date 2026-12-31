@@ -134,4 +134,15 @@ class EqDspTest {
         assertEquals("Personalizado", EqSettings().withBand(3, 2).preset)
         assertEquals("a b c", cleanPresetName("  a;b=\nc  "))
     }
+
+    @Test fun restaurarPredefinicoesSoAcrescenta() {
+        val mine = listOf("Meu" to EqSettings(preset = "Meu", bass = 10))
+        val merged = mergePresets(
+            mine,
+            listOf("Meu" to EqSettings(bass = 90), "Plano" to EqSettings(), "Carro novo" to EqSettings(wide = 5))
+        )
+        assertEquals(listOf("Meu", "Carro novo"), merged.map { it.first })
+        assertEquals(10, merged[0].second.bass)
+        assertEquals(5, merged[1].second.wide)
+    }
 }

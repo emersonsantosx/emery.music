@@ -153,7 +153,9 @@ internal data class BackupData(
     val favoriteKeys: Set<String>,
     val favoriteDates: Map<String, Long>,
     val playlists: List<UserPlaylist>,
-    val lyricOffsets: Map<String, Long>
+    val lyricOffsets: Map<String, Long>,
+    // Nome e ajuste codificado. Copia antiga nao tem.
+    val eqPresets: List<Pair<String, String>> = emptyList()
 )
 
 internal fun encodeBackup(data: BackupData): String {
@@ -169,6 +171,10 @@ internal fun encodeBackup(data: BackupData): String {
                 .put("chaves", JSONArray(pl.songKeys))
         )
     }
+    val presets = JSONArray()
+    data.eqPresets.forEach { (name, eq) ->
+        presets.put(JSONObject().put("nome", name).put("ajuste", eq))
+    }
     return JSONObject()
         .put("app", "e.music")
         .put("versao", 1)
@@ -176,6 +182,7 @@ internal fun encodeBackup(data: BackupData): String {
         .put("favoritas-datas", dates)
         .put("playlists", playlists)
         .put("letra-ajustes", offsets)
+        .put("predefinicoes-eq", presets)
         .toString()
 }
 
@@ -202,7 +209,13 @@ internal fun decodeBackup(text: String): BackupData? = try {
                 (0 until keys.length()).map { keys.optString(it) }
             )
         },
-        lyricOffsets = longs("letra-ajustes")
+        lyricOffsets = longs("letra-ajustes"),
+        eqPresets = root.optJSONArray("predefinicoes-eq")?.let { array ->
+            (0 until array.length()).mapNotNull { i ->
+                val o = array.optJSONObject(i) ?: return@mapNotNull null
+                o.optString("nome") to o.optString("ajuste")
+            }
+        } ?: emptyList()
     )
 } catch (_: Exception) { null }
 
