@@ -128,7 +128,6 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.BlurEffect
 import androidx.compose.ui.graphics.TileMode
@@ -144,7 +143,9 @@ import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -1151,7 +1152,9 @@ internal fun BoxScope.LongPressScrubHud(
                     scaleY = scale
                 }
                 .width(248.dp)
-                .shadow(24.dp, RoundedCornerShape(26.dp), clip = false)
+                // Sem sombra, igual ao volume do carro: com o
+                // fundo translucido ela vazava para dentro do
+                // cartao como um retangulo atras da barrinha.
                 .clip(RoundedCornerShape(26.dp))
                 .background(Color(0xFF0A0D14).copy(alpha = 0.72f))
                 .border(
@@ -1182,16 +1185,26 @@ internal fun BoxScope.LongPressScrubHud(
                 modifier = Modifier.fillMaxWidth().height(16.dp),
                 contentAlignment = Alignment.CenterStart
             ) {
-                Box(
-                    modifier = Modifier.fillMaxWidth().height(6.dp)
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(Color.White.copy(alpha = 0.28f))
-                )
-                Box(
-                    modifier = Modifier.fillMaxWidth(fraction).height(6.dp)
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(TintState.accent)
-                )
+                // Trilha e preenchimento num desenho so, sem
+                // camadas recortadas, igual ao volume do carro.
+                Canvas(modifier = Modifier.fillMaxWidth().height(6.dp)) {
+                    val radius = CornerRadius(size.height / 2f, size.height / 2f)
+                    drawRoundRect(
+                        color = Color.White.copy(alpha = 0.28f),
+                        size = size,
+                        cornerRadius = radius
+                    )
+                    if (fraction > 0f) {
+                        drawRoundRect(
+                            color = TintState.accent,
+                            size = Size(
+                                maxOf(size.width * fraction, size.height),
+                                size.height
+                            ),
+                            cornerRadius = radius
+                        )
+                    }
+                }
                 Box(
                     modifier = Modifier.fillMaxWidth(fraction).height(16.dp),
                     contentAlignment = Alignment.CenterEnd

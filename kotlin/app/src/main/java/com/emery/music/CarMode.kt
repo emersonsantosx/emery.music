@@ -16,6 +16,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -58,7 +59,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
@@ -986,7 +989,9 @@ internal fun CarModeScreen(
                         scaleY = scale
                     }
                     .width(96.dp)
-                    .shadow(24.dp, RoundedCornerShape(26.dp), clip = false)
+                    // Sem sombra: com o fundo translucido ela
+                    // vazava para dentro do cartao como um
+                    // retangulo estreito atras da barrinha.
                     .clip(RoundedCornerShape(26.dp))
                     .background(Color(0xFF0A0D14).copy(alpha = 0.72f))
                     .border(1.dp, Color.White.copy(alpha = 0.24f), RoundedCornerShape(26.dp))
@@ -999,18 +1004,27 @@ internal fun CarModeScreen(
                     color = Color.White, fontSize = 26.sp, lineHeight = 26.sp,
                     fontWeight = FontWeight.ExtraBold, fontFamily = EmeryFont
                 )
-                Box(
-                    modifier = Modifier.width(10.dp).height(148.dp)
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(Color.White.copy(alpha = 0.28f)),
-                    contentAlignment = Alignment.BottomCenter
-                ) {
-                    Box(
-                        modifier = Modifier.fillMaxWidth()
-                            .fillMaxHeight((volumePercent / 100f).coerceIn(0f, 1f))
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(Color.White)
+                // Trilha e preenchimento desenhados de uma vez,
+                // sem camadas recortadas uma dentro da outra:
+                // era essa pilha que deixava o retangulo estreito
+                // vazando atras da barrinha no aparelho dele.
+                Canvas(modifier = Modifier.width(10.dp).height(148.dp)) {
+                    val radius = CornerRadius(size.width / 2f, size.width / 2f)
+                    drawRoundRect(
+                        color = Color.White.copy(alpha = 0.28f),
+                        size = size,
+                        cornerRadius = radius
                     )
+                    val fraction = (volumePercent / 100f).coerceIn(0f, 1f)
+                    if (fraction > 0f) {
+                        val fillHeight = maxOf(size.height * fraction, size.width)
+                        drawRoundRect(
+                            color = Color.White,
+                            topLeft = Offset(0f, size.height - fillHeight),
+                            size = Size(size.width, fillHeight),
+                            cornerRadius = radius
+                        )
+                    }
                 }
                 LineIcon(
                     when {
