@@ -66,8 +66,9 @@ private fun splitNames(text: String): List<String> =
 
 /** Trecho entre parenteses ou depois de " - ": convidado ou versao. */
 private fun readExtra(extra: String, guests: MutableList<String>, versions: MutableSet<String>) {
-    val plain = normalize(extra)
+    val plain = matchWords(extra)
     VERSION_MARKS.forEach { (name, mark) -> if (mark.containsMatchIn(plain)) versions += name }
+    if (VERSION_MARKS.last().second.containsMatchIn(plain)) return
     if (GUEST_PREFIX.containsMatchIn(extra)) {
         guests += splitNames(extra.replace(GUEST_PREFIX, ""))
         return
