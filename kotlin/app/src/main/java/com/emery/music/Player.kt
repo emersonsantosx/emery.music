@@ -44,6 +44,8 @@ import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.Canvas
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -555,8 +557,15 @@ internal fun PlayerScreen(
         // Oculto um pouco mais baixo, perto da margem sem colar nela,
         // no retrato e no paisagem. Lido so na camada grafica: a
         // animacao nao refaz layout a cada quadro.
-        targetValue = if (interfaceVisible || lyricsOpen) 158.dp
-            else if (playerLandscape) 12.dp else 16.dp,
+        targetValue = if (interfaceVisible || lyricsOpen) {
+            // Em paisagem os controles sao mais baixos: o titulo
+            // desce junto e a foto aparece mais.
+            if (playerLandscape && !classicTheme) {
+                if (controlsHeightPx > 0) {
+                    with(LocalDensity.current) { controlsHeightPx.toDp() }
+                } else 110.dp
+            } else 158.dp
+        } else if (playerLandscape) 12.dp else 16.dp,
         animationSpec = spring(dampingRatio = 0.86f, stiffness = 210f),
         label = "info-reprodutor"
     )
@@ -733,17 +742,51 @@ internal fun PlayerScreen(
         // Letra totalmente aberta: a foto sai da composicao em vez
         // de ficar composta invisivel atras do fundo da letra. Ao
         // fechar, volta do mesmo ponto guardado na galeria.
-        if (lyricsBgAlpha < 0.99f) {
-            Box(modifier = Modifier.fillMaxSize().alpha(1f - lyricsBgAlpha)) {
+        // Com fotos do artista, a mesma que esta passando continua
+        // atras da letra, desfocada e mais lenta, e volta nitida ao
+        // sair. O desfoque vivo so existe do Android 12 em diante;
+        // abaixo disso, ou sem foto, o fundo da letra e a capa.
+        val photoBehindLyrics = Build.VERSION.SDK_INT >= 31 &&
+            photosEnabled && photos.isNotEmpty()
+        if (photoBehindLyrics || lyricsBgAlpha < 0.99f) {
+            val lyricsBlurPx = with(LocalDensity.current) { 34.dp.toPx() }
+            Box(
+                modifier = Modifier.fillMaxSize().then(
+                    if (photoBehindLyrics) {
+                        Modifier.graphicsLayer {
+                            val radius = (lyricsBlurPx * lyricsBgAlpha).roundToInt().toFloat()
+                            renderEffect = if (radius >= 1f && Build.VERSION.SDK_INT >= 31) {
+                                BlurEffect(radius, radius, TileMode.Clamp)
+                            } else null
+                        }
+                    } else Modifier.alpha(1f - lyricsBgAlpha)
+                )
+            ) {
                 GrooveArtistPhoto(
                     allPhotos = photos, song = song, state = grooveState,
                     identityKey = song.artistKey + "|" +
                         normalize(song.albumArtist.ifBlank { song.artist }),
-                    active = pb.playing && !lyricsOpen && !queueOpen && screenActive
+                    active = pb.playing && (photoBehindLyrics || !lyricsOpen) &&
+                        !queueOpen && screenActive,
+                    pace = { 1f - 0.65f * lyricsBgAlpha }
                 )
             }
         }
-        if (lyricsBgAlpha > 0.01f) {
+        if (photoBehindLyrics && lyricsBgAlpha > 0.01f) {
+            // Veu para a letra ler sobre foto clara; o contraste da
+            // letra escurece mais.
+            val extra = if (contrast) 0.16f else 0f
+            Box(
+                modifier = Modifier.fillMaxSize().alpha(lyricsBgAlpha).background(
+                    Brush.verticalGradient(
+                        0f to Color.Black.copy(alpha = 0.56f + extra),
+                        0.35f to Color.Black.copy(alpha = 0.40f + extra),
+                        1f to Color.Black.copy(alpha = 0.66f + extra)
+                    )
+                )
+            )
+        }
+        if (!photoBehindLyrics && lyricsBgAlpha > 0.01f) {
             Box(modifier = Modifier.fillMaxSize().alpha(lyricsBgAlpha)) {
                 LyricsCoverBackground(song = song, contrast = contrast)
             }
@@ -757,7 +800,9 @@ internal fun PlayerScreen(
             // previa: 0,38 no topo sumindo ate 22%, transparente no
             // meio, 0,18 a 66% e 0,62 na base.
             Box(
-                modifier = Modifier.fillMaxSize().background(
+                modifier = Modifier.fillMaxSize()
+                    .alpha(if (photoBehindLyrics) 1f - lyricsBgAlpha else 1f)
+                    .background(
                     Brush.verticalGradient(
                         0f to Color.Black.copy(alpha = 0.38f),
                         0.22f to Color.Transparent,
@@ -897,6 +942,24 @@ internal fun PlayerScreen(
                                 ),
                                 blendMode = BlendMode.DstIn
                             )
+                            // No moderno a letra tambem some antes da
+                            // barra e dos botoes; com eles ocultos ela
+                            // volta a usar a tela toda.
+                            val shown = controlsAlphaState.value
+                            if (!classicTheme && controlsHeightPx > 0 && shown > 0.01f) {
+                                val top = size.height - controlsHeightPx
+                                drawRect(
+                                    brush = Brush.verticalGradient(
+                                        colors = listOf(
+                                            Color.Black,
+                                            Color.Black.copy(alpha = 1f - shown)
+                                        ),
+                                        startY = top - 40.dp.toPx(),
+                                        endY = top + 30.dp.toPx()
+                                    ),
+                                    blendMode = BlendMode.DstIn
+                                )
+                            }
                         }
                 ) {
                     LyricsView(
@@ -1214,9 +1277,10 @@ internal fun PlayerScreen(
                             else if (classicTheme) 32.dp else 22.dp,
                         top = if (classicLandscape ||
                             (classicTheme && !lyricsOpen)
-                        ) 0.dp else 28.dp,
+                        ) 0.dp else if (!classicTheme && playerLandscape) 8.dp else 28.dp,
                         bottom = if (classicTheme && !playerLandscape) 28.dp
-                            else if (classicTheme) 24.dp else 18.dp
+                            else if (classicTheme) 24.dp
+                            else if (playerLandscape) 6.dp else 18.dp
                     )
             ) {
                 if (classicTheme) {
@@ -1245,12 +1309,18 @@ internal fun PlayerScreen(
                     interfaceVisible = interfaceVisible,
                     onTouch = { userTouched() },
                     onScrubbing = { seekScrubbing = it },
-                    onSeek = { seekTo(it) }
+                    onSeek = { seekTo(it) },
+                    compact = playerLandscape
                 )
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                        .padding(top = if (playerLandscape) 2.dp else 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    // Paisagem: os cinco juntos no centro, sem jogar
+                    // aleatorio e repetir para as pontas.
+                    horizontalArrangement = if (playerLandscape) {
+                        Arrangement.spacedBy(26.dp, Alignment.CenterHorizontally)
+                    } else Arrangement.SpaceBetween
                 ) {
                     Box(contentAlignment = Alignment.BottomCenter) {
                         Box(modifier = Modifier.size(54.dp).clip(CircleShape).tap(enabled = controlsVisible) { userTouched(); onShuffle() }, contentAlignment = Alignment.Center) {
@@ -1261,7 +1331,7 @@ internal fun PlayerScreen(
                     Box(modifier = Modifier.size(54.dp).clip(CircleShape).tap(enabled = controlsVisible) { userTouched(); onPrevious() }, contentAlignment = Alignment.Center) {
                         OutlineSkip(next = false, modifier = Modifier.size(25.dp))
                     }
-                    Box(modifier = Modifier.size(68.dp).clip(CircleShape).tap(enabled = controlsVisible) { userTouched(); onToggle() }, contentAlignment = Alignment.Center) {
+                    Box(modifier = Modifier.size(if (playerLandscape) 56.dp else 68.dp).clip(CircleShape).tap(enabled = controlsVisible) { userTouched(); onToggle() }, contentAlignment = Alignment.Center) {
                         OutlinePlayPause(pb.playing, Modifier.size(38.dp))
                     }
                     Box(modifier = Modifier.size(54.dp).clip(CircleShape).tap(enabled = controlsVisible) { userTouched(); onNext() }, contentAlignment = Alignment.Center) {
@@ -1555,8 +1625,12 @@ internal fun GrooveArtistPhoto(
     song: Song,
     state: GrooveGalleryState,
     active: Boolean,
-    identityKey: String = song.artistKey
+    identityKey: String = song.artistKey,
+    // 1 e a velocidade aprovada; menos que isso desacelera o
+    // movimento e a troca de foto juntos.
+    pace: () -> Float = { 1f }
 ) {
+    val latestPace by rememberUpdatedState(pace)
     val context = LocalContext.current
     val density = LocalDensity.current
     val configuration = LocalConfiguration.current
@@ -1692,7 +1766,7 @@ internal fun GrooveArtistPhoto(
             while (true) {
                 withFrameNanos { now ->
                     val dt = if (lastNow < 0L) 0f
-                        else minOf(0.05f, (now - lastNow) / 1_000_000_000f)
+                        else minOf(0.05f, (now - lastNow) / 1_000_000_000f) * latestPace()
                     lastNow = now
                     val w = latestWidth
                     val h = latestHeight
@@ -2023,7 +2097,9 @@ internal fun ModernSeekBar(
     interfaceVisible: Boolean,
     onTouch: () -> Unit,
     onScrubbing: (Boolean) -> Unit,
-    onSeek: (Long) -> Unit
+    onSeek: (Long) -> Unit,
+    // Paisagem: tempos ao lado da barra, numa linha so.
+    compact: Boolean = false
 ) {
     var seeking by remember { mutableStateOf<Float?>(null) }
     val durationMs = if (song.durationMs > 0) song.durationMs else pb.durationMs
@@ -2040,52 +2116,80 @@ internal fun ModernSeekBar(
     } else 0f
     // Barra do Groove: o preenchido pega a cor dominante da capa,
     // translucido sobre a foto, bolinha da mesma cor com anel
-    // branco fino, crescendo ao arrastar por escala na camada.
-    Box(
-        modifier = Modifier.fillMaxWidth().height(26.dp)
-            .seekGesture(
-                canSeek = { controlsVisible },
-                onTouch = onTouch,
-                onScrubbing = onScrubbing,
-                onSeeking = { seeking = it },
-                onCommit = { fraction ->
-                    if (durationMs > 0) onSeek((fraction * durationMs).toLong())
-                }
-            ),
-        contentAlignment = Alignment.CenterStart
-    ) {
-        Box(modifier = Modifier.fillMaxWidth().height(3.dp).clip(RoundedCornerShape(999.dp)).background(Color.White.copy(alpha = 0.28f)))
-        Box(modifier = Modifier.fillMaxWidth(progress).height(3.dp).clip(RoundedCornerShape(999.dp)).background(TintState.accent.copy(alpha = 0.92f)))
-        Box(
-            modifier = Modifier.fillMaxWidth(progress).height(16.dp),
-            contentAlignment = Alignment.CenterEnd
+    // branco fino, crescendo ao arrastar por escala.
+    val thumbScale by animateFloatAsState(
+        if (seeking != null) 1f else 0.75f,
+        spring(dampingRatio = 0.8f, stiffness = 420f), label = "bolinha-groove"
+    )
+    val accent = TintState.accent
+    val bar: @Composable (Modifier) -> Unit = { modifier ->
+        Canvas(
+            modifier = modifier.height(26.dp)
+                .seekGesture(
+                    canSeek = { controlsVisible },
+                    onTouch = onTouch,
+                    onScrubbing = onScrubbing,
+                    onSeeking = { seeking = it },
+                    onCommit = { fraction ->
+                        if (durationMs > 0) onSeek((fraction * durationMs).toLong())
+                    }
+                )
         ) {
-            val thumbScale by animateFloatAsState(
-                if (seeking != null) 1f else 0.75f,
-                spring(dampingRatio = 0.8f, stiffness = 420f), label = "bolinha-groove"
+            val radius = 8.dp.toPx()
+            val track = 3.dp.toPx()
+            val y = size.height / 2
+            // O preenchido termina no centro da bolinha: passando
+            // dela aparecia uma pontinha com cara de pre-carregamento.
+            val x = (progress * size.width).coerceIn(radius, maxOf(radius, size.width - radius))
+            val corner = CornerRadius(track / 2)
+            drawRoundRect(
+                Color.White.copy(alpha = 0.28f), Offset(0f, y - track / 2),
+                Size(size.width, track), corner
             )
-            Box(
-                modifier = Modifier.size(16.dp)
-                    .graphicsLayer { scaleX = thumbScale; scaleY = thumbScale }
-                    .clip(CircleShape)
-                    .background(TintState.accent)
-                    .border(2.dp, Color.White.copy(alpha = 0.92f), CircleShape)
+            drawRoundRect(
+                accent.copy(alpha = 0.92f), Offset(0f, y - track / 2),
+                Size(x, track), corner
+            )
+            drawCircle(accent, radius * thumbScale, Offset(x, y))
+            drawCircle(
+                Color.White.copy(alpha = 0.92f), (radius - 1.dp.toPx()) * thumbScale,
+                Offset(x, y), style = DrawStroke(2.dp.toPx() * thumbScale)
             )
         }
     }
-    Row(modifier = Modifier.fillMaxWidth()) {
-        Text(formatDuration((progress * durationMs).toLong()), color = Color.White.copy(alpha = 0.78f), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-        Spacer(Modifier.weight(1f))
-        // Padrao e a minutagem total. Toque alterna total e restante,
-        // sem ocultar controles: o toque fica na minutagem.
+    val timeColor = Color.White.copy(alpha = 0.78f)
+    val elapsed: @Composable () -> Unit = {
+        Text(
+            formatDuration((progress * durationMs).toLong()), color = timeColor,
+            fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.padding(vertical = 4.dp)
+        )
+    }
+    // Padrao e a minutagem total. Toque alterna total e restante,
+    // sem ocultar controles: o toque fica na minutagem.
+    val total: @Composable () -> Unit = {
         Text(
             if (display.showTotal) formatDuration(durationMs)
             else "-" + formatDuration((durationMs - progress * durationMs).toLong().coerceAtLeast(0)),
-            color = Color.White.copy(alpha = 0.78f), fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
+            color = timeColor, fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
             modifier = Modifier.tap(enabled = controlsVisible && interfaceVisible) {
                 onTouch(); display.showTotal = !display.showTotal
             }.padding(start = 12.dp, top = 4.dp, bottom = 4.dp)
         )
+    }
+    if (compact) {
+        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            elapsed()
+            bar(Modifier.weight(1f).padding(start = 12.dp))
+            total()
+        }
+    } else {
+        bar(Modifier.fillMaxWidth())
+        Row(modifier = Modifier.fillMaxWidth()) {
+            elapsed()
+            Spacer(Modifier.weight(1f))
+            total()
+        }
     }
 }
 
