@@ -212,24 +212,38 @@ private val QUEUE_PREF_KEYS = listOf(
     "retomar-fila-origem", "retomar-fila-origem-chaves"
 )
 
+/** Chaves da fila que ainda precisam migrar: as que estao no
+ *  arquivo principal e ainda nao estao no arquivo da fila.
+ *  Chave que ja esta no arquivo novo nunca e sobrescrita. */
+internal fun queueMigrationKeys(mainKeys: Set<String>, queueKeys: Set<String>): List<String> =
+    QUEUE_PREF_KEYS.filter { it in mainKeys && it !in queueKeys }
+
 /** A fila mora em arquivo proprio: o Android regrava o arquivo de
  *  preferencias inteiro a cada mudanca, e a posicao da musica e
  *  salva o tempo todo. Na primeira leitura traz o que estava no
- *  arquivo principal. */
+ *  arquivo principal, so o que ainda nao esta no arquivo novo:
+ *  apagar as chaves antigas e assincrono, e se o aplicativo for
+ *  morto antes de a limpeza chegar ao disco, a abertura seguinte
+ *  nao pode copiar a fila antiga por cima da nova. */
 @Synchronized
 internal fun queuePrefs(context: Context): SharedPreferences {
     val queue = context.getSharedPreferences("emery-fila", Context.MODE_PRIVATE)
     val main = context.getSharedPreferences("emery", Context.MODE_PRIVATE)
     val old = QUEUE_PREF_KEYS.filter { main.contains(it) }
-    if (old.isNotEmpty()) {
+    val missing = queueMigrationKeys(
+        old.toSet(),
+        QUEUE_PREF_KEYS.filter { queue.contains(it) }.toSet()
+    )
+    if (missing.isNotEmpty()) {
         val editor = queue.edit()
-        for (key in old) editor.putString(key, main.getString(key, null))
+        for (key in missing) editor.putString(key, main.getString(key, null))
         // So apaga do principal depois que a copia estiver no disco.
-        if (editor.commit()) {
-            val cleanup = main.edit()
-            for (key in old) cleanup.remove(key)
-            cleanup.apply()
-        }
+        if (!editor.commit()) return queue
+    }
+    if (old.isNotEmpty()) {
+        val cleanup = main.edit()
+        for (key in old) cleanup.remove(key)
+        cleanup.apply()
     }
     return queue
 }
