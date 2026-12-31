@@ -483,7 +483,7 @@ internal fun LyricsView(
     // inteira nao redesenha por quadro.
     // Ajuste de sincronia desta musica, somado ao relogio da letra.
     val offsetKey = remember(song.id) { songReserveKey(song) }
-    val offsetMs = LyricOffsets.get(context, offsetKey)
+    val offsetMs = LyricOffsets.get(context, offsetKey, legacySongReserveKey(song))
     val offsetNow by rememberUpdatedState(offsetMs)
     val framePosition = remember(song.id) { mutableLongStateOf(pb.positionMs + offsetMs) }
     val interactiveNow by rememberUpdatedState(interactive)

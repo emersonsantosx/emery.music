@@ -250,12 +250,30 @@ internal fun songReserveKey(song: Song): String = listOf(
     normalize(song.title), normalize(song.artist), normalize(song.album)
 ).joinToString("\u0001")
 
+/** Chave reserva como ela era guardada antes do reparo de
+ *  mojibake, com o titulo quebrado. Registro antigo de favorita,
+ *  playlist, recente, fila e ajuste de letra casa por ela e
+ *  passa a guardar a chave nova. */
+internal fun legacySongReserveKey(song: Song): String = listOf(
+    normalizeLegacy(asMojibake(song.title)),
+    normalizeLegacy(asMojibake(song.artist)),
+    normalizeLegacy(asMojibake(song.album))
+).joinToString("\u0001")
+
 /** So chave que aponta para uma musica so resolve reserva:
- *  homonima de verdade continua dependendo do id. */
-internal fun uniqueSongsByReserveKey(songs: List<Song>): Map<String, Song> =
-    songs.groupBy { songReserveKey(it) }
-        .filterValues { it.size == 1 }
-        .mapValues { it.value.first() }
+ *  homonima de verdade continua dependendo do id. A chave antiga
+ *  de titulo quebrado entra no mesmo mapa, sem atropelar chave
+ *  nova de outra musica. */
+internal fun uniqueSongsByReserveKey(songs: List<Song>): Map<String, Song> {
+    val byKey = mutableMapOf<String, MutableSet<Long>>()
+    val songById = songs.associateBy { it.id }
+    for (song in songs) {
+        byKey.getOrPut(songReserveKey(song)) { mutableSetOf() } += song.id
+        byKey.getOrPut(legacySongReserveKey(song)) { mutableSetOf() } += song.id
+    }
+    return byKey.filterValues { it.size == 1 }
+        .mapValues { songById.getValue(it.value.first()) }
+}
 
 /** Rolagem de uma pagina da pilha de detalhes: a lista da pagina
  *  e, na pagina do artista, a fileira horizontal de albuns. */
@@ -827,11 +845,20 @@ internal fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                 return@launch
             }
             // So acrescenta: nada do que ja existe e apagado.
-            val byKey = songs.groupBy { songReserveKey(it) }
-            favoriteKeys = favoriteKeys + data.favoriteKeys
+            // Copia antiga pode trazer a chave de titulo quebrado.
+            val byKey = songs.flatMap {
+                listOf(songReserveKey(it) to it, legacySongReserveKey(it) to it)
+            }.groupBy({ it.first }, { it.second })
+            favoriteKeys = favoriteKeys + data.favoriteKeys +
+                data.favoriteKeys.flatMap { key ->
+                    byKey[key].orEmpty().map { songReserveKey(it) }
+                }
             favorites = favorites +
                 data.favoriteKeys.flatMap { key -> byKey[key].orEmpty().map { it.id } }
-            favoriteDates = data.favoriteDates + favoriteDates
+            favoriteDates = data.favoriteDates.entries.flatMap { (key, date) ->
+                listOf(key to date) + byKey[key].orEmpty()
+                    .map { songReserveKey(it) to date }
+            }.toMap() + favoriteDates
             prefs.edit()
                 .putStringSet("favoritos", favorites.map { it.toString() }.toSet())
                 .putStringSet("favoritos-chaves-v2", favoriteKeys)
@@ -939,6 +966,18 @@ internal fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
         // favoritar depois disso entra na frente, como deve.
         // Nada e apagado aqui: favorita fora da biblioteca
         // atual, troca de pasta, mantem a data dela guardada.
+        // Data guardada na chave antiga de titulo quebrado passa
+        // para a chave nova, sem perder a ordem das favoritas.
+        val migratedDates = favorites.mapNotNull { byId[it] }
+            .mapNotNull { song ->
+                val newKey = songReserveKey(song)
+                val oldDate = favoriteDates[legacySongReserveKey(song)]
+                if (oldDate != null && newKey !in favoriteDates) newKey to oldDate else null
+            }.toMap()
+        if (migratedDates.isNotEmpty()) {
+            favoriteDates = favoriteDates + migratedDates
+            saveFavoriteDates()
+        }
         val favoriteDateKeys = favoriteKeys +
             favorites.mapNotNull { byId[it] }.map { songReserveKey(it) }
         val missingDateKeys = favoriteDateKeys - favoriteDates.keys

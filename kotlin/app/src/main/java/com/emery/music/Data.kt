@@ -69,8 +69,102 @@ data class Song(
         ) else null
 }
 
+/** Bytes do Windows-1252 por caractere, para reconhecer texto
+ *  UTF-8 que foi lido como Windows-1252 ou Latin-1 (mojibake):
+ *  o apostrofo tipografico de "I'LL" vira tres caracteres. */
+private val CP1252_BYTES: Map<Char, Int> = buildMap {
+    for (b in 0x00..0x7F) put(b.toChar(), b)
+    for (b in 0xA0..0xFF) put(b.toChar(), b)
+    // Faixa 0x80-0x9F: no Windows-1252 sao pontuacao e simbolos,
+    // no Latin-1 sao controles com o mesmo numero. Os dois jeitos
+    // de quebrar a tag aparecem, entao os dois entram.
+    val especiais = "€\u0081‚ƒ„…†‡ˆ‰Š‹Œ\u008DŽ\u008F\u0090‘’“”•–—˜™š›œ\u009DžŸ"
+    especiais.forEachIndexed { i, c -> put(c, 0x80 + i) }
+}
+
+private val CP1252_CHARS: Map<Int, Char> =
+    CP1252_BYTES.entries.associate { (c, b) -> b to c }
+
+/** Repara mojibake de UTF-8 lido como Windows-1252/Latin-1.
+ *  So troca sequencia que forma UTF-8 valido de verdade: byte
+ *  inicial de 2, 3 ou 4 bytes seguido das continuacoes certas,
+ *  decodificando para um caractere visivel. Titulo legitimo com
+ *  acento, apostrofo, aspas tipograficas, coreano, japones ou
+ *  simbolo nao forma essa sequencia e passa intacto. Roda ate
+ *  tres vezes para o caso quebrado duas vezes. */
+fun repairMojibake(text: String): String {
+    var current = text
+    repeat(3) {
+        val repaired = repairMojibakeOnce(current)
+        if (repaired == current) return current
+        current = repaired
+    }
+    return current
+}
+
+private fun repairMojibakeOnce(text: String): String {
+    if (text.none { (CP1252_BYTES[it] ?: 0) >= 0xC2 }) return text
+    val out = StringBuilder(text.length)
+    var i = 0
+    while (i < text.length) {
+        val lead = CP1252_BYTES[text[i]] ?: -1
+        val size = when (lead) {
+            in 0xC2..0xDF -> 2
+            in 0xE0..0xEF -> 3
+            in 0xF0..0xF4 -> 4
+            else -> 0
+        }
+        var decoded: String? = null
+        if (size > 0 && i + size <= text.length) {
+            val bytes = ByteArray(size)
+            var valid = true
+            for (j in 0 until size) {
+                val b = CP1252_BYTES[text[i + j]] ?: -1
+                if (b < 0 || (j > 0 && b !in 0x80..0xBF)) {
+                    valid = false
+                    break
+                }
+                bytes[j] = b.toByte()
+            }
+            if (valid) {
+                decoded = try {
+                    val value = Charsets.UTF_8.newDecoder()
+                        .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+                        .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
+                        .decode(java.nio.ByteBuffer.wrap(bytes)).toString()
+                    val code = value.codePointAt(0)
+                    // Controle, substituicao e uso privado nao sao
+                    // titulo: sequencia assim nao e mojibake nosso.
+                    if (value.codePointCount(0, value.length) == 1 &&
+                        code >= 0x20 && code != 0x7F && code != 0xFFFD &&
+                        code !in 0xE000..0xF8FF &&
+                        value.toByteArray(Charsets.UTF_8).contentEquals(bytes)
+                    ) value else null
+                } catch (_: Exception) {
+                    null
+                }
+            }
+        }
+        if (decoded != null) {
+            out.append(decoded)
+            i += size
+        } else {
+            out.append(text[i])
+            i++
+        }
+    }
+    return out.toString()
+}
+
+/** O texto como ele aparecia antes do reparo, para reconhecer
+ *  chave reserva guardada com o titulo quebrado. */
+internal fun asMojibake(text: String): String =
+    text.toByteArray(Charsets.UTF_8)
+        .map { CP1252_CHARS[it.toInt() and 0xFF] ?: '?' }
+        .joinToString("")
+
 fun cleanTitle(rawTitle: String, artist: String): String {
-    val title = rawTitle.trim()
+    val title = repairMojibake(rawTitle).trim()
     val separators = listOf(" - ", " – ", " — ")
     for (sep in separators) {
         val idx = title.indexOf(sep)
@@ -87,6 +181,12 @@ fun cleanTitle(rawTitle: String, artist: String): String {
 private val DIACRITICS = Regex("\\p{Mn}+")
 
 fun normalize(text: String): String =
+    Normalizer.normalize(repairMojibake(text).lowercase().trim(), Normalizer.Form.NFD)
+        .replace(DIACRITICS, "")
+
+/** normalize() como era antes do reparo, so para montar a chave
+ *  reserva antiga e casar registro guardado com titulo quebrado. */
+internal fun normalizeLegacy(text: String): String =
     Normalizer.normalize(text.lowercase().trim(), Normalizer.Form.NFD)
         .replace(DIACRITICS, "")
 
@@ -235,23 +335,23 @@ object Library {
                     val id = cursor.getLong(idCol)
                     // TRACK do MediaStore vem disco * 1000 + faixa.
                     val rawTrack = cursor.getInt(trackCol).coerceAtLeast(0)
-                    val artist = cursor.getString(artistCol)?.takeIf { it.isNotBlank() && it != "<unknown>" } ?: "Artista desconhecido"
+                    val artist = cursor.getString(artistCol)?.let { repairMojibake(it) }?.takeIf { it.isNotBlank() && it != "<unknown>" } ?: "Artista desconhecido"
                     val rawTitle = cursor.getString(titleCol)?.takeIf { it.isNotBlank() } ?: "Sem título"
                     songs += Song(
                         id = id,
                         title = cleanTitle(rawTitle, artist),
                         artist = artist,
-                        album = cursor.getString(albumCol)?.takeIf { it.isNotBlank() } ?: "Álbum desconhecido",
+                        album = cursor.getString(albumCol)?.let { repairMojibake(it) }?.takeIf { it.isNotBlank() } ?: "Álbum desconhecido",
                         albumId = cursor.getLong(albumIdCol),
                         genre = (if (genreCol >= 0) cursor.getString(genreCol) else null)
-                            ?.takeIf { it.isNotBlank() } ?: "Gênero desconhecido",
+                            ?.let { repairMojibake(it) }?.takeIf { it.isNotBlank() } ?: "Gênero desconhecido",
                         year = cursor.getInt(yearCol),
                         track = rawTrack,
                         durationMs = cursor.getLong(durationCol),
                         uri = ContentUris.withAppendedId(collection, id),
                         addedAt = if (addedCol >= 0) cursor.getLong(addedCol) else 0,
                         albumArtist = (if (albumArtistCol >= 0) cursor.getString(albumArtistCol) else null)
-                            ?.takeIf { it.isNotBlank() && it != "<unknown>" } ?: "",
+                            ?.let { repairMojibake(it) }?.takeIf { it.isNotBlank() && it != "<unknown>" } ?: "",
                         disc = rawTrack / 1000,
                         trackNumber = rawTrack % 1000,
                     )
@@ -379,9 +479,25 @@ object Library {
                     it.has("disco")
             }
             if (hit != null) {
-                val artist = hit.optString("artista", "Artista desconhecido")
-                val album = hit.optString("album", "Álbum desconhecido")
-                val albumArtist = hit.optString("artistaAlbum")
+                // Cache gravado antes do reparo guarda o titulo
+                // quebrado: repara na leitura e regrava reparado.
+                val artist = repairMojibake(hit.optString("artista", "Artista desconhecido"))
+                val album = repairMojibake(hit.optString("album", "Álbum desconhecido"))
+                val albumArtist = repairMojibake(hit.optString("artistaAlbum"))
+                val cachedTitle = repairMojibake(hit.optString("titulo", "Sem título"))
+                val cachedGenre = repairMojibake(hit.optString("genero", "Gênero desconhecido"))
+                if (artist != hit.optString("artista") || album != hit.optString("album") ||
+                    albumArtist != hit.optString("artistaAlbum") ||
+                    cachedTitle != hit.optString("titulo") ||
+                    cachedGenre != hit.optString("genero")
+                ) {
+                    hit.put("artista", artist)
+                    hit.put("album", album)
+                    hit.put("artistaAlbum", albumArtist)
+                    hit.put("titulo", cachedTitle)
+                    hit.put("genero", cachedGenre)
+                    tagsDirty = true
+                }
                 val coverKey = normalize(album) +
                     "|" + normalize(albumArtist.ifBlank { artist })
                 val coverName = hit.optString("capa")
@@ -419,11 +535,11 @@ object Library {
                     .coerceAtLeast(0)
                 songs += Song(
                     id = stableId,
-                    title = hit.optString("titulo", "Sem título"),
+                    title = cachedTitle,
                     artist = artist,
                     album = album,
                     albumId = 0,
-                    genre = hit.optString("genero", "Gênero desconhecido"),
+                    genre = cachedGenre,
                     year = hit.optInt("ano"),
                     track = disc * 1000 + trackNumber,
                     durationMs = hit.optLong("duracao"),
@@ -440,14 +556,14 @@ object Library {
             try {
                 retriever.setDataSource(context, file.uri)
                 val artist = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST)
-                    ?.takeIf { it.isNotBlank() } ?: "Artista desconhecido"
+                    ?.let { repairMojibake(it) }?.takeIf { it.isNotBlank() } ?: "Artista desconhecido"
                 val rawTitle = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE)
                     ?.takeIf { it.isNotBlank() }
                     ?: file.name?.substringBeforeLast('.') ?: "Sem título"
                 val albumArtist = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUMARTIST)
-                    ?.takeIf { it.isNotBlank() } ?: ""
+                    ?.let { repairMojibake(it) }?.takeIf { it.isNotBlank() } ?: ""
                 val album = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM)
-                    ?.takeIf { it.isNotBlank() } ?: "Álbum desconhecido"
+                    ?.let { repairMojibake(it) }?.takeIf { it.isNotBlank() } ?: "Álbum desconhecido"
                 val coverKey = normalize(album) + "|" + normalize(albumArtist.ifBlank { artist })
                 val (artworkUri, coverConfirmedNone) = extractCover(retriever, coverKey)
                 // Disco e faixa vem separados nas tags da pasta:
@@ -465,7 +581,7 @@ object Library {
                     album = album,
                     albumId = 0,
                     genre = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_GENRE)
-                        ?.takeIf { it.isNotBlank() } ?: "Gênero desconhecido",
+                        ?.let { repairMojibake(it) }?.takeIf { it.isNotBlank() } ?: "Gênero desconhecido",
                     year = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_YEAR)
                         ?.filter { it.isDigit() }?.take(4)?.toIntOrNull() ?: 0,
                     track = disc * 1000 + trackNumber,

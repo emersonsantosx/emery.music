@@ -411,7 +411,8 @@ internal fun SongOptionsSheet(
 internal fun LyricSyncSheet(song: Song, onDismiss: () -> Unit) {
     val context = LocalContext.current
     val key = remember(song.id) { songReserveKey(song) }
-    val offset = LyricOffsets.get(context, key)
+    val legacyKey = remember(song.id) { legacySongReserveKey(song) }
+    val offset = LyricOffsets.get(context, key, legacyKey)
     val seconds = String.format(
         java.util.Locale("pt", "BR"), "%.1f", kotlin.math.abs(offset) / 1000f
     )
@@ -431,14 +432,14 @@ internal fun LyricSyncSheet(song: Song, onDismiss: () -> Unit) {
             modifier = Modifier.padding(top = 4.dp, bottom = 10.dp)
         )
         SheetItem(LineIcons.chevronRight, "Adiantar 0,5 s", "A letra está atrasada") {
-            LyricOffsets.set(context, key, offset + 500)
+            LyricOffsets.set(context, key, offset + 500, legacyKey)
         }
         SheetItem(LineIcons.chevronLeft, "Atrasar 0,5 s", "A letra está adiantada") {
-            LyricOffsets.set(context, key, offset - 500)
+            LyricOffsets.set(context, key, offset - 500, legacyKey)
         }
         if (offset != 0L) {
             SheetItem(LineIcons.quotes, "Voltar ao original") {
-                LyricOffsets.set(context, key, 0)
+                LyricOffsets.set(context, key, 0, legacyKey)
             }
         }
     }

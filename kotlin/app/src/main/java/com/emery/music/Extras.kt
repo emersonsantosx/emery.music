@@ -28,14 +28,17 @@ internal object LyricOffsets {
         } catch (_: Exception) {}
     }
 
-    fun get(context: Context, key: String): Long {
+    fun get(context: Context, key: String, legacyKey: String? = null): Long {
         load(context)
-        return values[key] ?: 0L
+        // Ajuste guardado na chave antiga de titulo quebrado
+        // continua valendo depois do reparo.
+        return values[key] ?: legacyKey?.let { values[it] } ?: 0L
     }
 
-    fun set(context: Context, key: String, offsetMs: Long) {
+    fun set(context: Context, key: String, offsetMs: Long, legacyKey: String? = null) {
         load(context)
         val value = offsetMs.coerceIn(-LIMIT_MS, LIMIT_MS)
+        if (legacyKey != null) values.remove(legacyKey)
         if (value == 0L) values.remove(key) else values[key] = value
         save(context)
     }
@@ -117,7 +120,8 @@ internal fun loadQueueItems(context: Context): List<MediaItem> {
                 val art = o.optString("capa")
                 queueItem(
                     o.getLong("id"), Uri.parse(o.getString("uri")),
-                    o.optString("titulo"), o.optString("artista"), o.optString("album"),
+                    repairMojibake(o.optString("titulo")), repairMojibake(o.optString("artista")),
+                    repairMojibake(o.optString("album")),
                     if (art.isEmpty()) null else Uri.parse(art)
                 )
             }
@@ -212,7 +216,9 @@ internal fun mergePlaylists(
     songs: List<Song>
 ): List<UserPlaylist> {
     val byId = songs.associateBy { it.id }
-    val byKey = songs.groupBy { songReserveKey(it) }.mapValues { it.value.first() }
+    val byKey = songs.flatMap {
+        listOf(songReserveKey(it) to it, legacySongReserveKey(it) to it)
+    }.groupBy({ it.first }, { it.second }).mapValues { it.value.first() }
     val result = current.toMutableList()
     var nextId = System.currentTimeMillis()
     for (playlist in incoming) {
@@ -221,7 +227,7 @@ internal fun mergePlaylists(
             val same = byId[id]?.takeIf { songReserveKey(it) == key }
             val found = same ?: byKey[key]
             when {
-                found != null -> found.id to key
+                found != null -> found.id to songReserveKey(found)
                 key.isNotEmpty() ->
                     (Long.MIN_VALUE + 1 + (key.hashCode().toLong() and 0xffffffffL)) to key
                 else -> null
