@@ -1994,7 +1994,9 @@ object Lyrics {
             } catch (_: Exception) { "" }
             val lines = parseTtml(ttml.ifBlank { body })
             if (!lines.isNullOrEmpty()) {
-                return ProviderResult(lines, responded = true, exact = plain)
+                // Sem conferencia possivel, mas pedida com o
+                // album: vale mais que uma sabidamente errada.
+                return ProviderResult(lines, responded = true, exact = plain, score = 970)
             }
             // Respondeu sem letra para esta musica: trocar de host
             // so repetiria a mesma consulta.
@@ -2227,7 +2229,9 @@ object Lyrics {
     private fun fromLrcLib(song: Song): ProviderResult {
         val durationSec = (song.durationMs / 1000).toInt()
         val title = searchTitle(song)
-        val main = signature(song).artist
+        // Nome da tag inteiro: "AC/DC" e "Simon & Garfunkel" sao um
+        // artista so.
+        val main = song.artist
         var responded = false
         var bestSynced = ""
         var best: TrackMatch? = null

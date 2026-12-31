@@ -79,6 +79,17 @@ private fun readExtra(extra: String, guests: MutableList<String>, versions: Muta
     }
 }
 
+// Fim de titulo depois de " - " que e versao, e nao parte do nome.
+private val VERSION_TAIL = Regex(
+    """(version|versao|remix|mix|edit|remaster(ed)?( \d{4})?)$|^(live|ao vivo|en vivo|acoustic|acustico|instrumental|karaoke|sped up|slowed|demo)$|^(live at|live from|ao vivo (em|no|na)|feat|ft) |remaster"""
+)
+
+private fun isArtistPart(part: String, main: String): Boolean {
+    val bare = BRACKETS.replace(part, " ")
+    val words = matchWords(bare).trim()
+    return hasWords(bare, main) && !words.endsWith(" version")
+}
+
 internal fun trackSignature(title: String, artist: String, album: String): TrackSignature {
     val guests = mutableListOf<String>()
     val versions = mutableSetOf<String>()
@@ -91,15 +102,19 @@ internal fun trackSignature(title: String, artist: String, album: String): Track
     val parts = name.split(Regex("""\s+[-–—]\s+""")).toMutableList()
     if (parts.size > 1) {
         val at = when {
-            hasWords(parts.first(), main) -> 0
-            hasWords(parts.last(), main) -> parts.lastIndex
+            isArtistPart(parts.first(), main) -> 0
+            isArtistPart(parts.last(), main) -> parts.lastIndex
             else -> -1
         }
         if (at >= 0) guests += splitNames(BRACKETS.replace(parts.removeAt(at), " "))
-        // O que sobra depois do nome e versao ou lixo de video.
-        val kept = parts.first()
-        parts.drop(1).forEach { readExtra(it, guests, versions) }
-        name = kept
+        while (parts.size > 1) {
+            val tail = parts.last()
+            val words = matchWords(tail).trim()
+            if (!VERSION_TAIL.containsMatchIn(words) && !JUNK.containsMatchIn(words)) break
+            readExtra(tail, guests, versions)
+            parts.removeAt(parts.lastIndex)
+        }
+        name = parts.joinToString(" - ")
     }
     BRACKETS.findAll(name).forEach {
         val inside = it.groupValues[1]
