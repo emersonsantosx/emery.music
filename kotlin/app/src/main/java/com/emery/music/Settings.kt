@@ -215,6 +215,7 @@ internal fun SettingsScreen(
     onUseAll: () -> Unit = {},
     songCount: Int,
     onLyricSources: () -> Unit = {},
+    onEqualizer: () -> Unit = {},
     onCarMode: () -> Unit = {},
     onBackup: () -> Unit = {},
     onRestore: () -> Unit = {},
@@ -222,7 +223,6 @@ internal fun SettingsScreen(
     // de letras onde estava nas configuracoes.
     listState: LazyListState = rememberLazyListState()
 ) {
-    var eqOpen by remember { mutableStateOf(false) }
     var crossfadeOpen by remember { mutableStateOf(false) }
     var timerOpen by remember { mutableStateOf(false) }
     var bluetoothDenied by remember { mutableStateOf(false) }
@@ -357,13 +357,10 @@ internal fun SettingsScreen(
                     modifier = Modifier.padding(start = 68.dp, end = 16.dp, top = 2.dp, bottom = 14.dp)
                 )
                 SettingsDivider()
-                SettingsRow(Color(0xFF8A3B54), LineIcons.equalizer, "Equalizador", config.eqPreset) { eqOpen = !eqOpen }
-                AnimatedVisibility(
-                    visible = eqOpen,
-                    enter = fadeIn(spring(dampingRatio = 0.9f, stiffness = 320f)) +
-                        expandVertically(spring(dampingRatio = 0.88f, stiffness = 320f)),
-                    exit = fadeOut(tween(200)) + shrinkVertically(tween(200))
-                ) { EqualizerPanel(config, onChanged) }
+                SettingsRow(
+                    Color(0xFF8A3B54), LineIcons.equalizer, "Equalizador",
+                    if (config.eq.on) config.eq.preset else "Desligado"
+                ) { onEqualizer() }
                 SettingsDivider()
                 // Como no Samsung Music: na secao de reproducao,
                 // "Crossfade entre faixas" com o valor em segundos
@@ -980,72 +977,3 @@ internal fun SettingsRow(color: Color, paths: List<String>, name: String, value:
         LineIcon(LineIcons.chevronRight, c.faint, Modifier.size(17.dp), 2f)
     }
 }
-private val equalizerPresets = listOf(
-    "Plano" to listOf(0, 0, 0, 0, 0),
-    "Graves" to listOf(7, 5, 1, 0, 1),
-    "Voz" to listOf(-2, 1, 5, 4, 1),
-    "Brilho" to listOf(1, 0, 1, 4, 7),
-    "Personalizado" to null
-)
-private val equalizerLabels = listOf("60 Hz", "230 Hz", "910 Hz", "3.6 kHz", "14 kHz")
-
-@Composable
-internal fun EqualizerPanel(config: AppConfig, onChanged: () -> Unit) {
-    val c = ThemeState.colors
-    val presets = equalizerPresets
-    val labels = equalizerLabels
-    Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
-        Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            presets.forEach { (name, bands) ->
-                val active = config.eqPreset == name
-                Box(
-                    modifier = Modifier.clip(RoundedCornerShape(999.dp))
-                        .background(if (active) c.text else c.surface2)
-                        .tap {
-                            config.eqPreset = name
-                            if (bands != null) {
-                                config.eqBands = bands
-                                Eq.apply(bands)
-                            }
-                            onChanged()
-                        }
-                        .padding(horizontal = 13.dp, vertical = 8.dp)
-                ) {
-                    Text(name, color = if (active) c.bg else c.text, fontSize = 13.5.sp, fontWeight = FontWeight.Bold, fontFamily = EmeryFont)
-                }
-            }
-        }
-        Spacer(Modifier.height(10.dp))
-        labels.forEachIndexed { index, label ->
-            val value = config.eqBands.getOrElse(index) { 0 }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(label, color = c.muted, fontSize = 12.sp, fontWeight = FontWeight.Bold, fontFamily = EmeryFont, modifier = Modifier.size(width = 62.dp, height = 20.dp))
-                Slider(
-                    value = value.toFloat(),
-                    onValueChange = { v ->
-                        val bands = config.eqBands.toMutableList()
-                        bands[index] = v.roundToInt()
-                        config.eqBands = bands
-                        config.eqPreset = "Personalizado"
-                        Eq.apply(bands)
-                    },
-                    onValueChangeFinished = { onChanged() },
-                    valueRange = -12f..12f,
-                    steps = 23,
-                    colors = SliderDefaults.colors(
-                        thumbColor = TintState.accent,
-                        activeTrackColor = TintState.accent,
-                        inactiveTrackColor = c.surface2
-                    ),
-                    modifier = Modifier.weight(1f)
-                )
-                Text(
-                    (if (value > 0) "+$value" else "$value") + " dB",
-                    color = c.muted, fontSize = 12.5.sp, fontWeight = FontWeight.Bold, fontFamily = EmeryFont,
-                    modifier = Modifier.size(width = 52.dp, height = 20.dp)
-                )
-            }
-        }
-    }
-}
-

@@ -232,6 +232,7 @@ internal sealed interface Detail {
     data class Genre(val name: String) : Detail
     data object Settings : Detail
     data object LyricSources : Detail
+    data object Equalizer : Detail
     data object Favorites : Detail
     data class Playlist(val id: Long) : Detail
 }
@@ -306,8 +307,7 @@ internal class AppConfig {
     var photos by mutableStateOf(true)
     var lyrics by mutableStateOf(true)
     var contrast by mutableStateOf(false)
-    var eqPreset by mutableStateOf("Plano")
-    var eqBands by mutableStateOf(listOf(0, 0, 0, 0, 0))
+    var eq by mutableStateOf(EqSettings())
     var crossfadeSeconds by mutableIntStateOf(0)
     var timerMinutes by mutableIntStateOf(0)
     var timerEndOfSong by mutableStateOf(false)
@@ -642,23 +642,8 @@ internal fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
             photos = prefs.getBoolean("fotosFundo", true)
             lyrics = prefs.getBoolean("letras", true)
             contrast = prefs.getBoolean("contrasteLetra", false)
-            eqPreset = prefs.getString("eqPreset", "Plano") ?: "Plano"
-            // Limitado ao que o controle promete, -12 a +12 dB,
-            // para o numero da tela nao mentir (item 72).
-            eqBands = (prefs.getString("eqBandas", null)?.split(",")?.mapNotNull { it.toIntOrNull() }
-                ?.takeIf { it.size == 5 }?.map { it.coerceIn(-12, 12) })
-                ?: listOf(0, 0, 0, 0, 0)
-            // Padrao antigo gravado sem o usuario mexer vira Plano
-            // uma vez. Depois disso a escolha dele fica.
-            if (!prefs.getBoolean("eq-padrao-plano-v1", false)) {
-                if (eqPreset == "Personalizado" && eqBands == listOf(4, 2, 0, 1, 3)) {
-                    eqPreset = "Plano"
-                    eqBands = listOf(0, 0, 0, 0, 0)
-                    prefs.edit().putString("eqPreset", eqPreset)
-                        .putString("eqBandas", eqBands.joinToString(",")).apply()
-                }
-                prefs.edit().putBoolean("eq-padrao-plano-v1", true).apply()
-            }
+            eq = loadEqSettings(prefs)
+            Eq.apply(eq)
             // O padrao antigo (5 s) ficava gravado em qualquer ajuste,
             // entao e desligado uma unica vez. Quem quiser religa.
             if (!prefs.getBoolean("crossfade-desligado-v1", false)) {
@@ -684,8 +669,7 @@ internal fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
             .putBoolean("fotosFundo", config.photos)
             .putBoolean("letras", config.lyrics)
             .putBoolean("contrasteLetra", config.contrast)
-            .putString("eqPreset", config.eqPreset)
-            .putString("eqBandas", config.eqBands.joinToString(","))
+            .putEqSettings(config.eq)
             .putInt("crossfade-segundos", config.crossfadeSeconds.coerceIn(0, 10))
             .putInt("timer-minutos", config.timerMinutes)
             .putBoolean("timer-fim-musica", config.timerEndOfSong)
@@ -2337,6 +2321,7 @@ internal fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                     onUseAll = { useAllSongs() },
                     songCount = songs.size,
                     onLyricSources = { pushDetail(Detail.LyricSources) },
+                    onEqualizer = { pushDetail(Detail.Equalizer) },
                     onBackup = { backupSaveLauncher.launch("emery-music-copia.json") },
                     onRestore = { backupOpenLauncher.launch(arrayOf("*/*")) },
                     onCarMode = {
@@ -2350,6 +2335,12 @@ internal fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                             carOpen = true
                         }
                     },
+                    listState = detailScrollState?.list ?: fallbackScrollState
+                )
+                detail is Detail.Equalizer -> EqualizerScreen(
+                    config = config,
+                    onChanged = { saveConfig() },
+                    onBack = { popDetail() },
                     listState = detailScrollState?.list ?: fallbackScrollState
                 )
                 detail is Detail.LyricSources -> LyricSourcesScreen(

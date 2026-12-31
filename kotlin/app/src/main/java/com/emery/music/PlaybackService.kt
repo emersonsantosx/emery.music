@@ -3,7 +3,6 @@ package com.emery.music
 import android.app.PendingIntent
 import android.content.Context
 import android.content.SharedPreferences
-import android.media.audiofx.Equalizer
 import android.content.Intent
 import android.os.Handler
 import android.os.Looper
@@ -24,7 +23,6 @@ import com.google.common.util.concurrent.SettableFuture
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
-import kotlin.math.ln
 import kotlin.math.sin
 import java.text.Normalizer
 import org.json.JSONArray
@@ -503,10 +501,6 @@ class PlaybackService : MediaSessionService() {
         if (standby.playbackState == Player.STATE_IDLE) standby.prepare()
         standby.pause()
         armedAtMs = SystemClock.elapsedRealtime()
-        // Equalizador nas duas sessoes de audio: sem isso a musica
-        // nova entraria sem equalizacao e o timbre pularia no fim
-        // do fade, quando ela virasse a unica.
-        Eq.attach(this, standby.audioSessionId)
         armedSignature = signature
         armedTargetIndex = targetIndex
         if (armErrorSignature?.second != targetIndex) armErrorSignature = null
@@ -858,7 +852,7 @@ class PlaybackService : MediaSessionService() {
     }
 
     private fun buildPlayer(handleAudioFocus: Boolean): ExoPlayer =
-        ExoPlayer.Builder(this)
+        ExoPlayer.Builder(this, EqRenderersFactory(this))
             .setAudioAttributes(audioAttributes, handleAudioFocus)
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_LOCAL)
@@ -1047,6 +1041,9 @@ class PlaybackService : MediaSessionService() {
     override fun onCreate() {
         super.onCreate()
         prefs = getSharedPreferences("emery", Context.MODE_PRIVATE)
+        // O equalizador fica dentro do audio dos dois reprodutores,
+        // entao o timbre nao muda na troca do crossfade.
+        Eq.load(this)
         val first = buildPlayer(handleAudioFocus = true)
         val second = buildPlayer(handleAudioFocus = false)
         activePlayer = first
@@ -1064,7 +1061,6 @@ class PlaybackService : MediaSessionService() {
             Intent(this, MainActivity::class.java),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
-        Eq.attach(this, first.audioSessionId)
         mediaSession = MediaSession.Builder(this, first)
             .setSessionActivity(openApp)
             .setCallback(object : MediaSession.Callback {
@@ -1160,109 +1156,6 @@ class PlaybackService : MediaSessionService() {
         standbyPlayer?.release()
         activePlayer = null
         standbyPlayer = null
-        Eq.release()
         super.onDestroy()
-    }
-}
-
-/**
- * Equalizador de verdade, ligado as sessoes de audio dos dois
- * reprodutores do crossfade, com as mesmas bandas nos dois para
- * o timbre nao pular na troca. As 5 bandas da interface viram
- * uma curva interpolada nas frequencias do aparelho.
- */
-object Eq {
-    private val equalizers = mutableMapOf<Int, Equalizer>()
-    private val centers = listOf(60_000, 230_000, 910_000, 3_600_000, 14_000_000)
-    // Bandas atuais em memoria, as que o usuario acabou de mexer
-    // mesmo antes de salvar: armar o reserva do crossfade lia as
-    // preferencias velhas e desfazia o ajuste nas duas sessoes
-    // (item 18).
-    private var currentBands: List<Int>? = null
-
-    fun attach(context: Context, audioSessionId: Int) {
-        if (equalizers.containsKey(audioSessionId)) {
-            // Sessao que ja tem equalizador nao recebe nada de
-            // novo: reaplicar o salvo por cima desfazia a escolha
-            // recente do usuario.
-            return
-        }
-        val eq = try {
-            Equalizer(0, audioSessionId).also { it.enabled = true }
-        } catch (_: Exception) {
-            return
-        }
-        equalizers[audioSessionId] = eq
-        currentBands?.let { bands ->
-            applyTo(eq, bands)
-            return
-        }
-        val prefs = context.getSharedPreferences("emery", Context.MODE_PRIVATE)
-        val saved = prefs.getString("eqBandas", null)?.split(",")
-            ?.mapNotNull { it.toIntOrNull() }?.takeIf { it.size == 5 }
-        // Quem nunca mexeu comeca no Plano. O padrao antigo,
-        // gravado so por abrir as configuracoes, tambem vira
-        // Plano uma vez; depois disso a escolha e do usuario.
-        val oldDefault = listOf(4, 2, 0, 1, 3)
-        val bands = when {
-            saved == null -> listOf(0, 0, 0, 0, 0)
-            saved == oldDefault &&
-                !prefs.getBoolean("eq-padrao-plano-v1", false) &&
-                prefs.getString("eqPreset", "Personalizado") == "Personalizado" ->
-                listOf(0, 0, 0, 0, 0)
-            else -> saved
-        }
-        // So o equalizador novo recebe as bandas; os que ja
-        // estavam tocando nao sao tocados (item 18).
-        val clamped = bands.map { it.coerceIn(-12, 12) }
-        currentBands = clamped
-        applyTo(eq, clamped)
-    }
-
-    fun apply(bandsDb: List<Int>) {
-        // A interface promete -12 a +12 dB: fora disso nao entra,
-        // para o numero da tela nao mentir (item 72).
-        val clamped = (0 until 5).map { bandsDb.getOrElse(it) { 0 }.coerceIn(-12, 12) }
-        currentBands = clamped
-        for (eq in equalizers.values) applyTo(eq, clamped)
-    }
-
-    private fun applyTo(eq: Equalizer, bandsDb: List<Int>) {
-        try {
-            val range = eq.bandLevelRange
-            for (band in 0 until eq.numberOfBands) {
-                // Cada banda do aparelho recebe a curva da
-                // interface interpolada na frequencia dela, em
-                // escala logaritmica (item 72). Antes cada banda
-                // da tela ia para a mais perto do aparelho: duas
-                // podiam cair na mesma e a ultima apagava a outra,
-                // e banda do aparelho sem par ficava com o valor
-                // velho, mentindo o desenho dos controles.
-                val freq = eq.getCenterFreq(band.toShort()).toDouble()
-                val db = when {
-                    freq <= centers.first() -> bandsDb.first().toDouble()
-                    freq >= centers.last() -> bandsDb.last().toDouble()
-                    else -> {
-                        val upper = centers.indexOfFirst { freq <= it }
-                        val lowerFreq = centers[upper - 1].toDouble()
-                        val upperFreq = centers[upper].toDouble()
-                        val t = (ln(freq) - ln(lowerFreq)) /
-                            (ln(upperFreq) - ln(lowerFreq))
-                        bandsDb[upper - 1] + (bandsDb[upper] - bandsDb[upper - 1]) * t
-                    }
-                }
-                val level = (db * 100).toInt()
-                    .coerceIn(range[0].toInt(), range[1].toInt()).toShort()
-                eq.setBandLevel(band.toShort(), level)
-            }
-            eq.enabled = true
-        } catch (_: Exception) {}
-    }
-
-    fun release() {
-        for (eq in equalizers.values) {
-            try { eq.release() } catch (_: Exception) {}
-        }
-        equalizers.clear()
     }
 }
