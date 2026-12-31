@@ -40,7 +40,7 @@ object CacheStore {
     private val OBSOLETE = listOf(
         "artista-v13", "artista-v12", "artista-v11", "artista-v10", "artista-v9",
         "artista-v8", "artista-v7", "artista-thumb-v7", "artista-thumb-v6",
-        "letra-v2", "letra-v1", "sobre-v2"
+        "letra-v3", "letra-v2", "letra-v1", "sobre-v2"
     )
 
     private val lastPruneAt = AtomicLong(0L)
