@@ -40,6 +40,10 @@ jobs:
             base64 -d kotlin/icon.png.b64 > kotlin/app/src/main/res/drawable-nodpi/icon.png
           fi
 
+      - name: Testar a escolha de letra
+        working-directory: kotlin
+        run: gradle :app:testReleaseUnitTest --stacktrace
+
       - name: Compilar o APK Kotlin
         working-directory: kotlin
         run: gradle :app:assembleRelease --stacktrace
