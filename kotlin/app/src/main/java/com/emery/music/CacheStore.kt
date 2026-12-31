@@ -31,7 +31,7 @@ object CacheStore {
         // pagina do Jonas Blue.
         "artista-v14", "artista-v13", "artista-v12", "artista-v11", "artista-v10", "artista-v9", "artista-v8", "artista-v7",
         "artista-thumb-v8", "artista-thumb-v7", "artista-thumb-v6", "capas-pasta",
-        "letra-v3", "letra-v2", "letra-v1", "sobre-v3", "sobre-v2", "rostos-v1", "pasta-tags"
+        "letra-v4", "letra-v3", "letra-v2", "letra-v1", "sobre-v3", "sobre-v2", "rostos-v1", "pasta-tags"
     )
 
     /** Versoes antigas do cache: nao sao mais lidas, so ocupam o

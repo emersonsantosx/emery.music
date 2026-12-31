@@ -1704,7 +1704,19 @@ object Lyrics {
     private class ProviderResult(
         val lines: List<LyricLine>? = null,
         val responded: Boolean = false,
-        val credit: String = ""
+        val credit: String = "",
+        // Confirmada como a mesma gravacao: convidados e versao.
+        val exact: Boolean = false,
+        // Entre as nao confirmadas, a de maior nota fica de reserva.
+        val score: Int = 0
+    )
+
+    private fun signature(song: Song) = trackSignature(song.title, song.artist, song.album)
+
+    private fun match(
+        song: Song, title: String, artist: String, album: String, seconds: Double
+    ): TrackMatch? = matchTrack(
+        signature(song), song.durationMs / 1000.0, title, artist, album, seconds
     )
 
     // Faixa da busca de letra mais recente: pular varias faixas
@@ -1731,10 +1743,12 @@ object Lyrics {
     }
 
     private fun fetchLocked(context: Context, song: Song, key: String): LyricsResult {
+        // letra-v4: o cache antigo guarda letra da gravacao errada,
+        // sem olhar feat nem versao.
         // letra-v3: o cache antigo guarda as palavras ja montadas
         // com espaco errado, "themo ney,ho ney", e precisa ser
         // descartado para a letra ser buscada e montada de novo.
-        val dir = CacheStore.dir(context, "letra-v3")
+        val dir = CacheStore.dir(context, "letra-v4")
         val file = File(dir, "$key.json")
         val prefs = context.getSharedPreferences("emery", Context.MODE_PRIVATE)
         val config = loadConfig(prefs.getString("fontes-letra-v1", null))
@@ -1763,6 +1777,10 @@ object Lyrics {
             }
         }
         var allResponded = true
+        // Primeira fonte com a gravacao certa encerra. Sem isso, as
+        // outras ainda sao consultadas e fica a melhor que apareceu.
+        var spare: LyricsResult? = null
+        var spareScore = -1
         for (state in config) {
             // Ainda e a faixa atual? Pulou, desiste da cascata.
             if (latestLyricKey != key) return LyricsResult(emptyList())
@@ -1784,16 +1802,19 @@ object Lyrics {
             val lines = result.lines
             if (!lines.isNullOrEmpty()) {
                 val done = LyricsResult(lines, state.source.id, result.credit)
-                // Escrita atomica com temporario unico: pular de
-                // faixa no meio nao deixa letra pela metade.
-                if (CacheStore.writeTextAtomically(file, writeCache(done))) {
-                    try { noneFile.delete() } catch (_: Exception) {}
+                if (result.exact) return keep(context, done, file, noneFile)
+                if (result.score > spareScore) {
+                    spare = done
+                    spareScore = result.score
                 }
-                CacheStore.prune(context)
-                return done
             }
         }
         if (latestLyricKey != key) return LyricsResult(emptyList())
+        spare?.let {
+            // Reserva so fica guardada se todas responderam: sem
+            // rede em alguma, a certa pode aparecer depois.
+            return if (allResponded) keep(context, it, file, noneFile) else it
+        }
         // Ausencia so depois de todas falharem respondendo. Sem
         // internet em alguma fonte, a proxima abertura tenta de novo.
         if (allResponded) {
@@ -1805,15 +1826,30 @@ object Lyrics {
         return LyricsResult(emptyList(), offline = !allResponded)
     }
 
+    private fun keep(
+        context: Context, done: LyricsResult, file: File, noneFile: File
+    ): LyricsResult {
+        // Escrita atomica com temporario unico: pular de faixa no
+        // meio nao deixa letra pela metade.
+        if (CacheStore.writeTextAtomically(file, writeCache(done))) {
+            try { noneFile.delete() } catch (_: Exception) {}
+        }
+        CacheStore.prune(context)
+        return done
+    }
+
     // ---------- conferencia de candidato ----------
 
-    /** Titulo de busca sem o featuring entre parenteses, que faz a
-     *  fonte nao achar a faixa. O titulo limpo das tags continua
-     *  sendo a base. */
-    private fun searchTitle(song: Song): String =
-        song.title
-            .replace(Regex("""\s*[\(\[]\s*(feat\.?|ft\.?|featuring)\b[^)\]]*[\)\]]""", RegexOption.IGNORE_CASE), "")
-            .trim().ifEmpty { song.title }
+    /** Titulo de busca sem artista grudado, feat e versao, que
+     *  fazem a fonte nao achar a faixa. */
+    private fun searchTitle(song: Song): String = signature(song).title
+
+    /** Artista com os convidados, para a busca achar o dueto. */
+    private fun searchArtists(song: Song): String =
+        signature(song).let { (listOf(it.artist) + it.guests).joinToString(" ") }
+
+    // Conferencia solta do KuGou, onde o artista as vezes vem em
+    // chines e o album confirma no lugar dele.
 
     private fun titleMatches(candidate: String, song: Song): Boolean {
         if (candidate.isBlank()) return false
@@ -1826,13 +1862,14 @@ object Lyrics {
      *  Brothers nunca confirma Jonas Blue. */
     private fun artistMatches(candidate: String, song: Song): Boolean {
         if (candidate.isBlank()) return false
-        if (sameArtist(candidate, song.artist)) return true
-        val parts = candidate.split(Regex("""\s*(,|&| and | feat\.? | ft\.? | x )\s*""", RegexOption.IGNORE_CASE))
-        if (parts.any { sameArtist(it.trim(), song.artist) }) return true
+        val main = signature(song).artist
+        if (sameArtist(candidate, main)) return true
+        val parts = candidate.split(Regex("""\s*(,|&|;|/| and | feat\.? | ft\.? | x )\s*""", RegexOption.IGNORE_CASE))
+        if (parts.any { sameArtist(it.trim(), main) }) return true
         // Nome inteiro como sequencia de palavras na lista da
         // fonte, com fronteira: substring solta casava homonimo
         // dentro de outro nome, "queen" em "queensryche".
-        return containsWords(candidate, song.artist)
+        return containsWords(candidate, main)
     }
 
     private fun durationMatches(candidateSec: Double, song: Song): Boolean {
@@ -1842,51 +1879,45 @@ object Lyrics {
         return kotlin.math.abs(candidateSec - wanted) <= 8.0
     }
 
-    private fun candidateScore(
-        candidateTitle: String, candidateArtist: String,
-        candidateSec: Double, song: Song
-    ): Int {
-        if (!titleMatches(candidateTitle, song)) return -1
-        if (!artistMatches(candidateArtist, song)) return -1
-        if (!durationMatches(candidateSec, song)) return -1
-        var score = 100
-        if (normalize(candidateTitle) == normalize(song.title)) score += 20
-        if (sameArtist(candidateArtist, song.artist)) score += 20
-        val wanted = song.durationMs / 1000.0
-        if (candidateSec > 0 && wanted > 0) {
-            score -= kotlin.math.abs(candidateSec - wanted).toInt()
-        }
-        return score
-    }
-
     // ---------- Paxsenix, Apple Music pelo iTunes ----------
 
     private fun fromPaxsenix(song: Song): ProviderResult {
-        val term = enc("${song.artist} ${searchTitle(song)}")
-        val search = httpGet(
-            "https://itunes.apple.com/search?term=$term&media=music&entity=song&limit=10"
-        )
-        val body = search.body ?: return ProviderResult(responded = search.responded)
         var bestId = 0L
-        var bestScore = -1
-        try {
-            val results = JSONObject(body).optJSONArray("results") ?: return ProviderResult(responded = true)
-            for (i in 0 until results.length()) {
-                val item = results.optJSONObject(i) ?: continue
-                val score = candidateScore(
-                    item.optString("trackName"), item.optString("artistName"),
-                    item.optLong("trackTimeMillis") / 1000.0, song
-                )
-                if (score > bestScore) {
-                    bestScore = score
-                    bestId = item.optLong("trackId")
+        var best: TrackMatch? = null
+        var responded = false
+        // Com convidado, primeiro a busca com o nome dele.
+        for (who in listOf(searchArtists(song), signature(song).artist).distinct()) {
+            val term = enc("$who ${searchTitle(song)}")
+            val search = httpGet(
+                "https://itunes.apple.com/search?term=$term&media=music&entity=song&limit=25"
+            )
+            if (search.responded) responded = true
+            val body = search.body ?: continue
+            try {
+                val results = JSONObject(body).optJSONArray("results") ?: continue
+                for (i in 0 until results.length()) {
+                    val item = results.optJSONObject(i) ?: continue
+                    val found = match(
+                        song, item.optString("trackName"), item.optString("artistName"),
+                        item.optString("collectionName"),
+                        item.optLong("trackTimeMillis") / 1000.0
+                    ) ?: continue
+                    if (found.score > (best?.score ?: -1)) {
+                        best = found
+                        bestId = item.optLong("trackId")
+                    }
                 }
-            }
-        } catch (_: Exception) {}
-        if (bestId <= 0L || bestScore < 0) return ProviderResult(responded = true)
+            } catch (_: Exception) {}
+            if (best?.exact == true) break
+        }
+        val chosen = best
+        if (bestId <= 0L || chosen == null) return ProviderResult(responded = responded)
         val lyrics = httpGet("https://lyrics.paxsenix.org/apple-music/lyrics?id=$bestId")
         val lyricsBody = lyrics.body ?: return ProviderResult(responded = lyrics.responded)
-        return ProviderResult(parsePaxsenix(lyricsBody), responded = true)
+        return ProviderResult(
+            parsePaxsenix(lyricsBody), responded = true,
+            exact = chosen.exact, score = chosen.score
+        )
     }
 
     /** JSON estruturado da Paxsenix: content[] com text[] palavra a
@@ -1946,7 +1977,12 @@ object Lyrics {
 
     private fun fromBetterLyrics(song: Song): ProviderResult {
         val durationSec = (song.durationMs / 1000).toInt()
-        val query = "s=${enc(searchTitle(song))}&a=${enc(song.artist)}" +
+        val wanted = signature(song)
+        // A resposta nao diz qual gravacao veio: so vale como certa
+        // para musica sem convidado nem versao.
+        val plain = wanted.guests.isEmpty() && wanted.versions.isEmpty()
+        val names = (listOf(wanted.artist) + wanted.guests).joinToString(", ")
+        val query = "s=${enc(wanted.title)}&a=${enc(names)}" +
             "&al=${enc(song.album)}&d=$durationSec"
         var responded = false
         for (host in listOf("lyrics-api.boidu.dev", "api.betterlyrics.org")) {
@@ -1957,7 +1993,9 @@ object Lyrics {
                 JSONObject(body).optString("ttml")
             } catch (_: Exception) { "" }
             val lines = parseTtml(ttml.ifBlank { body })
-            if (!lines.isNullOrEmpty()) return ProviderResult(lines, responded = true)
+            if (!lines.isNullOrEmpty()) {
+                return ProviderResult(lines, responded = true, exact = plain)
+            }
             // Respondeu sem letra para esta musica: trocar de host
             // so repetiria a mesma consulta.
             return ProviderResult(responded = true)
@@ -1966,33 +2004,36 @@ object Lyrics {
     }
 
     private fun fromLrcRed(song: Song): ProviderResult {
-        val query = enc("${searchTitle(song)} ${song.artist}")
+        val query = enc("${searchTitle(song)} ${searchArtists(song)}")
         val search = httpGet("https://lrc.red/search.json?q=$query")
         val body = search.body ?: return ProviderResult(responded = search.responded)
         var bestIsrc = ""
-        var bestScore = -1
+        var best: TrackMatch? = null
         try {
             val hits = JSONObject(body).optJSONArray("hits") ?: return ProviderResult(responded = true)
             for (i in 0 until hits.length()) {
                 val hit = hits.optJSONObject(i) ?: continue
-                val score = candidateScore(
-                    hit.optString("title"), hit.optString("artist"),
-                    hit.optDouble("duration"), song
-                )
-                if (score > bestScore) {
-                    bestScore = score
+                val found = match(
+                    song, hit.optString("title"), hit.optString("artist"),
+                    hit.optString("album"), hit.optDouble("duration")
+                ) ?: continue
+                if (found.score > (best?.score ?: -1)) {
+                    best = found
                     bestIsrc = hit.optString("isrc")
                 }
             }
         } catch (_: Exception) {}
+        val chosen = best
         // ISRC e o caminho do documento: so o formato fechado entra,
         // nada de texto livre virando caminho.
-        if (bestScore < 0 || !Regex("""[A-Za-z]{2}[A-Za-z0-9]{3}\d{7}""").matches(bestIsrc)) {
+        if (chosen == null || !Regex("""[A-Za-z]{2}[A-Za-z0-9]{3}\d{7}""").matches(bestIsrc)) {
             return ProviderResult(responded = true)
         }
         val document = httpGet("https://lrc.red/s/${bestIsrc.uppercase()}.ttml")
         val ttml = document.body ?: return ProviderResult(responded = document.responded)
-        return ProviderResult(parseTtml(ttml), responded = true)
+        return ProviderResult(
+            parseTtml(ttml), responded = true, exact = chosen.exact, score = chosen.score
+        )
     }
 
     /** TTML da Apple: p por linha, span com begin e end por palavra
@@ -2125,11 +2166,11 @@ object Lyrics {
     // ---------- Unison ----------
 
     private fun fromUnison(song: Song): ProviderResult {
-        val query = enc("${searchTitle(song)} ${song.artist}")
+        val query = enc("${searchTitle(song)} ${searchArtists(song)}")
         val search = httpGet("https://unison.betterlyrics.org/lyrics/search?q=$query&limit=10")
         val body = search.body ?: return ProviderResult(responded = search.responded)
         var bestVideo = ""
-        var bestScore = -1
+        var best: TrackMatch? = null
         try {
             val data = JSONObject(body).optJSONArray("data") ?: return ProviderResult(responded = true)
             for (i in 0 until data.length()) {
@@ -2137,24 +2178,27 @@ object Lyrics {
                 // A busca da Unison e aproximada e devolve outra
                 // musica do mesmo artista: titulo, artista e
                 // duracao conferem aqui, nunca na confianca.
-                val score = candidateScore(
-                    item.optString("song"), item.optString("artist"),
-                    item.optDouble("duration"), song
-                )
-                if (score > bestScore) {
-                    bestScore = score
+                val found = match(
+                    song, item.optString("song"), item.optString("artist"),
+                    item.optString("album"), item.optDouble("duration")
+                ) ?: continue
+                if (found.score > (best?.score ?: -1)) {
+                    best = found
                     bestVideo = item.optString("videoId")
                 }
             }
         } catch (_: Exception) {}
-        if (bestScore < 0 || bestVideo.isBlank()) return ProviderResult(responded = true)
+        val chosen = best
+        if (chosen == null || bestVideo.isBlank()) return ProviderResult(responded = true)
         val result = httpGet("https://unison.betterlyrics.org/lyrics?v=${enc(bestVideo)}")
         val resultBody = result.body ?: return ProviderResult(responded = result.responded)
         return try {
             val data = JSONObject(resultBody).optJSONObject("data")
                 ?: return ProviderResult(responded = true)
-            if (!titleMatches(data.optString("song"), song) ||
-                !artistMatches(data.optString("artist"), song)
+            if (match(
+                    song, data.optString("song"), data.optString("artist"),
+                    data.optString("album"), 0.0
+                ) == null
             ) {
                 return ProviderResult(responded = true)
             }
@@ -2169,7 +2213,10 @@ object Lyrics {
             val credit = if (submitter.isNotBlank()) {
                 "Letra da Unison, enviada por $submitter"
             } else "Letra da Unison"
-            ProviderResult(lines, responded = true, credit = credit)
+            ProviderResult(
+                lines, responded = true, credit = credit,
+                exact = chosen.exact, score = chosen.score
+            )
         } catch (_: Exception) {
             ProviderResult(responded = true)
         }
@@ -2180,54 +2227,51 @@ object Lyrics {
     private fun fromLrcLib(song: Song): ProviderResult {
         val durationSec = (song.durationMs / 1000).toInt()
         val title = searchTitle(song)
-        val attempts = listOf(
-            "https://lrclib.net/api/get?artist_name=${enc(song.artist)}&track_name=${enc(title)}" +
-                "&album_name=${enc(song.album)}&duration=$durationSec",
-            "https://lrclib.net/api/get?artist_name=${enc(song.artist)}&track_name=${enc(title)}"
-        )
+        val main = signature(song).artist
         var responded = false
-        for (url in attempts) {
-            val result = httpGet(url)
-            if (result.responded) responded = true
-            val body = result.body ?: continue
-            try {
-                val item = JSONObject(body)
-                if (!artistMatches(item.optString("artistName"), song) ||
-                    !titleMatches(item.optString("trackName"), song)
-                ) continue
-                val synced = item.optString("syncedLyrics")
-                if (synced.isNotBlank()) {
-                    return ProviderResult(parseLrc(synced), responded = true)
-                }
-            } catch (_: Exception) {}
+        var bestSynced = ""
+        var best: TrackMatch? = null
+        fun consider(item: JSONObject) {
+            val synced = item.optString("syncedLyrics")
+            if (synced.isBlank() || item.isNull("syncedLyrics")) return
+            val found = match(
+                song, item.optString("trackName"), item.optString("artistName"),
+                item.optString("albumName"), item.optDouble("duration", 0.0)
+            ) ?: return
+            if (found.score > (best?.score ?: -1)) {
+                best = found
+                bestSynced = synced
+            }
         }
-        // Busca ampla, pontuando por titulo, artista e duracao, com
-        // artista errado rejeitado mesmo com titulo igual.
-        val search = httpGet(
-            "https://lrclib.net/api/search?track_name=${enc(title)}&artist_name=${enc(song.artist)}"
+        val direct = httpGet(
+            "https://lrclib.net/api/get?artist_name=${enc(main)}&track_name=${enc(title)}" +
+                "&album_name=${enc(song.album)}&duration=$durationSec"
         )
-        if (search.responded) responded = true
-        search.body?.let { body ->
+        if (direct.responded) responded = true
+        direct.body?.let { try { consider(JSONObject(it)) } catch (_: Exception) {} }
+        // Buscas amplas: a livre, com o convidado, acha o dueto
+        // que esta cadastrado com outro nome.
+        val searches = listOf(
+            "q=${enc("$title ${searchArtists(song)}")}",
+            "track_name=${enc(title)}&artist_name=${enc(main)}"
+        )
+        for (query in searches) {
+            if (best?.exact == true) break
+            val search = httpGet("https://lrclib.net/api/search?$query")
+            if (search.responded) responded = true
+            val body = search.body ?: continue
             try {
                 val results = org.json.JSONArray(body)
-                var best: JSONObject? = null
-                var bestScore = -1
                 for (i in 0 until results.length()) {
-                    val item = results.optJSONObject(i) ?: continue
-                    if (item.optString("syncedLyrics").isBlank()) continue
-                    val score = candidateScore(
-                        item.optString("trackName"), item.optString("artistName"),
-                        item.optDouble("duration"), song
-                    )
-                    if (score > bestScore) { bestScore = score; best = item }
-                }
-                val synced = best?.optString("syncedLyrics").orEmpty()
-                if (synced.isNotBlank() && bestScore >= 0) {
-                    return ProviderResult(parseLrc(synced), responded = true)
+                    results.optJSONObject(i)?.let { consider(it) }
                 }
             } catch (_: Exception) {}
         }
-        return ProviderResult(responded = responded)
+        val chosen = best ?: return ProviderResult(responded = responded)
+        return ProviderResult(
+            parseLrc(bestSynced), responded = true,
+            exact = chosen.exact, score = chosen.score
+        )
     }
 
     // ---------- KuGou ----------
@@ -2239,8 +2283,11 @@ object Lyrics {
         // vazia justamente no K-pop.
         var responded = false
         val hashes = mutableListOf<String>()
+        val hashMatches = mutableMapOf<String, TrackMatch?>()
         for (keyword in listOf(
-            "${searchTitle(song)} ${song.artist}", searchTitle(song)
+            "${searchTitle(song)} ${searchArtists(song)}",
+            "${searchTitle(song)} ${signature(song).artist}",
+            searchTitle(song)
         ).distinct()) {
             val search = httpGet(
                 "https://mobileservice.kugou.com/api/v3/search/song" +
@@ -2256,7 +2303,11 @@ object Lyrics {
                 var bestProven = false
                 for (i in 0 until infos.length()) {
                     val item = infos.optJSONObject(i) ?: continue
-                    if (!titleMatches(item.optString("songname"), song)) continue
+                    val found = match(
+                        song, item.optString("songname"), item.optString("singername"),
+                        item.optString("album_name"), item.optDouble("duration", 0.0)
+                    )
+                    if (found == null && !titleMatches(item.optString("songname"), song)) continue
                     if (!durationMatches(item.optDouble("duration"), song)) continue
                     // Duracao desconhecida nao vale os pontos de
                     // duracao batendo: titulo sozinho e fraco.
@@ -2276,7 +2327,10 @@ object Lyrics {
                     if (wanted > 0 && item.optDouble("duration") > 0) {
                         score -= kotlin.math.abs(item.optDouble("duration") - wanted).toInt()
                     }
+                    // Convidado e versao certos pesam mais que o resto.
+                    if (found?.exact == true) score += 100
                     if (score > bestScore) {
+                        hashMatches[item.optString("hash")] = found
                         bestScore = score
                         bestHash = item.optString("hash")
                         bestProven = artistOk || albumOk
@@ -2318,7 +2372,11 @@ object Lyrics {
             } catch (_: Exception) {}
             if (bestId.isBlank() || bestKey.isBlank()) continue
             downloadKuGou(bestId, bestKey, song)?.let {
-                return ProviderResult(it, responded = true)
+                val found = hashMatches[hash]
+                return ProviderResult(
+                    it, responded = true,
+                    exact = found?.exact == true, score = found?.score ?: 1
+                )
             }
         }
         // Reserva: busca so pela palavra-chave, que funciona em
@@ -2332,28 +2390,31 @@ object Lyrics {
         val body = search.body ?: return ProviderResult(responded = responded)
         var bestId = ""
         var bestKey = ""
-        var bestScore = -1
+        var best: TrackMatch? = null
         try {
             val candidates = JSONObject(body).optJSONArray("candidates")
                 ?: return ProviderResult(responded = true)
             for (i in 0 until candidates.length()) {
                 val item = candidates.optJSONObject(i) ?: continue
-                val score = candidateScore(
-                    item.optString("song"), item.optString("singer"),
-                    item.optLong("duration") / 1000.0, song
-                )
-                if (score > bestScore) {
-                    bestScore = score
+                val found = match(
+                    song, item.optString("song"), item.optString("singer"),
+                    "", item.optLong("duration") / 1000.0
+                ) ?: continue
+                if (found.score > (best?.score ?: -1)) {
+                    best = found
                     bestId = item.optString("id")
                     bestKey = item.optString("accesskey")
                 }
             }
         } catch (_: Exception) {}
-        if (bestScore < 0 || bestId.isBlank() || bestKey.isBlank()) {
+        val chosen = best
+        if (chosen == null || bestId.isBlank() || bestKey.isBlank()) {
             return ProviderResult(responded = true)
         }
         val lines = downloadKuGou(bestId, bestKey, song)
-        return ProviderResult(lines, responded = true)
+        return ProviderResult(
+            lines, responded = true, exact = chosen.exact, score = chosen.score
+        )
     }
 
     private fun downloadKuGou(id: String, accessKey: String, song: Song): List<LyricLine>? {
