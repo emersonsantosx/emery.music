@@ -2,6 +2,15 @@ package com.emery.music
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.media.AudioDeviceCallback
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.media3.common.C
 import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.audio.BaseAudioProcessor
@@ -10,6 +19,11 @@ import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import java.nio.ByteBuffer
+
+/** Para onde o som esta saindo. Cada um pode ter o proprio ajuste. */
+internal data class EqDevice(val key: String, val label: String)
+
+private val SPEAKER = EqDevice("alto", "Alto-falante")
 
 /**
  * Equalizador proprio, dentro do caminho do audio de cada
@@ -20,19 +34,115 @@ internal object Eq {
     @Volatile
     var params: EqParams = EqParams.FLAT
         private set
-    @Volatile
-    private var applied = false
 
-    fun apply(settings: EqSettings) {
-        applied = true
+    var settings by mutableStateOf(EqSettings())
+        private set
+    var device by mutableStateOf(SPEAKER)
+        private set
+    var perDevice by mutableStateOf(true)
+        private set
+    var level by mutableStateOf(false)
+        private set
+
+    /** O servico ouve para refazer o volume das faixas. */
+    var levelListener: (() -> Unit)? = null
+
+    private var prefs: SharedPreferences? = null
+
+    /** Chamado pela tela e pelo servico; so a primeira vez faz algo. */
+    fun init(context: Context) {
+        if (prefs != null) return
+        val app = context.applicationContext
+        val saved = app.getSharedPreferences("emery", Context.MODE_PRIVATE)
+        prefs = saved
+        perDevice = saved.getBoolean("eqPorAparelho", true)
+        level = saved.getBoolean("eqNivelar", false)
+        val audio = app.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        val handler = Handler(Looper.getMainLooper())
+        val check = Runnable { use(currentDevice(audio)) }
+        use(currentDevice(audio))
+        load()
+        audio.registerAudioDeviceCallback(object : AudioDeviceCallback() {
+            // A rota do som as vezes muda um instante depois do
+            // aviso, entao confere de novo.
+            override fun onAudioDevicesAdded(added: Array<out AudioDeviceInfo>?) = changed()
+            override fun onAudioDevicesRemoved(removed: Array<out AudioDeviceInfo>?) = changed()
+            private fun changed() {
+                check.run()
+                handler.removeCallbacks(check)
+                handler.postDelayed(check, 1200)
+            }
+        }, handler)
+    }
+
+    private fun use(next: EqDevice) {
+        if (next == device) return
+        device = next
+        if (perDevice) load()
+    }
+
+    private fun load() {
+        val saved = prefs ?: return
+        val own = if (perDevice) saved.getString("eqAparelho:" + device.key, null) else null
+        settings = own?.let { EqSettings.decode(it) } ?: loadEqSettings(saved)
         params = settings.toParams()
     }
 
-    /** O servico pode nascer sem a tela: le o que ficou salvo. */
-    fun load(context: Context) {
-        if (!applied) {
-            apply(loadEqSettings(context.getSharedPreferences("emery", Context.MODE_PRIVATE)))
+    /** Vale na hora; [save] grava, o que se faz quando o dedo solta. */
+    fun update(next: EqSettings, save: Boolean = true) {
+        settings = next
+        params = next.toParams()
+        if (save) save()
+    }
+
+    fun save() {
+        val saved = prefs ?: return
+        val key = if (perDevice) "eqAparelho:" + device.key else "eqGeral"
+        saved.edit().putString(key, settings.encode()).apply()
+    }
+
+    fun changePerDevice(on: Boolean) {
+        val saved = prefs ?: return
+        // Ao desligar, o que esta tocando agora vira o ajuste geral.
+        if (!on) saved.edit().putString("eqGeral", settings.encode()).apply()
+        perDevice = on
+        saved.edit().putBoolean("eqPorAparelho", on).apply()
+        load()
+    }
+
+    fun changeLevel(on: Boolean) {
+        level = on
+        prefs?.edit()?.putBoolean("eqNivelar", on)?.apply()
+        levelListener?.invoke()
+    }
+
+    private fun currentDevice(audio: AudioManager): EqDevice {
+        val outputs: List<AudioDeviceInfo> = if (Build.VERSION.SDK_INT >= 33) {
+            audio.getAudioDevicesForAttributes(
+                android.media.AudioAttributes.Builder()
+                    .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
+                    .setContentType(android.media.AudioAttributes.CONTENT_TYPE_MUSIC)
+                    .build()
+            )
+        } else {
+            audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS).toList()
         }
+        val wireless = outputs.firstOrNull {
+            it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
+                (Build.VERSION.SDK_INT >= 31 && (it.type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
+                    it.type == AudioDeviceInfo.TYPE_BLE_SPEAKER))
+        }
+        if (wireless != null) {
+            val name = wireless.productName?.toString()?.trim().orEmpty().ifEmpty { "Bluetooth" }
+            return EqDevice("bt:$name", name)
+        }
+        val wired = outputs.any {
+            it.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
+                it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+                it.type == AudioDeviceInfo.TYPE_USB_HEADSET ||
+                it.type == AudioDeviceInfo.TYPE_USB_DEVICE
+        }
+        return if (wired) EqDevice("fone", "Fone com fio") else SPEAKER
     }
 }
 
@@ -40,7 +150,9 @@ private fun SharedPreferences.bands(key: String, size: Int): List<Int>? =
     getString(key, null)?.split(",")?.mapNotNull { it.toIntOrNull() }
         ?.takeIf { it.size == size }?.map { it.coerceIn(-12, 12) }
 
-internal fun loadEqSettings(prefs: SharedPreferences): EqSettings {
+/** O ajuste geral, incluindo o que veio das versoes anteriores. */
+private fun loadEqSettings(prefs: SharedPreferences): EqSettings {
+    prefs.getString("eqGeral", null)?.let { return EqSettings.decode(it) }
     val saved = prefs.bands("eqBandas10", 10)
     if (saved != null) {
         return EqSettings(
@@ -62,16 +174,14 @@ internal fun loadEqSettings(prefs: SharedPreferences): EqSettings {
     return EqSettings(preset = EQ_CUSTOM, bands = converted, custom = converted)
 }
 
-internal fun SharedPreferences.Editor.putEqSettings(eq: EqSettings): SharedPreferences.Editor =
-    putBoolean("eqLigado", eq.on)
-        .putString("eqPreset", eq.preset)
-        .putString("eqBandas10", eq.bands.joinToString(","))
-        .putString("eqPersonal", eq.custom.joinToString(","))
-        .putInt("eqGraves", eq.bass)
-        .putInt("eqAberto", eq.wide)
+/** Volume da faixa que um reprodutor esta tocando, em dB. */
+internal class TrackGain {
+    @Volatile
+    var db = 0f
+}
 
 @UnstableApi
-private class EqProcessor : BaseAudioProcessor() {
+private class EqProcessor(private val gain: TrackGain) : BaseAudioProcessor() {
     private var chain: EqChain? = null
     private var scratch = ShortArray(0)
 
@@ -85,6 +195,7 @@ private class EqProcessor : BaseAudioProcessor() {
         val output = replaceOutputBuffer(size)
         val eq = chain
         eq?.setTarget(Eq.params)
+        eq?.setLevel(gain.db)
         if (eq == null || eq.bypass) {
             output.put(inputBuffer)
         } else {
@@ -103,6 +214,7 @@ private class EqProcessor : BaseAudioProcessor() {
         chain = if (inputAudioFormat.sampleRate > 0 && inputAudioFormat.channelCount > 0) {
             EqChain(inputAudioFormat.sampleRate, inputAudioFormat.channelCount).also {
                 it.setTarget(Eq.params)
+                it.setLevel(gain.db)
                 it.reset()
             }
         } else null
@@ -111,7 +223,7 @@ private class EqProcessor : BaseAudioProcessor() {
 
 /** Reprodutor com o equalizador no meio do caminho do audio. */
 @UnstableApi
-internal class EqRenderersFactory(context: Context) : DefaultRenderersFactory(context) {
+internal class EqRenderersFactory(context: Context, private val gain: TrackGain) : DefaultRenderersFactory(context) {
     override fun buildAudioSink(
         context: Context,
         enableFloatOutput: Boolean,
@@ -119,6 +231,6 @@ internal class EqRenderersFactory(context: Context) : DefaultRenderersFactory(co
     ): AudioSink = DefaultAudioSink.Builder(context)
         .setEnableFloatOutput(enableFloatOutput)
         .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
-        .setAudioProcessors(arrayOf<AudioProcessor>(EqProcessor()))
+        .setAudioProcessors(arrayOf<AudioProcessor>(EqProcessor(gain)))
         .build()
 }

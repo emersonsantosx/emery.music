@@ -307,7 +307,6 @@ internal class AppConfig {
     var photos by mutableStateOf(true)
     var lyrics by mutableStateOf(true)
     var contrast by mutableStateOf(false)
-    var eq by mutableStateOf(EqSettings())
     var crossfadeSeconds by mutableIntStateOf(0)
     var timerMinutes by mutableIntStateOf(0)
     var timerEndOfSong by mutableStateOf(false)
@@ -642,8 +641,7 @@ internal fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
             photos = prefs.getBoolean("fotosFundo", true)
             lyrics = prefs.getBoolean("letras", true)
             contrast = prefs.getBoolean("contrasteLetra", false)
-            eq = loadEqSettings(prefs)
-            Eq.apply(eq)
+            Eq.init(context)
             // O padrao antigo (5 s) ficava gravado em qualquer ajuste,
             // entao e desligado uma unica vez. Quem quiser religa.
             if (!prefs.getBoolean("crossfade-desligado-v1", false)) {
@@ -669,7 +667,6 @@ internal fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
             .putBoolean("fotosFundo", config.photos)
             .putBoolean("letras", config.lyrics)
             .putBoolean("contrasteLetra", config.contrast)
-            .putEqSettings(config.eq)
             .putInt("crossfade-segundos", config.crossfadeSeconds.coerceIn(0, 10))
             .putInt("timer-minutos", config.timerMinutes)
             .putBoolean("timer-fim-musica", config.timerEndOfSong)
@@ -2338,8 +2335,6 @@ internal fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                     listState = detailScrollState?.list ?: fallbackScrollState
                 )
                 detail is Detail.Equalizer -> EqualizerScreen(
-                    config = config,
-                    onChanged = { saveConfig() },
                     onBack = { popDetail() },
                     listState = detailScrollState?.list ?: fallbackScrollState
                 )

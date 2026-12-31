@@ -461,6 +461,8 @@ class PlaybackService : MediaSessionService() {
     private fun queueSignature(player: Player, includeRepeat: Boolean): Int =
         queueVersion * 31 + if (includeRepeat) player.repeatMode else 0
 
+    private val trackGains = HashMap<ExoPlayer, TrackGain>()
+
     private fun crossfadeSeconds(): Int =
         (prefs?.getInt("crossfade-segundos", 0) ?: 0).coerceIn(0, 10)
 
@@ -851,8 +853,29 @@ class PlaybackService : MediaSessionService() {
         scheduleMonitor((remaining - fadeMs).coerceIn(40, 500))
     }
 
-    private fun buildPlayer(handleAudioFocus: Boolean): ExoPlayer =
-        ExoPlayer.Builder(this, EqRenderersFactory(this))
+    /** Acerta o volume da faixa atual e ja mede a que vem depois. */
+    private fun levelTrack(player: ExoPlayer) {
+        val gain = trackGains[player] ?: return
+        val item = player.currentMediaItem
+        if (!Eq.level || item == null) {
+            gain.db = 0f
+            return
+        }
+        gain.db = LevelStore.cached(this, item.mediaId)?.let { levelGainDb(it) } ?: 0f
+        val next = player.nextMediaItemIndex
+        listOfNotNull(
+            item,
+            if (next != C.INDEX_UNSET) player.getMediaItemAt(next) else null
+        ).forEach { track ->
+            val uri = track.localConfiguration?.uri ?: return@forEach
+            LevelStore.measure(this, track.mediaId, uri) {
+                handler.post { trackGains.keys.toList().forEach { levelTrack(it) } }
+            }
+        }
+    }
+
+    private fun buildPlayer(handleAudioFocus: Boolean, gain: TrackGain): ExoPlayer =
+        ExoPlayer.Builder(this, EqRenderersFactory(this, gain))
             .setAudioAttributes(audioAttributes, handleAudioFocus)
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_LOCAL)
@@ -861,6 +884,9 @@ class PlaybackService : MediaSessionService() {
     private fun playerListener(player: ExoPlayer): Player.Listener =
         object : Player.Listener {
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                // Antes do filtro: o reserva do crossfade tambem
+                // precisa entrar no volume certo.
+                levelTrack(player)
                 if (player !== activePlayer) return
                 handler.removeCallbacks(clearErrorsRunnable)
                 armErrorSignature = null
@@ -1043,9 +1069,14 @@ class PlaybackService : MediaSessionService() {
         prefs = getSharedPreferences("emery", Context.MODE_PRIVATE)
         // O equalizador fica dentro do audio dos dois reprodutores,
         // entao o timbre nao muda na troca do crossfade.
-        Eq.load(this)
-        val first = buildPlayer(handleAudioFocus = true)
-        val second = buildPlayer(handleAudioFocus = false)
+        Eq.init(this)
+        val firstGain = TrackGain()
+        val secondGain = TrackGain()
+        val first = buildPlayer(handleAudioFocus = true, gain = firstGain)
+        val second = buildPlayer(handleAudioFocus = false, gain = secondGain)
+        trackGains[first] = firstGain
+        trackGains[second] = secondGain
+        Eq.levelListener = { trackGains.keys.toList().forEach { levelTrack(it) } }
         activePlayer = first
         standbyPlayer = second
         first.addListener(playerListener(first))
@@ -1156,6 +1187,8 @@ class PlaybackService : MediaSessionService() {
         standbyPlayer?.release()
         activePlayer = null
         standbyPlayer = null
+        Eq.levelListener = null
+        trackGains.clear()
         super.onDestroy()
     }
 }

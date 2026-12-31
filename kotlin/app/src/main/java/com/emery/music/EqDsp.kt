@@ -40,14 +40,38 @@ internal val EQ_PRESETS: List<Pair<String, List<Int>>> = listOf(
 
 internal const val EQ_CUSTOM = "Personalizado"
 
-/** O que a tela guarda. [bass] e [wide] vao de 0 a 100. */
+internal val SURROUND_MODES = listOf("Desligado", "Estúdio", "Clube", "Show", "Arena")
+
+internal data class ReverbPreset(val name: String, val mix: Int, val size: Int, val damp: Int, val pre: Int)
+
+internal val REVERB_PRESETS = listOf(
+    ReverbPreset("Desligado", 0, 50, 50, 0),
+    ReverbPreset("Sala pequena", 18, 30, 60, 5),
+    ReverbPreset("Sala grande", 22, 60, 50, 15),
+    ReverbPreset("Salão", 28, 78, 40, 25),
+    ReverbPreset("Igreja", 34, 94, 30, 45)
+)
+
+/**
+ * O que a tela guarda para um aparelho. Percentuais de 0 a 100,
+ * [reverbPre] em milissegundos e [balance] de -100 (esquerda) a 100.
+ */
 internal data class EqSettings(
     val on: Boolean = true,
     val preset: String = "Plano",
     val bands: List<Int> = EQ_FLAT_BANDS,
     val custom: List<Int> = EQ_FLAT_BANDS,
     val bass: Int = 0,
-    val wide: Int = 0
+    val wide: Int = 0,
+    val surround: Int = 0,
+    val surroundAmount: Int = 60,
+    val reverbPreset: String = "Desligado",
+    val reverbMix: Int = 0,
+    val reverbSize: Int = 50,
+    val reverbDamp: Int = 50,
+    val reverbPre: Int = 0,
+    val balance: Int = 0,
+    val mono: Boolean = false
 ) {
     fun withPreset(name: String): EqSettings = copy(
         on = true,
@@ -61,11 +85,67 @@ internal data class EqSettings(
         return copy(on = true, preset = EQ_CUSTOM, bands = next, custom = next)
     }
 
+    fun withReverb(preset: ReverbPreset): EqSettings = copy(
+        on = true, reverbPreset = preset.name, reverbMix = preset.mix,
+        reverbSize = preset.size, reverbDamp = preset.damp, reverbPre = preset.pre
+    )
+
     fun toParams(): EqParams = if (!on) EqParams.FLAT else EqParams(
         gains = bands.map { it.toFloat() },
         bass = bass / 100f,
-        wide = wide / 100f
+        wide = wide / 100f,
+        // Efeito desligado zera os controles dele, para o som plano
+        // passar sem ser tocado.
+        surround = if (surroundAmount > 0) surround else 0,
+        amount = if (surround > 0) surroundAmount / 100f else 0f,
+        reverbMix = reverbMix / 100f,
+        reverbSize = if (reverbMix > 0) reverbSize / 100f else 0f,
+        reverbDamp = if (reverbMix > 0) reverbDamp / 100f else 0f,
+        reverbPre = if (reverbMix > 0) reverbPre else 0,
+        balance = balance / 100f,
+        mono = mono
     )
+
+    fun encode(): String = listOf(
+        "on" to if (on) 1 else 0, "preset" to preset,
+        "bands" to bands.joinToString(","), "custom" to custom.joinToString(","),
+        "bass" to bass, "wide" to wide, "sur" to surround, "surq" to surroundAmount,
+        "rev" to reverbPreset, "revm" to reverbMix, "revs" to reverbSize,
+        "revd" to reverbDamp, "revp" to reverbPre, "bal" to balance,
+        "mono" to if (mono) 1 else 0
+    ).joinToString(";") { "${it.first}=${it.second}" }
+
+    companion object {
+        fun decode(text: String): EqSettings {
+            val map = text.split(";").mapNotNull {
+                val at = it.indexOf('=')
+                if (at < 0) null else it.substring(0, at) to it.substring(at + 1)
+            }.toMap()
+            val base = EqSettings()
+            fun int(key: String, range: IntRange, fallback: Int) =
+                map[key]?.toIntOrNull()?.coerceIn(range.first, range.last) ?: fallback
+            fun list(key: String) = map[key]?.split(",")?.mapNotNull { it.toIntOrNull() }
+                ?.takeIf { it.size == EQ_FREQUENCIES.size }?.map { it.coerceIn(-12, 12) }
+                ?: EQ_FLAT_BANDS
+            return EqSettings(
+                on = int("on", 0..1, 1) == 1,
+                preset = map["preset"] ?: base.preset,
+                bands = list("bands"),
+                custom = list("custom"),
+                bass = int("bass", 0..100, 0),
+                wide = int("wide", 0..100, 0),
+                surround = int("sur", 0..SURROUND_MODES.lastIndex, 0),
+                surroundAmount = int("surq", 0..100, base.surroundAmount),
+                reverbPreset = map["rev"] ?: base.reverbPreset,
+                reverbMix = int("revm", 0..100, 0),
+                reverbSize = int("revs", 0..100, base.reverbSize),
+                reverbDamp = int("revd", 0..100, base.reverbDamp),
+                reverbPre = int("revp", 0..150, 0),
+                balance = int("bal", -100..100, 0),
+                mono = int("mono", 0..1, 0) == 1
+            )
+        }
+    }
 }
 
 /** Converte as 5 bandas do equalizador antigo nas 10 novas. */
@@ -88,9 +168,21 @@ internal fun eqFromFiveBands(old: List<Int>): List<Int> {
 }
 
 /** O que o processador de audio aplica. */
-internal data class EqParams(val gains: List<Float>, val bass: Float, val wide: Float) {
+internal data class EqParams(
+    val gains: List<Float> = List(10) { 0f },
+    val bass: Float = 0f,
+    val wide: Float = 0f,
+    val surround: Int = 0,
+    val amount: Float = 0f,
+    val reverbMix: Float = 0f,
+    val reverbSize: Float = 0f,
+    val reverbDamp: Float = 0f,
+    val reverbPre: Int = 0,
+    val balance: Float = 0f,
+    val mono: Boolean = false
+) {
     companion object {
-        val FLAT = EqParams(List(10) { 0f }, 0f, 0f)
+        val FLAT = EqParams()
     }
 }
 
@@ -152,11 +244,16 @@ internal class Biquad(
 
 /**
  * Processa PCM de 16 bits intercalado. Mudancas de ajuste entram em
- * passos curtos para nao estalar enquanto o dedo arrasta a banda.
+ * passos curtos para nao estalar enquanto o dedo arrasta um controle.
+ * A ordem e: volume da faixa e folga, bandas e graves, som aberto,
+ * surround, reverberacao, balanco e limitador.
  */
 internal class EqChain(private val rate: Int, private val channels: Int) {
     private var target = EqParams.FLAT
     private var current = EqParams.FLAT
+    private var targetLevel = 0f
+    private var level = 0f
+    private var levelGain = 1.0
     private var filters: List<Biquad> = emptyList()
     private var states = Array(0) { Array(channels) { DoubleArray(2) } }
     private var preamp = 1.0
@@ -165,19 +262,28 @@ internal class EqChain(private val rate: Int, private val channels: Int) {
     private val sideFilter = Biquad.highPass(min(200.0, rate * 0.4), rate)
     private val sideState = DoubleArray(2)
     private val frame = DoubleArray(channels)
+    private val pair = DoubleArray(2)
+    private var surround: Surround? = null
+    private var reverb: Reverb? = null
 
-    val bypass: Boolean get() = current == EqParams.FLAT && target == EqParams.FLAT
+    val bypass: Boolean
+        get() = current == EqParams.FLAT && target == EqParams.FLAT &&
+            level == 0f && targetLevel == 0f
 
     fun setTarget(params: EqParams) {
         target = params
     }
 
+    /** Ajuste de volume da faixa que esta tocando, em dB. */
+    fun setLevel(db: Float) {
+        targetLevel = db
+    }
+
     /** Comeco de faixa ou salto: ja entra no ajuste final, sem resto do som anterior. */
     fun reset() {
         current = target
-        states.forEach { band -> band.forEach { it.fill(0.0) } }
-        sideState.fill(0.0)
-        limiterGain = 1.0
+        level = targetLevel
+        clear()
         rebuild()
     }
 
@@ -192,22 +298,39 @@ internal class EqChain(private val rate: Int, private val channels: Int) {
         }
     }
 
+    private fun clear() {
+        states.forEach { band -> band.forEach { it.fill(0.0) } }
+        sideState.fill(0.0)
+        limiterGain = 1.0
+        surround?.clear()
+        reverb?.clear()
+    }
+
+    private fun near(from: Float, to: Float, max: Float) =
+        if (abs(to - from) <= max) to else from + if (to > from) max else -max
+
     private fun step() {
-        if (current == target) return
-        fun near(from: Float, to: Float, max: Float) =
-            if (abs(to - from) <= max) to else from + if (to > from) max else -max
+        if (current == target && level == targetLevel) return
+        level = near(level, targetLevel, 0.75f)
+        // Para trocar de modo de surround, primeiro abaixa o efeito
+        // ate zero, troca, e sobe de novo.
+        val switching = current.surround != target.surround && current.amount > 0f
+        val mode = if (switching) current.surround else target.surround
         current = EqParams(
             gains = current.gains.indices.map { near(current.gains[it], target.gains[it], 0.75f) },
             bass = near(current.bass, target.bass, 0.06f),
-            wide = near(current.wide, target.wide, 0.06f)
+            wide = near(current.wide, target.wide, 0.06f),
+            surround = mode,
+            amount = near(current.amount, if (switching) 0f else target.amount, 0.06f),
+            reverbMix = near(current.reverbMix, target.reverbMix, 0.03f),
+            reverbSize = target.reverbSize,
+            reverbDamp = target.reverbDamp,
+            reverbPre = target.reverbPre,
+            balance = near(current.balance, target.balance, 0.08f),
+            mono = target.mono
         )
         rebuild()
-        // Voltou ao plano: limpa a memoria dos filtros.
-        if (bypass) {
-            states.forEach { band -> band.forEach { it.fill(0.0) } }
-            sideState.fill(0.0)
-            limiterGain = 1.0
-        }
+        if (bypass) clear()
     }
 
     private fun rebuild() {
@@ -223,10 +346,26 @@ internal class EqChain(private val rate: Int, private val channels: Int) {
         if (states.size != list.size) {
             states = Array(list.size) { Array(channels) { DoubleArray(2) } }
         }
+        if (current.surround > 0 && channels == 2) {
+            val effect = surround ?: Surround(rate).also { surround = it }
+            effect.configure(current.surround, current.amount.toDouble())
+        } else {
+            surround = null
+        }
+        if (current.reverbMix > 0f && channels <= 2) {
+            val effect = reverb ?: Reverb(rate).also { reverb = it }
+            effect.configure(
+                current.reverbMix.toDouble(), current.reverbSize.toDouble(),
+                current.reverbDamp.toDouble(), current.reverbPre
+            )
+        } else {
+            reverb = null
+        }
         // Folga automatica: abaixa o volume geral na medida do maior
         // reforco da curva, para nao estourar.
         val peak = responsePeakDb(list)
-        preamp = 10.0.pow(-(max(0.0, peak) * 0.75 + current.wide * 1.5) / 20)
+        preamp = 10.0.pow(-(max(0.0, peak) * 0.75 + current.wide * 1.5 + current.amount * 2.0) / 20)
+        levelGain = 10.0.pow(level / 20.0)
     }
 
     private fun responsePeakDb(list: List<Biquad>): Double {
@@ -243,10 +382,14 @@ internal class EqChain(private val rate: Int, private val channels: Int) {
     }
 
     private fun processBlock(samples: ShortArray, start: Int, end: Int) {
-        val sideGain = current.wide * 0.7
+        val wideGain = current.wide * 0.7
+        val gain = preamp * levelGain
+        val balance = current.balance.toDouble()
+        val leftGain = if (balance > 0) 1 - balance else 1.0
+        val rightGain = if (balance < 0) 1 + balance else 1.0
         var i = start
         while (i + channels <= end) {
-            for (ch in 0 until channels) frame[ch] = samples[i + ch] * preamp
+            for (ch in 0 until channels) frame[ch] = samples[i + ch] * gain
             for (f in filters.indices) {
                 val q = filters[f]
                 val bandState = states[f]
@@ -266,9 +409,23 @@ internal class EqChain(private val rate: Int, private val channels: Int) {
                 val high = sideFilter.b0 * side + sideState[0]
                 sideState[0] = sideFilter.b1 * side - sideFilter.a1 * high + sideState[1]
                 sideState[1] = sideFilter.b2 * side - sideFilter.a2 * high
-                side += high * sideGain
-                frame[0] = mid + side
-                frame[1] = mid - side
+                side += high * wideGain
+                pair[0] = mid + side
+                pair[1] = mid - side
+                surround?.process(pair)
+                reverb?.process(pair)
+                if (current.mono) {
+                    val mono = (pair[0] + pair[1]) / 2
+                    pair[0] = mono
+                    pair[1] = mono
+                }
+                frame[0] = pair[0] * leftGain
+                frame[1] = pair[1] * rightGain
+            } else if (channels == 1) {
+                pair[0] = frame[0]
+                pair[1] = frame[0]
+                reverb?.process(pair)
+                frame[0] = (pair[0] + pair[1]) / 2
             }
             var peak = 0.0
             for (ch in 0 until channels) peak = max(peak, abs(frame[ch]))
