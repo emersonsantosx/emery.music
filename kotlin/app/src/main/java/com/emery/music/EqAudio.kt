@@ -144,6 +144,19 @@ internal object Eq {
         }
     }
 
+    /** O ajuste geral, mesmo que ainda esteja no formato antigo. */
+    fun generalEncoded(context: Context): String =
+        loadEqSettings(context.getSharedPreferences("emery", Context.MODE_PRIVATE)).encode()
+
+    /** Rele tudo depois de restaurar uma copia. */
+    fun reload() {
+        val stored = prefs ?: return
+        perDevice = stored.getBoolean("eqPorAparelho", true)
+        level = stored.getBoolean("eqNivelar", false)
+        load()
+        levelListener?.invoke()
+    }
+
     /** Predefinicoes vindas de uma copia de seguranca. */
     fun restorePresets(incoming: List<Pair<String, EqSettings>>) {
         saved = mergePresets(saved, incoming)

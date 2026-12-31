@@ -145,4 +145,17 @@ class EqDspTest {
         assertEquals(10, merged[0].second.bass)
         assertEquals(5, merged[1].second.wide)
     }
+
+    @Test fun copiaLevaSoAjustesConhecidosEDoTipoCerto() {
+        val kept = backupSettings(
+            mapOf(
+                "tema" to "claro", "letras" to false, "crossfade-segundos" to 4,
+                "eqAparelho:fone" to "on=1", "pasta" to "content://x",
+                "retomar-fila" to "1,2", "fotosFundo" to "sim"
+            )
+        )
+        assertEquals(
+            setOf("tema", "letras", "crossfade-segundos", "eqAparelho:fone"), kept.keys
+        )
+    }
 }

@@ -636,32 +636,32 @@ internal fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
         }
     }
 
-    val config = remember {
-        AppConfig().apply {
-            theme = prefs.getString("tema", "escuro") ?: "escuro"
-            playerTheme = prefs.getString("tema-reprodutor", "moderno") ?: "moderno"
-            photos = prefs.getBoolean("fotosFundo", true)
-            lyrics = prefs.getBoolean("letras", true)
-            contrast = prefs.getBoolean("contrasteLetra", false)
-            Eq.init(context)
-            // O padrao antigo (5 s) ficava gravado em qualquer ajuste,
-            // entao e desligado uma unica vez. Quem quiser religa.
-            if (!prefs.getBoolean("crossfade-desligado-v1", false)) {
-                val migration = prefs.edit().putBoolean("crossfade-desligado-v1", true)
-                if (prefs.getInt("crossfade-segundos", 5) == 5) {
-                    migration.putInt("crossfade-segundos", 0)
-                }
-                migration.apply()
+    // Tambem usado depois de restaurar uma copia.
+    fun AppConfig.readPrefs() {
+        theme = prefs.getString("tema", "escuro") ?: "escuro"
+        playerTheme = prefs.getString("tema-reprodutor", "moderno") ?: "moderno"
+        photos = prefs.getBoolean("fotosFundo", true)
+        lyrics = prefs.getBoolean("letras", true)
+        contrast = prefs.getBoolean("contrasteLetra", false)
+        Eq.init(context)
+        // O padrao antigo (5 s) ficava gravado em qualquer ajuste,
+        // entao e desligado uma unica vez. Quem quiser religa.
+        if (!prefs.getBoolean("crossfade-desligado-v1", false)) {
+            val migration = prefs.edit().putBoolean("crossfade-desligado-v1", true)
+            if (prefs.getInt("crossfade-segundos", 5) == 5) {
+                migration.putInt("crossfade-segundos", 0)
             }
-            crossfadeSeconds = prefs.getInt("crossfade-segundos", 0).coerceIn(0, 10)
-            timerMinutes = prefs.getInt("timer-minutos", 0)
-            timerEndOfSong = prefs.getBoolean("timer-fim-musica", false)
-            timerEndsAt = prefs.getLong("timer-termina-em", 0)
-            lyricSources = Lyrics.loadConfig(prefs.getString("fontes-letra-v1", null))
-            carKeepAwake = prefs.getBoolean("carro-tela-acesa", true)
-            carBluetoothAuto = prefs.getBoolean("carro-bluetooth", false)
+            migration.apply()
         }
+        crossfadeSeconds = prefs.getInt("crossfade-segundos", 0).coerceIn(0, 10)
+        timerMinutes = prefs.getInt("timer-minutos", 0)
+        timerEndOfSong = prefs.getBoolean("timer-fim-musica", false)
+        timerEndsAt = prefs.getLong("timer-termina-em", 0)
+        lyricSources = Lyrics.loadConfig(prefs.getString("fontes-letra-v1", null))
+        carKeepAwake = prefs.getBoolean("carro-tela-acesa", true)
+        carBluetoothAuto = prefs.getBoolean("carro-bluetooth", false)
     }
+    val config = remember { AppConfig().apply { readPrefs() } }
     fun saveConfig() {
         prefs.edit()
             .putString("tema", config.theme)
@@ -794,7 +794,10 @@ internal fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                 })
             },
             lyricOffsets = LyricOffsets.all(context),
-            eqPresets = Eq.saved.map { (name, eq) -> name to eq.encode() }
+            eqPresets = Eq.saved.map { (name, eq) -> name to eq.encode() },
+            settings = backupSettings(
+                mapOf<String, Any?>("eqGeral" to Eq.generalEncoded(context)) + prefs.all
+            )
         )
         scope.launch {
             val saved = withContext(Dispatchers.IO) {
@@ -850,6 +853,33 @@ internal fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
             saveFavoriteDates()
             LyricOffsets.merge(context, data.lyricOffsets)
             Eq.restorePresets(data.eqPresets.map { (name, eq) -> name to EqSettings.decode(eq) })
+            if (data.settings.isNotEmpty()) {
+                val editor = prefs.edit()
+                data.settings.forEach { (key, value) ->
+                    when (value) {
+                        is Boolean -> editor.putBoolean(key, value)
+                        is Int -> editor.putInt(key, value)
+                        is String -> editor.putString(key, value)
+                    }
+                }
+                // Num aparelho novo a permissao do Bluetooth ainda
+                // nao foi dada: a opcao volta desligada.
+                if (Build.VERSION.SDK_INT >= 31 &&
+                    androidx.core.content.ContextCompat.checkSelfPermission(
+                        context, Manifest.permission.BLUETOOTH_CONNECT
+                    ) != android.content.pm.PackageManager.PERMISSION_GRANTED
+                ) {
+                    editor.putBoolean("carro-bluetooth", false)
+                }
+                editor.apply()
+                config.readPrefs()
+                Eq.reload()
+                songSort = prefs.getString("ordem-musicas", songSort) ?: songSort
+                albumSort = prefs.getString("ordem-albuns", albumSort) ?: albumSort
+                artistSort = prefs.getString("ordem-artistas", artistSort) ?: artistSort
+                favoriteSort = prefs.getString("ordem-favoritas", favoriteSort) ?: favoriteSort
+                genreSort = prefs.getString("ordem-genero", genreSort) ?: genreSort
+            }
             if (playlistsParseFailed) {
                 notice = "Favoritas restauradas. As playlists guardadas estão com erro."
             } else {
@@ -3058,6 +3088,14 @@ internal fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                     onAlbum = albumAction,
                     onArtist = artistAction,
                     onShare = shareAction,
+                    onCarMode = if (playerOpen && optSong.id == pb.currentId) ({
+                        optionsSong = null
+                        returnToPlayerAfterCar = true
+                        playerOpen = false
+                        lyricsOpen = false
+                        playerDrag = 0f
+                        carOpen = true
+                    }) else null,
                     onLyricSync = if (optSong.id == pb.currentId && config.lyrics) ({
                         optionsSong = null
                         syncSong = optSong

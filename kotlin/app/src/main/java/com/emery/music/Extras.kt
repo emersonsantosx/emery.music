@@ -145,7 +145,7 @@ internal fun loadQueueItems(context: Context): List<MediaItem> {
     }
 }
 
-// Copia de seguranca de playlists, favoritas e ajustes de letra.
+// Copia de seguranca de playlists, favoritas, letras e ajustes.
 // As musicas sao reconhecidas pela chave titulo/artista/album,
 // entao a copia vale em outro aparelho.
 
@@ -155,7 +155,9 @@ internal data class BackupData(
     val playlists: List<UserPlaylist>,
     val lyricOffsets: Map<String, Long>,
     // Nome e ajuste codificado. Copia antiga nao tem.
-    val eqPresets: List<Pair<String, String>> = emptyList()
+    val eqPresets: List<Pair<String, String>> = emptyList(),
+    // Aparencia, reproducao, letras e o som de cada aparelho.
+    val settings: Map<String, Any> = emptyMap()
 )
 
 internal fun encodeBackup(data: BackupData): String {
@@ -175,6 +177,8 @@ internal fun encodeBackup(data: BackupData): String {
     data.eqPresets.forEach { (name, eq) ->
         presets.put(JSONObject().put("nome", name).put("ajuste", eq))
     }
+    val settings = JSONObject()
+    data.settings.forEach { (key, value) -> settings.put(key, value) }
     return JSONObject()
         .put("app", "e.music")
         .put("versao", 1)
@@ -183,6 +187,7 @@ internal fun encodeBackup(data: BackupData): String {
         .put("playlists", playlists)
         .put("letra-ajustes", offsets)
         .put("predefinicoes-eq", presets)
+        .put("ajustes", settings)
         .toString()
 }
 
@@ -215,7 +220,10 @@ internal fun decodeBackup(text: String): BackupData? = try {
                 val o = array.optJSONObject(i) ?: return@mapNotNull null
                 o.optString("nome") to o.optString("ajuste")
             }
-        } ?: emptyList()
+        } ?: emptyList(),
+        settings = root.optJSONObject("ajustes")?.let { obj ->
+            backupSettings(obj.keys().asSequence().associateWith { obj.opt(it) })
+        } ?: emptyMap()
     )
 } catch (_: Exception) { null }
 

@@ -340,9 +340,7 @@ internal fun SettingsScreen(
                         modifier = Modifier.padding(start = 52.dp, top = 10.dp)
                     )
                 }
-            }
-
-            SettingsGroup("Reprodução") {
+                SettingsDivider()
                 // Nome honesto: o interruptor manda no reprodutor
                 // e no modo carro. Grade de artistas, busca e
                 // pagina do artista continuam mostrando a foto.
@@ -356,7 +354,9 @@ internal fun SettingsScreen(
                     fontFamily = EmeryFont,
                     modifier = Modifier.padding(start = 68.dp, end = 16.dp, top = 2.dp, bottom = 14.dp)
                 )
-                SettingsDivider()
+            }
+
+            SettingsGroup("Reprodução") {
                 SettingsRow(
                     Color(0xFF8A3B54), LineIcons.equalizer, "Equalizador",
                     if (Eq.settings.on) Eq.presetName else "Desligado"
@@ -416,10 +416,7 @@ internal fun SettingsScreen(
                             )
                         }
                         Text(
-                            "Mistura o fim de uma música com o começo da próxima. " +
-                                "Zero desliga e a troca volta a ser direta. " +
-                                "Pausar no meio da mistura congela as duas músicas; " +
-                                "retomar continua a mistura de onde parou.",
+                            "Mistura o fim de uma música com o começo da próxima. Zero desliga.",
                             color = c.muted, fontSize = 13.sp, lineHeight = 18.sp,
                             fontFamily = EmeryFont, modifier = Modifier.padding(top = 4.dp)
                         )
@@ -497,13 +494,7 @@ internal fun SettingsScreen(
                         }
                     }
                     Text(
-                        "O timer conta só o tempo tocando: pausar, ligação ou " +
-                            "carregamento congelam a contagem. No fim desta música, " +
-                            "vale a música mais alta no momento de ligar: durante o " +
-                            "crossfade, se for a que está saindo, pausa quando ela " +
-                            "termina; se for a que está entrando, pausa no fim dela. " +
-                            "Se a mistura for interrompida por pulo, busca, ligação " +
-                            "ou carregamento, o timer passa para a música que ficou tocando.",
+                        "Conta só o tempo tocando: pausas e ligações não contam.",
                         color = c.muted, fontSize = 13.sp, lineHeight = 18.sp,
                         fontFamily = EmeryFont,
                         modifier = Modifier.padding(start = 16.dp, top = 4.dp, end = 16.dp, bottom = 14.dp)
@@ -520,7 +511,7 @@ internal fun SettingsScreen(
                 }
                 SettingsDivider()
                 SettingsSwitch(
-                    Color(0xFF3E6B8A), LineIcons.timer,
+                    Color(0xFF3E6B8A), LineIcons.sun,
                     "Tela sempre acesa", config.carKeepAwake
                 ) {
                     config.carKeepAwake = it; onChanged()
@@ -589,76 +580,65 @@ internal fun SettingsScreen(
                 SettingsRow(Color(0xFF5B4A8A), LineIcons.queueAdd, "Restaurar cópia", "") { onRestore() }
             }
 
-            SettingsGroup("Permissões") {
-                // Estado real de cada permissao, conferido ao
-                // voltar das configuracoes do Android. Tocar
-                // abre a pagina do aplicativo la, que e onde a
-                // permissao negada pode ser concedida de novo.
-                var permissionTick by remember { mutableIntStateOf(0) }
-                DisposableEffect(context) {
-                    val activity = context as? ComponentActivity
-                    val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
-                        if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
-                            permissionTick += 1
-                        }
+            // Estado real de cada permissao, conferido ao voltar das
+            // configuracoes do Android. O grupo so aparece quando
+            // falta alguma que o aplicativo esta precisando.
+            var permissionTick by remember { mutableIntStateOf(0) }
+            DisposableEffect(context) {
+                val activity = context as? ComponentActivity
+                val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+                    if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                        permissionTick += 1
                     }
-                    activity?.lifecycle?.addObserver(observer)
-                    onDispose { activity?.lifecycle?.removeObserver(observer) }
                 }
-                fun granted(permission: String): Boolean =
-                    permissionTick.let {
-                        androidx.core.content.ContextCompat.checkSelfPermission(
-                            context, permission
-                        ) == PackageManager.PERMISSION_GRANTED
-                    }
-                fun openAppSettings() {
-                    try {
-                        context.startActivity(
-                            Intent(
-                                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                                Uri.fromParts("package", context.packageName, null)
-                            )
+                activity?.lifecycle?.addObserver(observer)
+                onDispose { activity?.lifecycle?.removeObserver(observer) }
+            }
+            fun granted(permission: String): Boolean =
+                permissionTick.let {
+                    androidx.core.content.ContextCompat.checkSelfPermission(
+                        context, permission
+                    ) == PackageManager.PERMISSION_GRANTED
+                }
+            fun openAppSettings() {
+                try {
+                    context.startActivity(
+                        Intent(
+                            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                            Uri.fromParts("package", context.packageName, null)
                         )
-                    } catch (_: Exception) {}
+                    )
+                } catch (_: Exception) {}
+            }
+            val audioPermission = if (Build.VERSION.SDK_INT >= 33) {
+                Manifest.permission.READ_MEDIA_AUDIO
+            } else {
+                Manifest.permission.READ_EXTERNAL_STORAGE
+            }
+            // Com uma pasta escolhida, a permissao geral nao faz falta.
+            val missingAudio = !usingFolder && !granted(audioPermission)
+            val missingNotifications = Build.VERSION.SDK_INT >= 33 &&
+                !granted(Manifest.permission.POST_NOTIFICATIONS)
+            val missingNearby = Build.VERSION.SDK_INT >= 31 && config.carBluetoothAuto &&
+                !granted(Manifest.permission.BLUETOOTH_CONNECT)
+            val missing = listOfNotNull(
+                if (missingAudio) Triple(Color(0xFF3E6B8A), LineIcons.music, "Músicas do aparelho") else null,
+                if (missingNotifications) Triple(Color(0xFF5B4A8A), LineIcons.timer, "Notificações") else null,
+                if (missingNearby) Triple(Color(0xFF2E6E5E), LineIcons.bluetooth, "Dispositivos próximos") else null
+            )
+            if (missing.isNotEmpty()) {
+                SettingsGroup("Permissões") {
+                    missing.forEachIndexed { index, (color, icon, name) ->
+                        if (index > 0) SettingsDivider()
+                        SettingsRow(color, icon, name, "Não permitida") { openAppSettings() }
+                    }
+                    Text(
+                        "Toque para permitir nas configurações do Android.",
+                        color = c.muted, fontSize = 13.sp, lineHeight = 18.sp,
+                        fontFamily = EmeryFont,
+                        modifier = Modifier.padding(start = 68.dp, end = 16.dp, top = 2.dp, bottom = 14.dp)
+                    )
                 }
-                val audioPermission = if (Build.VERSION.SDK_INT >= 33) {
-                    Manifest.permission.READ_MEDIA_AUDIO
-                } else {
-                    Manifest.permission.READ_EXTERNAL_STORAGE
-                }
-                SettingsRow(
-                    Color(0xFF3E6B8A), LineIcons.music, "Músicas do aparelho",
-                    if (granted(audioPermission)) "Permitida" else "Não permitida"
-                ) { openAppSettings() }
-                if (Build.VERSION.SDK_INT >= 33) {
-                    SettingsDivider()
-                    SettingsRow(
-                        Color(0xFF5B4A8A), LineIcons.timer, "Notificações",
-                        if (granted(Manifest.permission.POST_NOTIFICATIONS)) {
-                            "Permitida"
-                        } else {
-                            "Não permitida"
-                        }
-                    ) { openAppSettings() }
-                }
-                if (Build.VERSION.SDK_INT >= 31) {
-                    SettingsDivider()
-                    SettingsRow(
-                        Color(0xFF2E6E5E), LineIcons.bluetooth, "Dispositivos próximos",
-                        if (granted(Manifest.permission.BLUETOOTH_CONNECT)) {
-                            "Permitida"
-                        } else {
-                            "Não permitida"
-                        }
-                    ) { openAppSettings() }
-                }
-                Text(
-                    "Toque numa permissão para abrir as configurações do e. music " +
-                        "no Android, onde ela pode ser permitida ou retirada.",
-                    color = c.muted, fontSize = 13.sp, lineHeight = 18.sp,
-                    fontFamily = EmeryFont,
-                    modifier = Modifier.padding(start = 68.dp, end = 16.dp, top = 2.dp, bottom = 14.dp)
-                )
             }
 
             SettingsGroup("Sobre") {
