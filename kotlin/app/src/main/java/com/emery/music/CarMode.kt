@@ -94,6 +94,30 @@ import kotlinx.coroutines.withContext
  * para a proxima e para a direita volta direto para a anterior,
  * com capa e informacoes acompanhando o dedo.
  */
+/**
+ * Largura da fileira capa + informacoes no modo carro, por
+ * estado. Ocioso, sem controles e sem letra, usa a largura
+ * livre inteira e o titulo grande aparece sem corte. Com os
+ * controles visiveis, ou a fila aberta, encolhe para nao
+ * invadir a barra e os botoes da direita. Com a letra aberta
+ * e os controles ocultos, fica na coluna da esquerda, antes
+ * do painel da letra, que ocupa 49% da direita.
+ */
+internal fun carInfoRowWidthDp(
+    screenWidthDp: Float,
+    controlsVisible: Boolean,
+    lyricsOpen: Boolean,
+    queueOpen: Boolean
+): Float {
+    val content = screenWidthDp - 60f
+    val controls = minOf(screenWidthDp * 0.48f, 460f)
+    return when {
+        controlsVisible || queueOpen -> content - 36f - controls
+        lyricsOpen -> minOf(content, screenWidthDp * 0.51f - 30f)
+        else -> content
+    }
+}
+
 @Composable
 internal fun CarModeScreen(
     song: Song,
@@ -786,16 +810,25 @@ internal fun CarModeScreen(
 
         // Base: capa e informacoes a esquerda, sempre visiveis, e
         // o painel do moderno a direita, tempos acima da barra
-        // fina e transporte so com contorno.
-        Row(
+        // fina e transporte so com contorno. A largura das
+        // informacoes anima por estado: ocioso usa a tela livre
+        // e o titulo aparece inteiro, controles ou letra
+        // encolhem para a coluna da esquerda. Os controles ficam
+        // sobrepostos a direita, sem apertar ao desvanecer.
+        val infoRowWidth by animateDpAsState(
+            targetValue = carInfoRowWidthDp(
+                screenWidth.value, controlsVisible, lyricsOpen, queueOpen
+            ).dp,
+            animationSpec = tween(450), label = "carro-informacoes"
+        )
+        Box(
             modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()
                 .navigationBarsPadding()
-                .padding(start = 30.dp, end = 30.dp, bottom = 24.dp),
-            verticalAlignment = Alignment.Bottom,
-            horizontalArrangement = Arrangement.spacedBy(36.dp)
+                .padding(start = 30.dp, end = 30.dp, bottom = 24.dp)
         ) {
             Row(
-                modifier = Modifier.weight(1f)
+                modifier = Modifier.align(Alignment.BottomStart)
+                    .width(infoRowWidth)
                     .graphicsLayer {
                         translationX = metaOffset.value * density.density
                         translationY = (1f - controlsAlphaState.value) * 10f * density.density
@@ -861,7 +894,8 @@ internal fun CarModeScreen(
             }
 
             Column(
-                modifier = Modifier.width(minOf(screenWidth * 0.48f, 460.dp))
+                modifier = Modifier.align(Alignment.BottomEnd)
+                    .width(minOf(screenWidth * 0.48f, 460.dp))
                     .graphicsLayer {
                         alpha = controlsAlphaState.value
                         translationY = (1f - controlsAlphaState.value) * 16f
