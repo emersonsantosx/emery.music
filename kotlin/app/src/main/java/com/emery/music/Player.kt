@@ -832,16 +832,24 @@ internal fun PlayerScreen(
                     modifier = Modifier.size(44.dp).clip(CircleShape).tap(enabled = controlsVisible) { userTouched(); onQueue() },
                     contentAlignment = Alignment.Center
                 ) { LineIcon(LineIcons.listPlay, Color.White, Modifier.size(23.dp), 1.7f) }
-                Box(
-                    modifier = Modifier.size(44.dp).clip(CircleShape).tap(enabled = controlsVisible) { userTouched(); onFavorite() },
-                    contentAlignment = Alignment.Center
-                ) {
-                    LineIcon(
-                        if (favorite) LineIcons.heartFill else LineIcons.heart,
-                        if (favorite) Color(0xFFFF375F) else Color.White,
-                        Modifier.size(23.dp), 1.7f
-                    )
+                // Com a letra aberta o coracao sai, para o titulo ter
+                // espaco; ele continua nos tres pontinhos.
+                if (!lyricsOpen) {
+                    Box(
+                        modifier = Modifier.size(44.dp).clip(CircleShape).tap(enabled = controlsVisible) { userTouched(); onFavorite() },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        LineIcon(
+                            if (favorite) LineIcons.heartFill else LineIcons.heart,
+                            if (favorite) Color(0xFFFF375F) else Color.White,
+                            Modifier.size(23.dp), 1.7f
+                        )
+                    }
                 }
+                Box(
+                    modifier = Modifier.size(44.dp).clip(CircleShape).tap(enabled = controlsVisible) { userTouched(); onMore() },
+                    contentAlignment = Alignment.Center
+                ) { LineIcon(LineIcons.pointsH, Color.White, Modifier.size(20.dp), 1.7f) }
                 }
             }
 
