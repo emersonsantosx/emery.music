@@ -49,6 +49,8 @@ private val NOT_A_NAME = setOf(
     "soundtrack", "version", "ep", "digital", "us", "uk"
 )
 
+private val MIX_STYLES = setOf("club", "dub", "dance", "house", "radio", "main", "tropical", "vip")
+
 /** So letras e numeros de qualquer alfabeto, com espaco nas pontas. */
 internal fun matchWords(text: String): String =
     " " + normalize(text).replace(Regex("""['’]"""), "")
@@ -74,6 +76,14 @@ private fun readExtra(extra: String, guests: MutableList<String>, versions: Muta
         return
     }
     val words = matchWords(extra).trim().split(" ")
+    // "JENNIE Remix": quem remixa costuma cantar, e a letra muda.
+    if (words.size in 2..4 && (words.last() == "remix" || words.last() == "mix")) {
+        val name = words.dropLast(1)
+        if (name.none { word -> word in NOT_A_NAME || word in MIX_STYLES }) {
+            guests += extra.trim().replace(Regex("""\s+(remix|mix)$""", RegexOption.IGNORE_CASE), "")
+        }
+        return
+    }
     if (words.size in 2..5 && (words.last() == "version" || words.last() == "versao")) {
         val name = words.dropLast(1)
         if (name.none { word -> word in NOT_A_NAME || VERSION_MARKS.any { it.second.containsMatchIn(word) } }) {

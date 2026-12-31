@@ -1743,12 +1743,13 @@ object Lyrics {
     }
 
     private fun fetchLocked(context: Context, song: Song, key: String): LyricsResult {
+        // letra-v5: busca de novo as letras de remix e censuradas.
         // letra-v4: o cache antigo guarda letra da gravacao errada,
         // sem olhar feat nem versao.
         // letra-v3: o cache antigo guarda as palavras ja montadas
         // com espaco errado, "themo ney,ho ney", e precisa ser
         // descartado para a letra ser buscada e montada de novo.
-        val dir = CacheStore.dir(context, "letra-v4")
+        val dir = CacheStore.dir(context, "letra-v5")
         val file = File(dir, "$key.json")
         val prefs = context.getSharedPreferences("emery", Context.MODE_PRIVATE)
         val config = loadConfig(prefs.getString("fontes-letra-v1", null))
@@ -1802,10 +1803,14 @@ object Lyrics {
             val lines = result.lines
             if (!lines.isNullOrEmpty()) {
                 val done = LyricsResult(lines, state.source.id, result.credit)
-                if (result.exact) return keep(context, done, file, noneFile)
-                if (result.score > spareScore) {
+                // Palavrao em asterisco e versao censurada: vale
+                // procurar outra antes de ficar com ela.
+                val censored = lines.any { "**" in it.text }
+                if (result.exact && !censored) return keep(context, done, file, noneFile)
+                val score = result.score - if (censored) 30 else 0
+                if (score > spareScore) {
                     spare = done
-                    spareScore = result.score
+                    spareScore = score
                 }
             }
         }
