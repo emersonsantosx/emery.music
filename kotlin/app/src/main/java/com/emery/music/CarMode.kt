@@ -114,9 +114,6 @@ internal fun carInfoRowWidthDp(screenWidthDp: Float, lyricsOpen: Boolean): Float
     return if (lyricsOpen) minOf(content, screenWidthDp * 0.51f - 30f) else content
 }
 
-/** Quantas aberturas do modo carro ainda mostram o aviso dos gestos. */
-private const val CAR_HINT_TIMES = 3
-
 @Composable
 internal fun CarModeScreen(
     song: Song,
@@ -149,7 +146,6 @@ internal fun CarModeScreen(
     }
     var queueOpen by remember { mutableStateOf(false) }
     var controlsVisible by remember { mutableStateOf(true) }
-    var hintVisible by remember { mutableStateOf(false) }
     val screenActive by rememberScreenActive()
     val seekDisplay = rememberSeekDisplay(song)
     fun seekTo(target: Long) {
@@ -201,21 +197,6 @@ internal fun CarModeScreen(
         }
     }
 
-    var hintShown by remember { mutableStateOf(false) }
-    LaunchedEffect(screenActive) {
-        if (!screenActive || hintShown) return@LaunchedEffect
-        hintShown = true
-        // Aviso so nas primeiras vezes: texto longo para ler
-        // dirigindo nao pode aparecer em toda abertura.
-        val prefs = context.getSharedPreferences("emery", Context.MODE_PRIVATE)
-        val seen = prefs.getInt("carro-dica-vistas-2", 0)
-        if (seen >= CAR_HINT_TIMES) return@LaunchedEffect
-        delay(700)
-        hintVisible = true
-        prefs.edit().putInt("carro-dica-vistas-2", seen + 1).apply()
-        delay(3000)
-        hintVisible = false
-    }
     BackHandler(enabled = queueOpen || lyricsOpen) {
         when {
             queueOpen -> queueOpen = false
@@ -908,30 +889,6 @@ internal fun CarModeScreen(
             }
         }
 
-        // Aviso curto dos gestos ao abrir, como na previa.
-        AnimatedVisibility(
-            visible = hintVisible,
-            enter = fadeIn(tween(300)),
-            exit = fadeOut(tween(300)),
-            modifier = Modifier.align(Alignment.TopCenter).padding(top = 70.dp)
-        ) {
-            Box(
-                modifier = Modifier.clip(RoundedCornerShape(26.dp))
-                    .background(Color(0xFF0A0D14).copy(alpha = 0.92f))
-                    .border(1.dp, Color.White.copy(alpha = 0.24f), RoundedCornerShape(26.dp))
-                    .padding(horizontal = 24.dp, vertical = 12.dp)
-            ) {
-                Text(
-                    "Deslize para cima e para baixo: volume. " +
-                        "Para os lados: trocar de música. " +
-                        "Segure um segundo e arraste: navegar na música. " +
-                        "Toque duas vezes: pausar e continuar.",
-                    color = Color.White, fontSize = 15.sp,
-                    fontWeight = FontWeight.Bold, fontFamily = EmeryFont
-                )
-            }
-        }
-
         // Confirmacao do toque duplo, grande para ver de relance.
         AnimatedVisibility(
             visible = pauseFlashVisible,
@@ -1032,7 +989,7 @@ internal fun CarModeScreen(
             Box(
                 modifier = Modifier.fillMaxSize()
                     .background(Color(0xFF030509).copy(alpha = 0.55f))
-                    .tap { queueOpen = false; showControls() }
+                    .tap(feedback = false) { queueOpen = false; showControls() }
             ) {
                 AnimatedVisibility(
                     visible = queueOpen,
@@ -1048,7 +1005,7 @@ internal fun CarModeScreen(
                                 1.dp, Color.White.copy(alpha = 0.16f),
                                 RoundedCornerShape(topStart = 0.dp, bottomStart = 0.dp)
                             )
-                            .tap { }
+                            .tap(feedback = false) { }
                             .padding(start = 22.dp, end = 22.dp, top = 22.dp, bottom = 18.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {

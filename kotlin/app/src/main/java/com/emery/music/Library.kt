@@ -493,7 +493,7 @@ internal fun SortSheet(
         options.forEach { option ->
             Row(
                 modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
-                    .tap { onPick(option.id) }
+                    .tap(hold = true) { onPick(option.id) }
                     .padding(horizontal = 6.dp, vertical = 13.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {

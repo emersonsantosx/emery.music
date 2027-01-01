@@ -299,7 +299,8 @@ internal fun BottomSheet(
                 .graphicsLayer {
                     this.alpha = 1f - (dragY / sheetHeight.coerceAtLeast(1)).coerceIn(0f, 1f)
                 }
-                .background(Color.Black.copy(alpha = 0.52f)).tap { onDismiss() }
+                .background(Color.Black.copy(alpha = 0.52f))
+                .tap(feedback = false) { onDismiss() }
         )
         AnimatedVisibility(
             visible = shown,
@@ -362,7 +363,8 @@ internal fun SheetTitle(text: String) {
 @Composable
 internal fun SheetItem(icon: List<String>, label: String, detail: String? = null, onClick: () -> Unit) {
     Row(
-        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).tap { onClick() }
+        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
+            .tap(hold = true) { onClick() }
             .padding(horizontal = 6.dp, vertical = 13.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -775,7 +777,7 @@ internal fun FloatingOptionsOverlay(
         Box(
             modifier = Modifier.fillMaxSize()
                 .background(Color(0xFF08090E).copy(alpha = 0.34f * backdropAlpha))
-                .tap { closeThen(onDismiss) }
+                .tap(feedback = false) { closeThen(onDismiss) }
         )
 
         val menuBg = if (ThemeState.light) {
@@ -816,7 +818,7 @@ internal fun FloatingOptionsOverlay(
                         1.dp, Color.White.copy(alpha = 0.16f),
                         RoundedCornerShape(24.dp * fit)
                     )
-                    .tap { }
+                    .tap(feedback = false) { }
                     .padding(12.dp * fit)
             ) {
                 preview.image(
@@ -873,7 +875,7 @@ internal fun FloatingOptionsOverlay(
                         1.dp, Color.White.copy(alpha = 0.16f),
                         RoundedCornerShape(20.dp * fit)
                     )
-                    .tap { }
+                    .tap(feedback = false) { }
             ) {
                 actions.forEachIndexed { index, action ->
                     val itemBg by animateColorAsState(

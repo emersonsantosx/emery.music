@@ -109,6 +109,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.foundation.interaction.PressInteraction
+import androidx.compose.animation.core.AnimationVector1D
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.withFrameNanos
@@ -640,16 +642,113 @@ internal fun photosForRotation(photos: List<File>): List<File> {
 
 
 
-/** Toque instantaneo sem o ripple cinzento do Material, que vazava como
- *  circulo generico em cima de cada botao e linha. */
+/** Cinza translucido do destaque de toque: aparece igual no vidro
+ *  escuro dos reprodutores e nas folhas claras. */
+private val TouchTint = Color(0xFF8A8F98)
+
+/**
+ * Nivel do destaque de toque, de 0 a 1. Sobe rapido e, mesmo num
+ * toque curtissimo, chega a aparecer antes de sumir devagar.
+ */
+internal suspend fun Animatable<Float, AnimationVector1D>.flashOut() {
+    if (value < 1f) animateTo(1f, tween(60))
+    animateTo(0f, tween(260))
+}
+
+/**
+ * Toque com resposta no padrao do app, sem o ripple do Material.
+ * O formato sai do tamanho do proprio elemento: botao pequeno
+ * encolhe com um halo redondo, linha e pilula acendem e cedem de
+ * leve, peca grande como a capa so encolhe e esmaece. Use
+ * [feedback] = false em veu, fundo e escudo, que nao sao botoes.
+ * [hold] segura a acao um instante para o destaque ser visto em
+ * menu que fecha no proprio toque.
+ */
 @Composable
-internal fun Modifier.tap(enabled: Boolean = true, onClick: () -> Unit): Modifier =
-    this.clickable(
-        interactionSource = remember { MutableInteractionSource() },
-        indication = null,
-        enabled = enabled,
-        onClick = onClick
-    )
+internal fun Modifier.tap(
+    enabled: Boolean = true,
+    feedback: Boolean = true,
+    hold: Boolean = false,
+    onClick: () -> Unit
+): Modifier {
+    val source = remember { MutableInteractionSource() }
+    if (!feedback) {
+        return this.clickable(
+            interactionSource = source, indication = null,
+            enabled = enabled, onClick = onClick
+        )
+    }
+    val level = remember { Animatable(0f) }
+    val scope = rememberCoroutineScope()
+    val action by rememberUpdatedState(onClick)
+    var waiting by remember { mutableStateOf(false) }
+    LaunchedEffect(source) {
+        var job: Job? = null
+        source.interactions.collect { interaction ->
+            when (interaction) {
+                is PressInteraction.Press -> {
+                    job?.cancel()
+                    job = launch { level.animateTo(1f, tween(70)) }
+                }
+                is PressInteraction.Release -> {
+                    job?.cancel()
+                    job = launch { level.flashOut() }
+                }
+                is PressInteraction.Cancel -> {
+                    job?.cancel()
+                    job = launch { level.animateTo(0f, tween(180)) }
+                }
+            }
+        }
+    }
+    return this
+        .clickable(
+            interactionSource = source, indication = null,
+            enabled = enabled,
+            onClick = {
+                if (!hold) action()
+                else if (!waiting) {
+                    waiting = true
+                    scope.launch {
+                        delay(110)
+                        waiting = false
+                        action()
+                    }
+                }
+            }
+        )
+        .graphicsLayer {
+            val p = level.value
+            if (p > 0f) {
+                val button = size.width <= 100.dp.toPx() && size.height <= 100.dp.toPx()
+                val large = size.height > 100.dp.toPx()
+                val shrink = when {
+                    button -> 0.14f
+                    large -> 0.035f
+                    else -> 0.02f
+                }
+                scaleX = 1f - shrink * p
+                scaleY = 1f - shrink * p
+                if (large) alpha = 1f - 0.18f * p
+            }
+        }
+        .drawWithContent {
+            drawContent()
+            val p = level.value
+            if (p <= 0f || size.height > 100.dp.toPx()) return@drawWithContent
+            if (size.width <= 100.dp.toPx()) {
+                drawCircle(
+                    TouchTint.copy(alpha = 0.30f * p),
+                    radius = size.minDimension / 2f * (0.75f + 0.25f * p)
+                )
+            } else {
+                drawRoundRect(
+                    TouchTint.copy(alpha = 0.22f * p),
+                    cornerRadius = CornerRadius(14.dp.toPx())
+                )
+            }
+        }
+}
 
 /**
  * Estado do gesto que abre a previa flutuante estilo Apple: o item
@@ -806,13 +905,41 @@ internal fun Modifier.press(
         spring(dampingRatio = 0.86f, stiffness = 520f),
         label = "segurar-escala"
     )
-    // Sem veu escuro sobre o item inteiro: a linha ou o cartao
-    // aceso inteiro parecia selecionado. Fica so o encolher leve,
-    // com o recorte arredondado que cada item ja declara.
+    // Destaque so enquanto o toque dura: linha acende de leve,
+    // botao pequeno ganha o halo e cartao grande esmaece. Nada fica
+    // aceso depois, para nao parecer selecionado.
+    val level = remember { Animatable(0f) }
+    var touched by remember { mutableStateOf(false) }
+    LaunchedEffect(pressed) {
+        if (pressed) {
+            touched = true
+            level.animateTo(1f, tween(90))
+        } else if (touched) {
+            level.flashOut()
+            touched = false
+        }
+    }
     return this
         .graphicsLayer {
             scaleX = scale
             scaleY = scale
+            if (size.height > 100.dp.toPx()) alpha = 1f - 0.18f * level.value
+        }
+        .drawWithContent {
+            drawContent()
+            val p = level.value
+            if (p <= 0f || size.height > 100.dp.toPx()) return@drawWithContent
+            if (size.width <= 100.dp.toPx()) {
+                drawCircle(
+                    TouchTint.copy(alpha = 0.30f * p),
+                    radius = size.minDimension / 2f * (0.75f + 0.25f * p)
+                )
+            } else {
+                drawRoundRect(
+                    TouchTint.copy(alpha = 0.18f * p),
+                    cornerRadius = CornerRadius(14.dp.toPx())
+                )
+            }
         }
         .onGloballyPositioned { coordinates = it }
         // Mantem as acoes que o combinedClickable dava ao TalkBack,
