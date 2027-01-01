@@ -161,6 +161,7 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
@@ -214,7 +215,10 @@ internal fun MiniPlayer(
     onNext: () -> Unit,
     onPrevious: () -> Unit = {},
     onOpen: () -> Unit,
-    onDismiss: () -> Unit = {}
+    onDismiss: () -> Unit = {},
+    previousSong: Song? = null,
+    nextSong: Song? = null,
+    onSwipePrevious: () -> Unit = onPrevious
 ) {
     // Deslocamento em estado direto, lido so na camada grafica: o
     // dedo manda na hora e nenhuma recomposicao entra no caminho.
@@ -225,6 +229,13 @@ internal fun MiniPlayer(
     var offsetX by remember { mutableFloatStateOf(0f) }
     var offsetY by remember { mutableFloatStateOf(0f) }
     var cardWidth by remember { mutableIntStateOf(0) }
+    // Largura da area de capa e titulo, que e o que desliza. A troca
+    // lateral mexe so nela; o card e os botoes ficam parados.
+    var trackWidth by remember { mutableIntStateOf(0) }
+    // Anterior, atual e proxima congeladas enquanto a troca anima,
+    // para a fila nova nao embaralhar as paginas no meio do caminho.
+    var frozen by remember { mutableStateOf<Triple<Song?, Song, Song?>?>(null) }
+    val liveTracks by rememberUpdatedState(Triple(previousSong, song, nextSong))
     val enterY = remember { Animatable(90f) }
     LaunchedEffect(Unit) {
         enterY.animateTo(0f, spring(dampingRatio = 0.78f, stiffness = 340f))
@@ -232,7 +243,7 @@ internal fun MiniPlayer(
     val scope = rememberCoroutineScope()
     val currentSongId by rememberUpdatedState(song.id)
     val nextAction by rememberUpdatedState(onNext)
-    val previousAction by rememberUpdatedState(onPrevious)
+    val previousAction by rememberUpdatedState(onSwipePrevious)
     val dismissAction by rememberUpdatedState(onDismiss)
     val openAction by rememberUpdatedState(onOpen)
     var settling by remember { mutableStateOf(false) }
@@ -240,7 +251,20 @@ internal fun MiniPlayer(
     fun settle(velocityX: Float, velocityY: Float, forceReturn: Boolean = false) {
         if (settling) return
         settling = true
-        val width = cardWidth.toFloat().coerceAtLeast(320f)
+        val width = trackWidth.toFloat().coerceAtLeast(160f)
+        val tracks = liveTracks
+        // Passou de um quarto da area, ou um piparote no mesmo
+        // sentido do arrasto. Sem vizinha daquele lado, so volta.
+        val goNext = tracks.third != null && offsetX < 0f &&
+            (offsetX < -width * 0.28f || velocityX < -900f)
+        val goPrevious = tracks.first != null && offsetX > 0f &&
+            (offsetX > width * 0.28f || velocityX > 900f)
+
+        suspend fun backToPlace(velocity: Float) {
+            animate(offsetX, 0f, velocity,
+                spring(dampingRatio = 0.86f, stiffness = 360f)) { v, _ -> offsetX = v }
+        }
+
         scope.launch {
             try {
                 when {
@@ -249,55 +273,31 @@ internal fun MiniPlayer(
                             animate(offsetY, 0f, 0f,
                                 spring(dampingRatio = 0.82f, stiffness = 330f)) { v, _ -> offsetY = v }
                         }
-                        animate(offsetX, 0f, 0f,
-                            spring(dampingRatio = 0.82f, stiffness = 330f)) { v, _ -> offsetX = v }
+                        backToPlace(0f)
                     }
-                    offsetY > 84f || velocityY > 1200f -> {
+                    offsetY > 84f || (offsetY > 0f && velocityY > 1200f) -> {
                         animate(offsetY, 340f, velocityY.coerceAtLeast(0f),
                             spring(dampingRatio = 0.9f, stiffness = 320f)) { v, _ -> offsetY = v }
                         dismissAction()
                     }
-                    offsetX < -84f || velocityX < -1100f -> {
+                    goNext || goPrevious -> {
                         val oldId = currentSongId
-                        // Sai inteiro de cena seguindo o dedo, troca a
-                        // faixa e so entra de volta quando a musica
-                        // nova chegou, sem o card antigo reaparecer.
-                        animate(offsetX, -width * 1.04f, velocityX,
-                            spring(dampingRatio = 0.94f, stiffness = 330f)) { v, _ -> offsetX = v }
-                        nextAction()
+                        frozen = tracks
+                        // A vizinha termina de chegar ao centro, a
+                        // faixa troca e so entao as paginas voltam
+                        // ao zero, ja mostrando a mesma musica.
+                        animate(offsetX, if (goNext) -width else width, velocityX,
+                            spring(dampingRatio = 1f, stiffness = 420f)) { v, _ -> offsetX = v }
+                        if (goNext) nextAction() else previousAction()
                         var waited = 0
                         while (currentSongId == oldId && waited < 1200) {
                             delay(16); waited += 16
                         }
                         if (currentSongId != oldId) {
-                            offsetX = width * 1.04f
-                            animate(offsetX, 0f, -velocityX.coerceIn(0f, 900f),
-                                spring(dampingRatio = 0.86f, stiffness = 300f)) { v, _ -> offsetX = v }
+                            offsetX = 0f
+                            frozen = null
                         } else {
-                            // Fim da fila sem repetir, ou troca que nao
-                            // aconteceu: o mesmo card volta pelo lado
-                            // que saiu, sem fingir musica nova voando
-                            // do lado oposto com a faixa antiga.
-                            animate(offsetX, 0f, 0f,
-                                spring(dampingRatio = 0.86f, stiffness = 300f)) { v, _ -> offsetX = v }
-                        }
-                    }
-                    offsetX > 84f || velocityX > 1100f -> {
-                        val oldId = currentSongId
-                        animate(offsetX, width * 1.04f, velocityX,
-                            spring(dampingRatio = 0.94f, stiffness = 330f)) { v, _ -> offsetX = v }
-                        previousAction()
-                        var waited = 0
-                        while (currentSongId == oldId && waited < 1200) {
-                            delay(16); waited += 16
-                        }
-                        if (currentSongId != oldId) {
-                            offsetX = -width * 1.04f
-                            animate(offsetX, 0f, -velocityX.coerceIn(-900f, 0f),
-                                spring(dampingRatio = 0.86f, stiffness = 300f)) { v, _ -> offsetX = v }
-                        } else {
-                            animate(offsetX, 0f, 0f,
-                                spring(dampingRatio = 0.86f, stiffness = 300f)) { v, _ -> offsetX = v }
+                            backToPlace(0f)
                         }
                     }
                     else -> {
@@ -305,11 +305,11 @@ internal fun MiniPlayer(
                             animate(offsetY, 0f, velocityY,
                                 spring(dampingRatio = 0.78f, stiffness = 330f)) { v, _ -> offsetY = v }
                         }
-                        animate(offsetX, 0f, velocityX,
-                            spring(dampingRatio = 0.78f, stiffness = 330f)) { v, _ -> offsetX = v }
+                        backToPlace(velocityX)
                     }
                 }
             } finally {
+                frozen = null
                 settling = false
             }
         }
@@ -411,8 +411,14 @@ internal fun MiniPlayer(
                         }
                         if (axis == 1) {
                             change.consume()
-                            val limit = cardWidth.toFloat().coerceAtLeast(320f) * 0.96f
-                            val moved = totalX - slop * if (totalX > 0f) 1f else -1f
+                            val limit = trackWidth.toFloat().coerceAtLeast(160f)
+                            var moved = totalX - slop * if (totalX > 0f) 1f else -1f
+                            // Sem vizinha daquele lado o arrasto pesa,
+                            // avisando que a fila acabou ali.
+                            val tracks = liveTracks
+                            if ((moved < 0f && tracks.third == null) ||
+                                (moved > 0f && tracks.first == null)
+                            ) moved *= 0.22f
                             offsetX = moved.coerceIn(-limit, limit)
                         } else if (axis == 2) {
                             change.consume()
@@ -423,12 +429,9 @@ internal fun MiniPlayer(
             }
             .graphicsLayer {
                 translationY = offsetY + enterY.value
-                translationX = offsetX
                 val shrink = 1f - (offsetY / 900f).coerceIn(0f, 0.04f)
                 scaleX = shrink; scaleY = shrink
-                val width = cardWidth.toFloat().coerceAtLeast(320f)
-                alpha = (1f - (offsetY / 420f).coerceIn(0f, 0.75f)) *
-                    (1f - (kotlin.math.abs(offsetX) / (width * 0.92f)).coerceIn(0f, 0.88f))
+                alpha = 1f - (offsetY / 420f).coerceIn(0f, 0.75f)
                 // Sombra na mesma camada do gesto: acompanha o arrasto
                 // e desvanece junto, sem sumir cortada na barra.
                 shadowElevation = 20.dp.toPx() * alpha
@@ -441,21 +444,54 @@ internal fun MiniPlayer(
             .border(1.dp, if (TintState.active) TintState.accent.copy(alpha = 0.28f) else ThemeState.colors.line, RoundedCornerShape(20.dp))
     ) {
         MiniPlayerProgress(song, pb)
+        val (before, current, after) = frozen ?: Triple(previousSong, song, nextSong)
         Row(
-            modifier = Modifier.fillMaxWidth().padding(start = 9.dp, end = 10.dp, top = 9.dp, bottom = 9.dp),
+            modifier = Modifier.fillMaxWidth().padding(end = 8.dp, top = 9.dp, bottom = 9.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            SizedImage(song.albumArtUri, 150, Modifier.size(50.dp).clip(RoundedCornerShape(13.dp)).background(ThemeState.colors.surface2))
-            Column(modifier = Modifier.weight(1f).padding(horizontal = 12.dp)) {
-                Text(song.title, color = ThemeState.colors.text, fontSize = 15.sp, fontWeight = FontWeight.Bold, fontFamily = EmeryFont, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(song.artist, color = ThemeState.colors.muted, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Box(
+                modifier = Modifier.weight(1f).clipToBounds()
+                    .onSizeChanged { trackWidth = it.width }
+            ) {
+                listOf(-1 to before, 0 to current, 1 to after).forEach { (page, track) ->
+                    if (track != null) {
+                        // Chave por pagina e musica: a capa de uma
+                        // nunca aparece emprestada na outra.
+                        key(page, track.id) {
+                            MiniTrack(
+                                track,
+                                Modifier.graphicsLayer {
+                                    translationX = offsetX + page * size.width
+                                }
+                            )
+                        }
+                    }
+                }
             }
-            Box(modifier = Modifier.size(46.dp).clip(CircleShape).tap { onToggle() }, contentAlignment = Alignment.Center) {
+            Box(modifier = Modifier.size(42.dp).clip(CircleShape).tap { onPrevious() }, contentAlignment = Alignment.Center) {
+                OutlineSkip(next = false, modifier = Modifier.size(21.dp), ThemeState.colors.text)
+            }
+            Box(modifier = Modifier.size(42.dp).clip(CircleShape).tap { onToggle() }, contentAlignment = Alignment.Center) {
                 OutlinePlayPause(pb.playing, Modifier.size(22.dp), ThemeState.colors.text)
             }
-            Box(modifier = Modifier.size(46.dp).clip(CircleShape).tap { onNext() }, contentAlignment = Alignment.Center) {
-                OutlineSkip(next = true, modifier = Modifier.size(22.dp), ThemeState.colors.text)
+            Box(modifier = Modifier.size(42.dp).clip(CircleShape).tap { onNext() }, contentAlignment = Alignment.Center) {
+                OutlineSkip(next = true, modifier = Modifier.size(21.dp), ThemeState.colors.text)
             }
+        }
+    }
+}
+
+/** Capa, titulo e artista de uma pagina do mini reprodutor. */
+@Composable
+private fun MiniTrack(song: Song, modifier: Modifier = Modifier) {
+    Row(
+        modifier = modifier.fillMaxWidth().padding(start = 9.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        SizedImage(song.albumArtUri, 150, Modifier.size(50.dp).clip(RoundedCornerShape(13.dp)).background(ThemeState.colors.surface2))
+        Column(modifier = Modifier.weight(1f).padding(horizontal = 12.dp)) {
+            Text(song.title, color = ThemeState.colors.text, fontSize = 15.sp, fontWeight = FontWeight.Bold, fontFamily = EmeryFont, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(song.artist, color = ThemeState.colors.muted, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }

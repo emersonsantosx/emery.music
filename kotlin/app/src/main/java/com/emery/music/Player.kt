@@ -586,7 +586,9 @@ internal fun PlayerScreen(
     // camada grafica: metade do crescimento dele com a letra.
     val classicHeaderShiftPx = {
         if (classicLandscape && headerHeightPx > 0) {
-            (headerHeightPx - 64f * scrubDensity) / 2f
+            // Os 15dp alinham o meio dos controles com o meio
+            // da capa, que fica no meio da tela.
+            (headerHeightPx - 64f * scrubDensity) / 2f + 15f * scrubDensity
         } else 0f
     }
     // Minimizar arrastando para baixo, do topo ou da foto: o cartao
@@ -824,7 +826,7 @@ internal fun PlayerScreen(
                             if (classicTheme) 1f else interfaceAlphaState.value
                     }
                     .onSizeChanged { headerHeightPx = it.height }
-                    .then(if (!controlsVisible) Modifier.tap { userTouched() } else Modifier)
+                    .then(if (!controlsVisible) Modifier.tap(feedback = false) { userTouched() } else Modifier)
                     .playerDrag()
                     .padding(start = if (classicTheme) 32.dp else 12.dp, end = if (classicTheme) 32.dp else 12.dp, top = 14.dp, bottom = 6.dp),
                 verticalAlignment = Alignment.CenterVertically
@@ -1040,7 +1042,9 @@ internal fun PlayerScreen(
                     // encostar nos controles da direita em tela
                     // mais estreita.
                     val coverSize = if (playerLandscape) {
-                        minOf(maxHeight * 0.92f, maxWidth * 0.42f, 308.dp)
+                        // No classico um pouco menor: a capa sobe para o
+                        // meio da tela sem encostar no botao de fechar.
+                        minOf(maxHeight * 0.84f, maxWidth * 0.42f, 308.dp)
                     } else {
                         // 330dp no S21 FE, respiro lateral de 40,5dp,
                         // maior que o dos controles, cedendo so em
@@ -1055,7 +1059,14 @@ internal fun PlayerScreen(
                     val coverRadius = 12.dp
                     Box(
                         modifier = Modifier.size(coverSize)
-                            .graphicsLayer { scaleX = coverScale; scaleY = coverScale }
+                            .graphicsLayer {
+                                scaleX = coverScale; scaleY = coverScale
+                                // Deitado a capa centra na tela, nao no
+                                // espaco abaixo do cabecalho.
+                                translationY = if (playerLandscape) {
+                                    -headerHeightPx / 2f
+                                } else 0f
+                            }
                             .shadow(
                                 elevation = if (pb.playing) 34.dp else 24.dp,
                                 shape = RoundedCornerShape(coverRadius),
@@ -1078,7 +1089,7 @@ internal fun PlayerScreen(
                 Box(
                     modifier = Modifier.fillMaxSize()
                         .playerDrag()
-                        .tap { interfaceVisible = !interfaceVisible }
+                        .tap(feedback = false) { interfaceVisible = !interfaceVisible }
                         .graphicsLayer {
                             translationY = -(infoBottomState.value - 16.dp).toPx()
                         }
@@ -1268,7 +1279,7 @@ internal fun PlayerScreen(
                         translationY = -classicHeaderShiftPx()
                     }
                     .onSizeChanged { controlsHeightPx = it.height }
-                    .then(if (!controlsVisible) Modifier.tap { userTouched() } else Modifier)
+                    .then(if (!controlsVisible) Modifier.tap(feedback = false) { userTouched() } else Modifier)
                     .navigationBarsPadding()
                     .padding(
                         start = if (classicLandscape) 10.dp
@@ -1360,7 +1371,7 @@ internal fun PlayerScreen(
             Box(
                 modifier = Modifier.fillMaxSize()
                     .playerDrag()
-                    .tap { interfaceVisible = true }
+                    .tap(feedback = false) { interfaceVisible = true }
             )
         }
         // Faixas de toque com a letra aberta e os controles
@@ -1392,7 +1403,7 @@ internal fun PlayerScreen(
                 modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth()
                     .height(headerZone)
                     .playerDrag()
-                    .tap { userTouched() }
+                    .tap(feedback = false) { userTouched() }
             )
             Box(
                 // A faixa de baixo acompanha os controles: na base
