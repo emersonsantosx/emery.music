@@ -219,6 +219,7 @@ internal fun SettingsScreen(
     onCarMode: () -> Unit = {},
     onBackup: () -> Unit = {},
     onRestore: () -> Unit = {},
+    onStorage: () -> Unit = {},
     // Rolagem guardada na pilha do App, para voltar das fontes
     // de letras onde estava nas configuracoes.
     listState: LazyListState = rememberLazyListState()
@@ -587,6 +588,8 @@ internal fun SettingsScreen(
                 SettingsRow(Color(0xFF2E6E5E), LineIcons.share, "Salvar cópia de segurança", "") { onBackup() }
                 SettingsDivider()
                 SettingsRow(Color(0xFF5B4A8A), LineIcons.queueAdd, "Restaurar cópia", "") { onRestore() }
+                SettingsDivider()
+                SettingsRow(Color(0xFF8A5CF6), LineIcons.folder, "Armazenamento", "") { onStorage() }
             }
 
             // Estado real de cada permissao, conferido ao voltar das

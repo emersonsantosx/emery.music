@@ -7,7 +7,7 @@ private val BACKUP_BOOLEANS = setOf(
     "carro-bluetooth-sair",
     "eqPorAparelho", "eqNivelar"
 )
-private val BACKUP_INTS = setOf("crossfade-segundos")
+private val BACKUP_INTS = setOf("crossfade-segundos", "cache-limite-mb")
 private val BACKUP_STRINGS = setOf(
     "tema", "tema-reprodutor", "fontes-letra-v1", "eqGeral", "ordem-musicas",
     "ordem-albuns", "ordem-artistas", "ordem-favoritas", "ordem-genero"

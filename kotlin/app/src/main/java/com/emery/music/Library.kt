@@ -227,6 +227,10 @@ internal val songSortOptions = listOf(
     SortOption("ano", "Ano, mais recentes", "Ano"),
     SortOption("duracao", "Duração, mais curtas", "Duração")
 )
+/** A aba Musicas tambem ordena pelas contagens. */
+internal val musicSortOptions =
+    songSortOptions + SortOption("tocadas", "Mais tocadas", "Mais tocadas")
+
 internal val albumSortOptions = listOf(
     SortOption("titulo-az", "Título de A a Z", "Título A a Z"),
     SortOption("recentes", "Adicionados recentemente", "Recentes"),

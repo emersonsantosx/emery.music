@@ -243,6 +243,8 @@ internal fun HomeScreen(
     onSeeAll: (Tab) -> Unit = {},
     onFavorites: () -> Unit = {},
     recents: List<Song> = emptyList(),
+    mostPlayed: List<Pair<Song, Int>> = emptyList(),
+    onSeeMostPlayed: () -> Unit = {},
     playlists: List<UserPlaylist> = emptyList(),
     onPlaylist: (Long) -> Unit = {},
     onNewPlaylist: () -> Unit = {},
@@ -352,6 +354,30 @@ internal fun HomeScreen(
                             Text(song.title, color = if (song.id == currentId) TintState.accent else ThemeState.colors.text, fontWeight = FontWeight.Bold, fontSize = 13.5.sp, letterSpacing = (-0.01).sp, fontFamily = EmeryFont, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 9.dp))
                             Text(song.artist, color = ThemeState.colors.muted, fontSize = 12.5.sp, fontWeight = FontWeight.Medium, fontFamily = EmeryFont, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 1.dp))
                         }
+                        }
+                    }
+                }
+            }
+            if (mostPlayed.isNotEmpty()) {
+                Spacer(Modifier.height(30.dp))
+                SectionHead("Mais tocadas") { onSeeMostPlayed() }
+                Spacer(Modifier.height(12.dp))
+                val ranked = mostPlayed.map { it.first }
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 20.dp),
+                    horizontalArrangement = Arrangement.spacedBy(16.dp)
+                ) {
+                    items(mostPlayed, key = { it.first.id }, contentType = { "tocada" }) { (song, plays) ->
+                        Column(modifier = Modifier.width(132.dp).clip(RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp)).press(onClick = { onPlay(ranked, song, null) }, onLongPress = { onMore?.invoke(song) })) {
+                            SizedImage(
+                                song.albumArtUri, 360,
+                                Modifier.fillMaxWidth().aspectRatio(1f)
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(ThemeState.colors.surface2),
+                                song.album
+                            )
+                            Text(song.title, color = if (song.id == currentId) TintState.accent else ThemeState.colors.text, fontWeight = FontWeight.Bold, fontSize = 13.5.sp, fontFamily = EmeryFont, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 9.dp))
+                            Text(playsLabel(plays), color = ThemeState.colors.muted, fontSize = 12.5.sp, fontWeight = FontWeight.Medium, fontFamily = EmeryFont, maxLines = 1, modifier = Modifier.padding(top = 1.dp))
                         }
                     }
                 }

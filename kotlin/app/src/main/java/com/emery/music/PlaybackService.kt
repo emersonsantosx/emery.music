@@ -415,6 +415,23 @@ class PlaybackService : MediaSessionService() {
         ).joinToString("\u0001")
     }
 
+    // Mais tocadas: medido aqui, entao conta com a tela apagada.
+    private val playMeter = PlayMeter()
+    private val meterRunnable = Runnable { meterTick() }
+
+    private fun meterTick() {
+        handler.removeCallbacks(meterRunnable)
+        val player = activePlayer ?: return
+        val item = player.currentMediaItem ?: return
+        val playing = player.isPlaying
+        if (playMeter.tick(item.mediaId, playing, SystemClock.elapsedRealtime(), player.duration)) {
+            item.mediaId.toLongOrNull()?.let {
+                PlayCounts.record(this, reserveKey(item), it, System.currentTimeMillis())
+            }
+        }
+        if (playing) handler.postDelayed(meterRunnable, 2000)
+    }
+
     private fun recordRecent(mediaItem: MediaItem?) {
         // Recentes gravados no servico: musica tocada com a tela
         // apagada tambem entra, sem depender da tela.
@@ -552,6 +569,8 @@ class PlaybackService : MediaSessionService() {
         standbyPlayer = outgoing
         incoming.play()
         recordRecent(incoming.currentMediaItem)
+        playMeter.restart()
+        meterTick()
         applyFadeVolumes(0f)
     }
 
@@ -891,6 +910,10 @@ class PlaybackService : MediaSessionService() {
                 handler.removeCallbacks(clearErrorsRunnable)
                 armErrorSignature = null
                 if (player.playWhenReady) recordRecent(mediaItem)
+                if (reason != Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED) {
+                    playMeter.restart()
+                }
+                meterTick()
                 saveResume(player)
                 scheduleMonitor(0)
             }
@@ -939,6 +962,7 @@ class PlaybackService : MediaSessionService() {
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 if (player !== activePlayer) return
+                meterTick()
                 if (isPlaying) {
                     handler.removeCallbacks(clearErrorsRunnable)
                     handler.postDelayed(clearErrorsRunnable, 3000)
