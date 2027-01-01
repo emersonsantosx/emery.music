@@ -1640,7 +1640,7 @@ data class LyricSourceState(val source: LyricSource, val enabled: Boolean = true
  * palavra por palavra com vocal de fundo. BetterLyrics e lrc.red
  * entregam o TTML da Apple. Unison e a base colaborativa do
  * BetterLyrics. LRCLIB e a comunitaria por linha. KuGou e forte no
- * asiatico. Lyprio reune varios backends.
+ * asiatico.
  *
  * Titulo e artista ja vem limpos das tags e a duracao confere o
  * candidato: resultado de artista errado e rejeitado, nunca entra
