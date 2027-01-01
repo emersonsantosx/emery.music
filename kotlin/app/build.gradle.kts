@@ -12,8 +12,8 @@ android {
         applicationId = "com.emery.music"
         minSdk = 26
         targetSdk = 35
-        versionCode = 382
-        versionName = "0.3.82"
+        versionCode = 383
+        versionName = "0.3.83"
     }
 
     buildTypes {
