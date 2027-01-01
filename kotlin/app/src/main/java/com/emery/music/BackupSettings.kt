@@ -4,6 +4,7 @@ package com.emery.music
 
 private val BACKUP_BOOLEANS = setOf(
     "fotosFundo", "letras", "contrasteLetra", "carro-tela-acesa", "carro-bluetooth",
+    "carro-bluetooth-sair",
     "eqPorAparelho", "eqNivelar"
 )
 private val BACKUP_INTS = setOf("crossfade-segundos")

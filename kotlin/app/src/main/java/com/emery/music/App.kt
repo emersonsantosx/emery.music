@@ -316,6 +316,9 @@ internal class AppConfig {
     // automatica pelo Bluetooth do carro desligada ate ele ligar.
     var carKeepAwake by mutableStateOf(true)
     var carBluetoothAuto by mutableStateOf(false)
+    // So vale com a entrada ligada: fecha o modo carro quando o
+    // som do carro desconecta.
+    var carBluetoothExit by mutableStateOf(true)
 }
 
 @Composable
@@ -660,6 +663,7 @@ internal fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
         lyricSources = Lyrics.loadConfig(prefs.getString("fontes-letra-v1", null))
         carKeepAwake = prefs.getBoolean("carro-tela-acesa", true)
         carBluetoothAuto = prefs.getBoolean("carro-bluetooth", false)
+        carBluetoothExit = prefs.getBoolean("carro-bluetooth-sair", true)
     }
     val config = remember { AppConfig().apply { readPrefs() } }
     fun saveConfig() {
@@ -676,6 +680,7 @@ internal fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
             .putString("fontes-letra-v1", Lyrics.saveConfig(config.lyricSources))
             .putBoolean("carro-tela-acesa", config.carKeepAwake)
             .putBoolean("carro-bluetooth", config.carBluetoothAuto)
+            .putBoolean("carro-bluetooth-sair", config.carBluetoothExit)
             .apply()
     }
     val systemDark = isSystemInDarkTheme()
@@ -2065,7 +2070,10 @@ internal fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
         }
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(receiverContext: Context, intent: Intent) {
-                if (intent.action != BluetoothDevice.ACTION_ACL_CONNECTED) return
+                val connected = intent.action == BluetoothDevice.ACTION_ACL_CONNECTED
+                if (!connected &&
+                    intent.action != BluetoothDevice.ACTION_ACL_DISCONNECTED
+                ) return
                 val device: BluetoothDevice? = try {
                     if (Build.VERSION.SDK_INT >= 33) {
                         intent.getParcelableExtra(
@@ -2084,9 +2092,17 @@ internal fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                 } catch (_: SecurityException) {
                     null
                 }
-                if (deviceClass == BluetoothClass.Device.AUDIO_VIDEO_CAR_AUDIO &&
-                    latestCurrentSong != null
-                ) {
+                if (deviceClass != BluetoothClass.Device.AUDIO_VIDEO_CAR_AUDIO) return
+                if (!connected) {
+                    // Saiu do carro: volta para onde estava.
+                    if (config.carBluetoothExit && carOpen) {
+                        carOpen = false
+                        if (returnToPlayerAfterCar) {
+                            playerOpen = true; playerDrag = 0f
+                        }
+                        returnToPlayerAfterCar = false
+                    }
+                } else if (latestCurrentSong != null && !carOpen) {
                     returnToPlayerAfterCar = playerOpen
                     playerOpen = false
                     lyricsOpen = false
@@ -2098,7 +2114,9 @@ internal fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
         try {
             context.registerReceiver(
                 receiver,
-                IntentFilter(BluetoothDevice.ACTION_ACL_CONNECTED)
+                IntentFilter(BluetoothDevice.ACTION_ACL_CONNECTED).apply {
+                    addAction(BluetoothDevice.ACTION_ACL_DISCONNECTED)
+                }
             )
         } catch (_: Exception) {
         }

@@ -546,6 +546,15 @@ internal fun SettingsScreen(
                     fontFamily = EmeryFont,
                     modifier = Modifier.padding(start = 68.dp, end = 16.dp, top = 2.dp, bottom = 14.dp)
                 )
+                if (config.carBluetoothAuto) {
+                    SettingsDivider()
+                    SettingsSwitch(
+                        Color(0xFF7A4A5B), LineIcons.exit,
+                        "Sair ao desconectar do carro", config.carBluetoothExit
+                    ) {
+                        config.carBluetoothExit = it; onChanged()
+                    }
+                }
             }
 
             SettingsGroup("Letras") {
