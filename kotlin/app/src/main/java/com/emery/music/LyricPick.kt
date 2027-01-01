@@ -56,3 +56,19 @@ internal fun pickLyrics(found: List<LyricCandidate>): LyricChoice? {
     } ?: return null
     return LyricChoice(best, false)
 }
+
+/** Os tempos fazem sentido para uma musica deste tamanho? Ha fonte
+ *  que entrega a letra com os tempos zerados ou em outra unidade, e
+ *  ai a ultima frase ja aparece no primeiro segundo. */
+internal fun plausibleTiming(lines: List<LyricLine>, durationMs: Long): Boolean {
+    val starts = lines.filter { it.text.isNotBlank() }.map { it.timeMs }
+    if (starts.size < 5) return true
+    // Muitas frases no mesmo instante.
+    if (starts.toSet().size * 2 < starts.size) return false
+    // Mais de duas frases por segundo, em media, nem rap canta.
+    val first = starts.min()
+    val last = starts.max()
+    if ((last - first) / starts.size < 500) return false
+    // Muito depois do fim: tempo errado ou outra gravacao.
+    return durationMs <= 0 || last <= durationMs + 15000
+}

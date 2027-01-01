@@ -1766,7 +1766,9 @@ object Lyrics {
             // Letra guardada por fonte que o usuario desligou nao
             // volta do cache ignorando a configuracao: busca de
             // novo so nas fontes ligadas.
-            if (cached != null && config.any { it.source.id == cached.sourceId }) {
+            if (cached != null && config.any { it.source.id == cached.sourceId } &&
+                plausibleTiming(cached.lines, song.durationMs)
+            ) {
                 val byWord = cached.lines.any { line -> line.words.any { it.startMs >= 0 } }
                 if (byWord || cached.searches >= 2) {
                     CacheStore.touch(file)
@@ -1818,7 +1820,8 @@ object Lyrics {
             // Sem rede e ja com letra guardada: nao faz esperar.
             if (stale != null && !anyResponded && silent >= 2) break
             val lines = result.lines
-            if (!lines.isNullOrEmpty()) {
+            // Tempos quebrados nem entram na escolha.
+            if (!lines.isNullOrEmpty() && plausibleTiming(lines, song.durationMs)) {
                 found += LyricCandidate(
                     lines, state.source.id, result.credit, result.exact, result.score
                 )

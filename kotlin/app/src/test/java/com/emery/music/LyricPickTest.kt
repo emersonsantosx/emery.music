@@ -46,4 +46,19 @@ class LyricPickTest {
         assertEquals("palavra", choice.candidate.sourceId)
         assertFalse(choice.confirmed)
     }
+
+    private fun timed(times: List<Long>) = times.map { LyricLine(it, "frase") }
+
+    @Test fun temposNormaisPassam() {
+        assertTrue(plausibleTiming(timed((0L until 100).map { it * 2000 }), 210000))
+    }
+
+    @Test fun temposZeradosOuEmSegundosSaoRecusados() {
+        assertFalse(plausibleTiming(timed(List(100) { 0L }), 210000))
+        assertFalse(plausibleTiming(timed((0L until 100).map { it * 2 }), 210000))
+    }
+
+    @Test fun letraAlemDoFimERecusada() {
+        assertFalse(plausibleTiming(timed((0L until 10).map { it * 60000 }), 210000))
+    }
 }
