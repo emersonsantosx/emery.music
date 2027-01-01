@@ -1299,19 +1299,21 @@ internal fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
     // Anterior direta do arrasto do modo carro: volta para a
     // musica anterior mesmo com a atual ja andando, sem a regra
     // do botao de voltar ao inicio depois de alguns segundos.
-    fun previousDirect() {
+    fun previousDirect(keepPaused: Boolean = false) {
         val c = controller ?: return
         val index = syncCurrentFromController()
+        // No mini reprodutor quem estava pausado continua pausado.
+        val resume = !keepPaused || c.playWhenReady
         when {
             index > 0 -> {
                 c.seekTo(index - 1, 0)
-                c.play()
+                if (resume) c.play()
                 queueSongs.getOrNull(index - 1)?.let { pb.currentId = it.id }
             }
             index == 0 && c.repeatMode == Player.REPEAT_MODE_ALL &&
                 c.mediaItemCount > 1 -> {
                 c.seekTo(c.mediaItemCount - 1, 0)
-                c.play()
+                if (resume) c.play()
                 queueSongs.lastOrNull()?.let { pb.currentId = it.id }
             }
             else -> c.seekToPreviousMediaItem()
@@ -2846,6 +2848,14 @@ internal fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                 exit = fadeOut(tween(220)) + slideOutVertically(tween(220)) { it / 2 }
             ) {
                 if (currentSong != null) Box {
+                    // Vizinhas na ordem da fila, as mesmas que o
+                    // arrasto do mini reprodutor vai tocar.
+                    val at = queueSongs.indexOfFirst { it.id == currentSong.id }
+                    val loops = pb.repeat == Player.REPEAT_MODE_ALL && queueSongs.size > 1
+                    val before = if (at < 0) null else queueSongs.getOrNull(at - 1)
+                        ?: queueSongs.lastOrNull().takeIf { loops }
+                    val after = if (at < 0) null else queueSongs.getOrNull(at + 1)
+                        ?: queueSongs.firstOrNull().takeIf { loops }
                     MiniPlayer(
                         song = currentSong,
                         pb = pb,
@@ -2853,7 +2863,10 @@ internal fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                         onNext = { nextManual() },
                         onPrevious = { previousManual() },
                         onOpen = { playerOpen = true },
-                        onDismiss = { controller?.pause(); miniClosed = true }
+                        onDismiss = { controller?.pause(); miniClosed = true },
+                        previousSong = before,
+                        nextSong = after,
+                        onSwipePrevious = { previousDirect(keepPaused = true) }
                     )
                 }
             }

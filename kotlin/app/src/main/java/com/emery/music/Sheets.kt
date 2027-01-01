@@ -162,6 +162,10 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.unit.Velocity
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.rememberDraggableState
+import androidx.compose.foundation.gestures.draggable
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalConfiguration
@@ -216,16 +220,85 @@ internal fun BottomSheet(
 ) {
     var shown by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { shown = true }
-    // Arrastar para baixo pela pegada fecha, como nos players de
-    // referencia; soltar antes do limite volta com mola. Tocar
-    // fora tambem fecha. Nada mais fecha a folha sozinho.
+    // Arrastar para baixo de qualquer ponto da folha fecha: pela
+    // pegada, pelo meio ou por cima de um item. Em lista que rola,
+    // a lista manda ate chegar no topo e so a sobra desce a folha.
+    // Soltar antes do limite volta com mola; tocar fora fecha.
     var dragY by remember { mutableFloatStateOf(0f) }
+    var sheetHeight by remember { mutableIntStateOf(0) }
+    var closing by remember { mutableStateOf(false) }
+    var returnJob by remember { mutableStateOf<Job?>(null) }
     val sheetScope = rememberCoroutineScope()
+    val dismiss by rememberUpdatedState(onDismiss)
     val dismissPx = with(LocalDensity.current) { 90.dp.toPx() }
+    val flingDistancePx = with(LocalDensity.current) { 24.dp.toPx() }
     val alpha by animateFloatAsState(if (shown) 1f else 0f, tween(280), label = "folha-veu")
+
+    fun drag(delta: Float): Float {
+        if (closing) return 0f
+        returnJob?.cancel()
+        val before = dragY
+        dragY = (dragY + delta).coerceAtLeast(0f)
+        return dragY - before
+    }
+
+    fun release(velocity: Float) {
+        if (closing || dragY <= 0f) return
+        returnJob?.cancel()
+        val flung = velocity > 1200f && dragY > flingDistancePx
+        if (flung || (dragY > dismissPx && velocity > -600f)) {
+            closing = true
+            sheetScope.launch {
+                val target = sheetHeight.toFloat().coerceAtLeast(dragY)
+                animate(dragY, target, 0f, tween(180)) { v, _ -> dragY = v }
+                dismiss()
+                // Se a folha continuar em cena com outro conteudo,
+                // ela volta ao lugar em vez de ficar escondida.
+                withFrameNanos { }
+                withFrameNanos { }
+                dragY = 0f
+                closing = false
+            }
+        } else {
+            returnJob = sheetScope.launch {
+                animate(dragY, 0f, 0f,
+                    spring(dampingRatio = 0.86f, stiffness = 520f)) { v, _ -> dragY = v }
+            }
+        }
+    }
+
+    val scrollHandoff = remember {
+        object : NestedScrollConnection {
+            // Folha ja descida e dedo voltando: ela sobe antes de a
+            // lista comecar a rolar.
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset =
+                if (source == NestedScrollSource.Drag && available.y < 0f && dragY > 0f) {
+                    Offset(0f, drag(available.y))
+                } else Offset.Zero
+
+            // Sobra do arrasto com a lista no topo. So o dedo conta:
+            // o embalo de uma rolagem nao fecha a folha sozinho.
+            override fun onPostScroll(
+                consumed: Offset, available: Offset, source: NestedScrollSource
+            ): Offset =
+                if (source == NestedScrollSource.Drag && available.y > 0f) {
+                    Offset(0f, drag(available.y))
+                } else Offset.Zero
+
+            override suspend fun onPreFling(available: Velocity): Velocity {
+                if (dragY <= 0f) return Velocity.Zero
+                release(available.y)
+                return available
+            }
+        }
+    }
+
     Box(modifier = Modifier.fillMaxSize()) {
         Box(
             modifier = Modifier.fillMaxSize().alpha(alpha)
+                .graphicsLayer {
+                    this.alpha = 1f - (dragY / sheetHeight.coerceAtLeast(1)).coerceIn(0f, 1f)
+                }
                 .background(Color.Black.copy(alpha = 0.52f)).tap { onDismiss() }
         )
         AnimatedVisibility(
@@ -236,6 +309,15 @@ internal fun BottomSheet(
         ) {
             Column(
                 modifier = Modifier.fillMaxWidth()
+                    // Gestos antes da camada que desloca a folha, para
+                    // o dedo ser medido num no que nao se mexe.
+                    .onSizeChanged { sheetHeight = it.height }
+                    .nestedScroll(scrollHandoff)
+                    .draggable(
+                        state = rememberDraggableState { delta -> drag(delta) },
+                        orientation = Orientation.Vertical,
+                        onDragStopped = { velocity -> release(velocity) }
+                    )
                     .graphicsLayer { translationY = dragY }
                     .clip(RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp))
                     .background(lerp(ThemeState.colors.bg2, TintState.deep, if (TintState.active) 0.10f else 0f))
@@ -243,31 +325,7 @@ internal fun BottomSheet(
                     .padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 20.dp)
             ) {
                 Box(
-                    modifier = Modifier.fillMaxWidth().height(28.dp)
-                        .pointerInput(Unit) {
-                            detectVerticalDragGestures(
-                                onDragEnd = {
-                                    if (dragY > dismissPx) onDismiss()
-                                    else sheetScope.launch {
-                                        animate(dragY, 0f, 0f,
-                                            spring(dampingRatio = 0.86f, stiffness = 520f)) { v, _ ->
-                                            dragY = v
-                                        }
-                                    }
-                                },
-                                onDragCancel = {
-                                    sheetScope.launch {
-                                        animate(dragY, 0f, 0f,
-                                            spring(dampingRatio = 0.86f, stiffness = 520f)) { v, _ ->
-                                            dragY = v
-                                        }
-                                    }
-                                }
-                            ) { change, dragAmount ->
-                                change.consume()
-                                dragY = (dragY + dragAmount).coerceAtLeast(0f)
-                            }
-                        },
+                    modifier = Modifier.fillMaxWidth().height(28.dp),
                     contentAlignment = Alignment.TopCenter
                 ) {
                     Box(
