@@ -47,6 +47,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -61,6 +62,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -69,6 +71,8 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
@@ -83,6 +87,7 @@ import java.io.File
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -91,35 +96,26 @@ import kotlinx.coroutines.withContext
  * Modo carro da previa aprovada: paisagem otimizado fiel ao Groove
  * Music de PC, artista passando ao fundo com o movimento aprovado,
  * capa do album ao lado das informacoes e controles e botoes iguais
- * aos do modo moderno. Oculta em 5 segundos e volta ao tocar.
+ * aos do modo moderno. Os controles ficam na tela e so somem, ou
+ * voltam, quando o usuario toca.
  * Deslizar para cima e para baixo mexe no volume do aparelho, com
  * indicador de vidro e barra vertical. Arrastar para a esquerda vai
  * para a proxima e para a direita volta direto para a anterior,
  * com capa e informacoes acompanhando o dedo.
  */
 /**
- * Largura da fileira capa + informacoes no modo carro, por
- * estado. Ocioso, sem controles e sem letra, usa a largura
- * livre inteira e o titulo grande aparece sem corte. Com os
- * controles visiveis, ou a fila aberta, encolhe para nao
- * invadir a barra e os botoes da direita. Com a letra aberta
- * e os controles ocultos, fica na coluna da esquerda, antes
- * do painel da letra, que ocupa 49% da direita.
+ * Largura da fileira capa + informacoes no modo carro. A capa e o
+ * texto ficam acima dos controles e usam a tela inteira; com a
+ * letra aberta ficam na coluna da esquerda, antes do painel da
+ * letra, que ocupa 49% da direita.
  */
-internal fun carInfoRowWidthDp(
-    screenWidthDp: Float,
-    controlsVisible: Boolean,
-    lyricsOpen: Boolean,
-    queueOpen: Boolean
-): Float {
+internal fun carInfoRowWidthDp(screenWidthDp: Float, lyricsOpen: Boolean): Float {
     val content = screenWidthDp - 60f
-    val controls = minOf(screenWidthDp * 0.48f, 460f)
-    return when {
-        controlsVisible || queueOpen -> content - 36f - controls
-        lyricsOpen -> minOf(content, screenWidthDp * 0.51f - 30f)
-        else -> content
-    }
+    return if (lyricsOpen) minOf(content, screenWidthDp * 0.51f - 30f) else content
 }
+
+/** Quantas aberturas do modo carro ainda mostram o aviso dos gestos. */
+private const val CAR_HINT_TIMES = 3
 
 @Composable
 internal fun CarModeScreen(
@@ -153,11 +149,9 @@ internal fun CarModeScreen(
     }
     var queueOpen by remember { mutableStateOf(false) }
     var controlsVisible by remember { mutableStateOf(true) }
-    var lastTouchMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var hintVisible by remember { mutableStateOf(false) }
     val screenActive by rememberScreenActive()
     val seekDisplay = rememberSeekDisplay(song)
-    var seekScrubbing by remember { mutableStateOf(false) }
     fun seekTo(target: Long) {
         seekDisplay.optimistic = target
         onSeek(target)
@@ -166,14 +160,22 @@ internal fun CarModeScreen(
 
     fun showControls() {
         controlsVisible = true
-        lastTouchMs = System.currentTimeMillis()
     }
-    fun poke() {
-        if (controlsVisible) lastTouchMs = System.currentTimeMillis() else showControls()
+    // Toque simples espera um instante para ver se vem o segundo.
+    val tapJob = remember { arrayOfNulls<Job>(1) }
+    val lastTap = remember { arrayOf(Offset.Zero) }
+    val latestOnToggle by rememberUpdatedState(onToggle)
+    var pauseFlash by remember { mutableIntStateOf(0) }
+    var pauseFlashVisible by remember { mutableStateOf(false) }
+    LaunchedEffect(pauseFlash) {
+        if (pauseFlash == 0) return@LaunchedEffect
+        pauseFlashVisible = true
+        delay(650)
+        pauseFlashVisible = false
     }
-    fun touchVisible() {
-        if (controlsVisible) lastTouchMs = System.currentTimeMillis()
-    }
+    // Onde os controles estao na tela, para o gesto nao virar
+    // volume nem troca de musica em cima deles.
+    val controlsBounds = remember { arrayOf(Rect.Zero) }
 
     // Paisagem travado, tela acesa se a opcao estiver ligada e
     // barras do sistema fora de cena. Sair devolve tudo como estava.
@@ -203,29 +205,16 @@ internal fun CarModeScreen(
     LaunchedEffect(screenActive) {
         if (!screenActive || hintShown) return@LaunchedEffect
         hintShown = true
+        // Aviso so nas primeiras vezes: texto longo para ler
+        // dirigindo nao pode aparecer em toda abertura.
+        val prefs = context.getSharedPreferences("emery", Context.MODE_PRIVATE)
+        val seen = prefs.getInt("carro-dica-vistas-2", 0)
+        if (seen >= CAR_HINT_TIMES) return@LaunchedEffect
         delay(700)
         hintVisible = true
+        prefs.edit().putInt("carro-dica-vistas-2", seen + 1).apply()
         delay(3000)
         hintVisible = false
-    }
-    // Cinco segundos sem toque ocultam, como na previa. Com a fila
-    // aberta os controles nao somem por baixo dela.
-    val scrubActiveRef = remember { arrayOfNulls<LongPressScrubState>(1) }
-    LaunchedEffect(controlsVisible, queueOpen, lastTouchMs, screenActive) {
-        if (!controlsVisible || queueOpen || !screenActive) {
-            return@LaunchedEffect
-        }
-        while (true) {
-            delay(200)
-            // Segurando a barra ou a navegacao longa, mesmo parado
-            // por mais de 5s, os controles nao somem no meio.
-            if (seekScrubbing || scrubActiveRef[0]?.active == true) {
-                lastTouchMs = System.currentTimeMillis()
-            } else if (System.currentTimeMillis() - lastTouchMs > 5000) {
-                controlsVisible = false
-                break
-            }
-        }
     }
     BackHandler(enabled = queueOpen || lyricsOpen) {
         when {
@@ -352,8 +341,8 @@ internal fun CarModeScreen(
             }
             animateMetaAlpha(metaAlpha, 0f, 200) { metaAlpha = it }
             val oldId = currentSongId
+            // Quem ocultou os controles continua sem eles.
             if (direction < 0) onNext() else onPreviousDirect()
-            showControls()
             var waited = 0
             while (currentSongId == oldId && waited < 800) {
                 delay(16); waited += 16
@@ -407,7 +396,6 @@ internal fun CarModeScreen(
     // durante o arrasto e so busca ao soltar, sem virar volume
     // nem troca de musica no caminho.
     val scrubState = remember(song.id) { LongPressScrubState() }
-    scrubActiveRef[0] = scrubState
     val latestScrubActive by rememberUpdatedState(scrubState.active)
 
     BoxWithConstraints(
@@ -415,23 +403,17 @@ internal fun CarModeScreen(
             .longPressScrub(
                 state = scrubState,
                 holdMs = 1000L,
-                canArm = { pos, width, height ->
-                    val xDp = pos.x / density.density
-                    val yDp = pos.y / density.density
-                    val widthDp = width / density.density
-                    val heightDp = height / density.density
+                canArm = { pos, _, _ ->
                     !queueOpen && !swipeAnimating &&
                         !(controlsVisible &&
-                            ((yDp < 82f && xDp > widthDp - 280f) ||
-                                (xDp > widthDp * 0.50f &&
-                                    yDp > heightDp - 158f)))
+                            carOnControls(pos, controlsBounds[0], density.density))
                 },
                 durationMs = {
                     if (pb.durationMs > 0) pb.durationMs else song.durationMs
                 },
                 positionMs = { pb.positionMs },
-                onActivate = { showControls() },
-                onSeek = { showControls(); seekTo(it) }
+                onActivate = {},
+                onSeek = { seekTo(it) }
             )
             .pointerInput(Unit) {
                 val touchSlopPx = viewConfiguration.touchSlop
@@ -493,22 +475,22 @@ internal fun CarModeScreen(
                                 downTime = change.uptimeMillis
                                 axis = null
                                 excluded = latestQueueOpen || latestSwipeAnimating ||
-                                    // Botoes do topo e painel de controles
-                                    // da base ficam fora do gesto, como
-                                    // na previa: botao e progresso nao
-                                    // viram volume nem troca de musica.
+                                    // Botoes do topo e controles ficam
+                                    // fora do gesto: botao e progresso
+                                    // nao viram volume nem troca de musica.
                                     latestControlsVisible &&
                                     ((yDp < 82f && xDp > widthDp - 280f) ||
-                                        (xDp > widthDp * 0.50f && yDp > heightDp - 158f))
+                                        carOnControls(
+                                            change.position, controlsBounds[0],
+                                            density.density
+                                        ))
                                 // Com a letra aberta e os controles
-                                // ocultos, as faixas de cima e de
-                                // baixo so mostram: o toque nao chega
-                                // na linha atras. Sobre a letra, o
-                                // arrasto tambem nao rola nem busca
-                                // a linha, quem manda e o gesto.
+                                // ocultos, a faixa de cima so mostra: o
+                                // toque nao chega na linha atras. Sobre a
+                                // letra, o arrasto tambem nao rola nem
+                                // busca a linha, quem manda e o gesto.
                                 consumeFromDown = !excluded && latestLyricsOpen &&
-                                    !latestControlsVisible &&
-                                    (yDp < 74f || yDp > heightDp - 148f)
+                                    !latestControlsVisible && yDp < 74f
                                 startVolume = deviceVolumePercent()
                                 volumePercent = startVolume
                                 if (consumeFromDown) change.consume()
@@ -525,13 +507,11 @@ internal fun CarModeScreen(
                                 when (axis) {
                                     'y' -> {
                                         applyVolume(startVolume - dyDp * 0.32f)
-                                        touchVisible()
                                     }
                                     'x' -> {
                                         val follow = (dxDp * 0.6f).coerceIn(-140f, 140f)
                                         scope.launch { metaOffset.snapTo(follow) }
                                         metaAlpha = 1f - minOf(0.45f, abs(dxDp) / 320f)
-                                        touchVisible()
                                     }
                                 }
                             }
@@ -557,32 +537,38 @@ internal fun CarModeScreen(
                                     wasExcluded -> Unit
                                     wasAxis == 'y' -> {
                                         volumeHudToken = System.currentTimeMillis()
-                                        touchVisible()
                                     }
                                     wasAxis == 'x' -> {
                                         if (abs(dxDp) >= 72f) {
                                             commitSwipe(if (dxDp < 0) -1 else 1)
                                         } else {
                                             settleMeta()
-                                            touchVisible()
                                         }
                                     }
                                     change.uptimeMillis - downTime < 500 &&
                                         maxOf(abs(dxDp), abs(dyDp)) * density.density <= touchSlopPx -> {
                                         val onLyrics = latestLyricsOpen &&
-                                            xDp > widthDp * 0.51f &&
-                                            yDp >= 74f && yDp <= heightDp - 148f
+                                            xDp > widthDp * 0.51f && yDp >= 74f
+                                        val second = tapJob[0]?.isActive == true &&
+                                            (change.position - lastTap[0]).getDistance() <
+                                            64f * density.density
+                                        tapJob[0]?.cancel()
+                                        tapJob[0] = null
                                         when {
                                             // Meio da letra: a linha recebe
-                                            // o toque e pula, controles
-                                            // vem junto pelo observador.
-                                            onLyrics -> poke()
-                                            !latestControlsVisible -> showControls()
-                                            // Letra aberta: tocar fora so
-                                            // renova o tempo, nao oculta
-                                            // no meio da leitura.
-                                            latestLyricsOpen -> touchVisible()
-                                            else -> controlsVisible = false
+                                            // o toque e pula.
+                                            onLyrics -> showControls()
+                                            second -> {
+                                                latestOnToggle()
+                                                pauseFlash++
+                                            }
+                                            else -> {
+                                                lastTap[0] = change.position
+                                                tapJob[0] = scope.launch {
+                                                    delay(300)
+                                                    controlsVisible = !latestControlsVisible
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -679,7 +665,7 @@ internal fun CarModeScreen(
                     contrast = contrast,
                     carMode = true,
                     onSeek = { showControls(); seekTo(it) },
-                    onUserTouch = { poke() },
+                    onUserTouch = {},
                     onCloseLyrics = { lyricsOpen = false; showControls() },
                     modifier = Modifier.fillMaxSize(),
                     interactive = lyricsOpen,
@@ -688,41 +674,17 @@ internal fun CarModeScreen(
             }
         }
 
-        // Escudo nos vaos dos controles com a letra aberta: tocar
-        // entre botoes, tempos e transporte nao cai na linha atras
-        // e nao pula a musica. Fica por cima da letra e por baixo
-        // das fileiras de controles, que sao compostas depois.
-        if (lyricsOpen) {
+        // Escudo nos vaos dos botoes do topo com a letra aberta:
+        // tocar entre eles nao cai na linha atras e nao pula a
+        // musica. Fica por cima da letra e por baixo dos botoes.
+        if (lyricsOpen && controlsVisible) {
             Box(
                 modifier = Modifier.align(Alignment.TopEnd)
-                    .fillMaxWidth(0.52f).height(82.dp)
+                    .fillMaxWidth(0.49f).height(82.dp)
                     .pointerInput(Unit) {
                         awaitPointerEventScope {
                             while (true) {
-                                val event = awaitPointerEvent()
-                                event.changes.forEach { it.consume() }
-                                val change = event.changes.firstOrNull()
-                                    ?: continue
-                                if (!change.pressed && change.previousPressed &&
-                                    event.type == PointerEventType.Release
-                                ) poke()
-                            }
-                        }
-                    }
-            )
-            Box(
-                modifier = Modifier.align(Alignment.BottomEnd)
-                    .fillMaxWidth(0.52f).height(158.dp)
-                    .pointerInput(Unit) {
-                        awaitPointerEventScope {
-                            while (true) {
-                                val event = awaitPointerEvent()
-                                event.changes.forEach { it.consume() }
-                                val change = event.changes.firstOrNull()
-                                    ?: continue
-                                if (!change.pressed && change.previousPressed &&
-                                    event.type == PointerEventType.Release
-                                ) poke()
+                                awaitPointerEvent().changes.forEach { it.consume() }
                             }
                         }
                     }
@@ -765,7 +727,6 @@ internal fun CarModeScreen(
                         enabled = controlsVisible
                     ) {
                         lyricsOpen = !lyricsOpen
-                        showControls()
                     }
                 }
                 CarGlassButton(
@@ -774,16 +735,12 @@ internal fun CarModeScreen(
                     enabled = controlsVisible
                 ) {
                     queueOpen = true
-                    showControls()
                 }
                 Box(
                     modifier = Modifier.size(46.dp).clip(CircleShape)
                         .background(Color(0xFF0A0814).copy(alpha = 0.34f))
                         .border(1.dp, Color.White.copy(alpha = 0.34f), CircleShape)
-                        .tap(enabled = controlsVisible) {
-                            onFavorite()
-                            poke()
-                        },
+                        .tap(enabled = controlsVisible) { onFavorite() },
                     contentAlignment = Alignment.Center
                 ) {
                     LineIcon(
@@ -811,33 +768,33 @@ internal fun CarModeScreen(
             }
         }
 
-        // Base: capa e informacoes a esquerda, sempre visiveis, e
-        // o painel do moderno a direita, tempos acima da barra
-        // fina e transporte so com contorno. A largura das
-        // informacoes anima por estado: ocioso usa a tela livre
-        // e o titulo aparece inteiro, controles ou letra
-        // encolhem para a coluna da esquerda. Os controles ficam
-        // sobrepostos a direita, sem apertar ao desvanecer.
+        // Base: capa e informacoes em cima, na largura toda, e os
+        // controles embaixo. Ocultando os controles com um toque,
+        // a capa e o texto descem para a base.
         val infoRowWidth by animateDpAsState(
-            targetValue = carInfoRowWidthDp(
-                screenWidth.value, controlsVisible, lyricsOpen, queueOpen
-            ).dp,
+            targetValue = carInfoRowWidthDp(screenWidth.value, lyricsOpen).dp,
             animationSpec = tween(450), label = "carro-informacoes"
+        )
+        var controlsHeightPx by remember { mutableIntStateOf(0) }
+        val infoLift by animateDpAsState(
+            targetValue = if (controlsVisible) {
+                with(density) { controlsHeightPx.toDp() } + 6.dp
+            } else 0.dp,
+            animationSpec = tween(450), label = "carro-subida"
         )
         Box(
             modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()
                 .navigationBarsPadding()
-                .padding(start = 30.dp, end = 30.dp, bottom = 24.dp)
+                .padding(start = 30.dp, end = 30.dp, bottom = 16.dp)
         ) {
             Row(
                 modifier = Modifier.align(Alignment.BottomStart)
+                    .padding(bottom = infoLift)
                     .width(infoRowWidth)
                     .graphicsLayer {
                         translationX = metaOffset.value * density.density
-                        translationY = (1f - controlsAlphaState.value) * 10f * density.density
                         alpha = metaAlpha
-                    }
-                    .padding(bottom = 6.dp),
+                    },
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(22.dp)
             ) {
@@ -870,15 +827,16 @@ internal fun CarModeScreen(
                     }
                 ) {
                     Text(
-                        song.title, color = Color.White, fontSize = 33.sp,
-                        lineHeight = (33f * 1.08f).sp, fontWeight = FontWeight.ExtraBold,
+                        song.title, color = Color.White,
+                        fontSize = if (lyricsOpen) 28.sp else 33.sp,
+                        lineHeight = ((if (lyricsOpen) 28f else 33f) * 1.08f).sp, fontWeight = FontWeight.ExtraBold,
                         letterSpacing = (-0.35).sp, fontFamily = EmeryFont,
                         maxLines = 1, overflow = TextOverflow.Ellipsis
                     )
                     Text(
                         song.artist, color = Color.White.copy(alpha = 0.78f),
-                        fontSize = 25.sp,
-                        lineHeight = (25f * 1.15f).sp,
+                        fontSize = if (lyricsOpen) 21.sp else 25.sp,
+                        lineHeight = ((if (lyricsOpen) 21f else 25f) * 1.15f).sp,
                         fontWeight = FontWeight.Medium, fontFamily = EmeryFont,
                         maxLines = 1, overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.padding(top = 3.dp)
@@ -887,8 +845,8 @@ internal fun CarModeScreen(
                         listOf(song.album, if (song.year > 0) song.year.toString() else "")
                             .filter { it.isNotBlank() }.joinToString(" · "),
                         color = Color.White.copy(alpha = 0.52f),
-                        fontSize = 20.sp,
-                        lineHeight = (20f * 1.18f).sp,
+                        fontSize = if (lyricsOpen) 17.sp else 20.sp,
+                        lineHeight = ((if (lyricsOpen) 17f else 20f) * 1.18f).sp,
                         fontWeight = FontWeight.Medium, fontFamily = EmeryFont,
                         maxLines = 1, overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.padding(top = 2.dp)
@@ -896,9 +854,19 @@ internal fun CarModeScreen(
                 }
             }
 
+            // Centrados e sem ir ate as bordas, para sobrar tela
+            // livre para os gestos; com a letra, na esquerda.
             Column(
-                modifier = Modifier.align(Alignment.BottomEnd)
-                    .width(minOf(screenWidth * 0.48f, 460.dp))
+                modifier = Modifier
+                    .align(if (lyricsOpen) Alignment.BottomStart else Alignment.BottomCenter)
+                    .width(
+                        if (lyricsOpen) infoRowWidth
+                        else minOf(screenWidth - 60.dp, 540.dp)
+                    )
+                    .onGloballyPositioned {
+                        controlsHeightPx = it.size.height
+                        controlsBounds[0] = it.boundsInRoot()
+                    }
                     .graphicsLayer {
                         alpha = controlsAlphaState.value
                         translationY = (1f - controlsAlphaState.value) * 16f
@@ -908,43 +876,34 @@ internal fun CarModeScreen(
                     song = song, pb = pb,
                     display = seekDisplay,
                     controlsVisible = controlsVisible,
-                    onTouch = { poke() },
-                    onScrubbing = { seekScrubbing = it },
+                    onTouch = {},
+                    onScrubbing = {},
                     onSeek = { seekTo(it) }
                 )
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.Center
                 ) {
                     Box(
-                        modifier = Modifier.size(54.dp).clip(CircleShape)
-                            .tap(enabled = controlsVisible) {
-                                onPreviousDirect()
-                                showControls()
-                            },
+                        modifier = Modifier.size(76.dp).clip(CircleShape)
+                            .tap(enabled = controlsVisible) { onPreviousDirect() },
                         contentAlignment = Alignment.Center
-                    ) { OutlineSkip(next = false, modifier = Modifier.size(32.dp)) }
-                    Spacer(Modifier.width(36.dp))
+                    ) { OutlineSkip(next = false, modifier = Modifier.size(44.dp)) }
+                    Spacer(Modifier.width(28.dp))
                     Box(
-                        modifier = Modifier.size(62.dp).clip(CircleShape)
+                        modifier = Modifier.size(84.dp).clip(CircleShape)
                             .background(Color(0xFF0A0814).copy(alpha = 0.22f))
-                            .border(1.6.dp, Color.White.copy(alpha = 0.9f), CircleShape)
-                            .tap(enabled = controlsVisible) {
-                                onToggle()
-                                poke()
-                            },
+                            .border(2.dp, Color.White.copy(alpha = 0.9f), CircleShape)
+                            .tap(enabled = controlsVisible) { onToggle() },
                         contentAlignment = Alignment.Center
-                    ) { OutlinePlayPause(pb.playing, Modifier.size(30.dp)) }
-                    Spacer(Modifier.width(36.dp))
+                    ) { OutlinePlayPause(pb.playing, Modifier.size(40.dp)) }
+                    Spacer(Modifier.width(28.dp))
                     Box(
-                        modifier = Modifier.size(54.dp).clip(CircleShape)
-                            .tap(enabled = controlsVisible) {
-                                onNext()
-                                showControls()
-                            },
+                        modifier = Modifier.size(76.dp).clip(CircleShape)
+                            .tap(enabled = controlsVisible) { onNext() },
                         contentAlignment = Alignment.Center
-                    ) { OutlineSkip(next = true, modifier = Modifier.size(32.dp)) }
+                    ) { OutlineSkip(next = true, modifier = Modifier.size(44.dp)) }
                 }
             }
         }
@@ -965,11 +924,26 @@ internal fun CarModeScreen(
                 Text(
                     "Deslize para cima e para baixo: volume. " +
                         "Para os lados: trocar de música. " +
-                        "Segure um segundo e arraste: navegar na música.",
+                        "Segure um segundo e arraste: navegar na música. " +
+                        "Toque duas vezes: pausar e continuar.",
                     color = Color.White, fontSize = 15.sp,
                     fontWeight = FontWeight.Bold, fontFamily = EmeryFont
                 )
             }
+        }
+
+        // Confirmacao do toque duplo, grande para ver de relance.
+        AnimatedVisibility(
+            visible = pauseFlashVisible,
+            enter = fadeIn(tween(120)),
+            exit = fadeOut(tween(260)),
+            modifier = Modifier.align(Alignment.Center)
+        ) {
+            Box(
+                modifier = Modifier.size(112.dp).clip(CircleShape)
+                    .background(Color(0xFF0A0D14).copy(alpha = 0.72f)),
+                contentAlignment = Alignment.Center
+            ) { OutlinePlayPause(pb.playing, Modifier.size(52.dp)) }
         }
 
         // Indicador de volume: vidro no centro, porcentagem em
@@ -1252,7 +1226,7 @@ private fun CarSeekBar(
     Row(modifier = Modifier.fillMaxWidth()) {
         Text(
             formatDuration((progress * durationMs).toLong()),
-            color = Color.White.copy(alpha = 0.8f), fontSize = 12.sp,
+            color = Color.White.copy(alpha = 0.8f), fontSize = 16.sp,
             fontWeight = FontWeight.SemiBold, fontFamily = EmeryFont
         )
         Spacer(Modifier.weight(1f))
@@ -1261,7 +1235,7 @@ private fun CarSeekBar(
             else "-" + formatDuration(
                 (durationMs - progress * durationMs).toLong().coerceAtLeast(0)
             ),
-            color = Color.White.copy(alpha = 0.8f), fontSize = 12.sp,
+            color = Color.White.copy(alpha = 0.8f), fontSize = 16.sp,
             fontWeight = FontWeight.SemiBold, fontFamily = EmeryFont,
             modifier = Modifier.tap(enabled = controlsVisible) {
                 display.showTotal = !display.showTotal
@@ -1270,7 +1244,7 @@ private fun CarSeekBar(
         )
     }
     Box(
-        modifier = Modifier.fillMaxWidth().height(28.dp)
+        modifier = Modifier.fillMaxWidth().height(40.dp)
             .seekGesture(
                 canSeek = { controlsVisible },
                 onTouch = onTouch,
@@ -1284,27 +1258,31 @@ private fun CarSeekBar(
         contentAlignment = Alignment.CenterStart
     ) {
         Box(
-            modifier = Modifier.fillMaxWidth().height(3.dp)
+            modifier = Modifier.fillMaxWidth().height(6.dp)
                 .clip(RoundedCornerShape(999.dp))
                 .background(Color.White.copy(alpha = 0.3f))
         )
         Box(
-            modifier = Modifier.fillMaxWidth(progress).height(3.dp)
+            modifier = Modifier.fillMaxWidth(progress).height(6.dp)
                 .clip(RoundedCornerShape(999.dp))
                 .background(Color.White.copy(alpha = 0.96f))
         )
         Box(
-            modifier = Modifier.fillMaxWidth(progress).height(16.dp),
+            modifier = Modifier.fillMaxWidth(progress).height(24.dp),
             contentAlignment = Alignment.CenterEnd
         ) {
             // Circulo branco limpo, sem sombra, igual ao classico.
             Box(
-                modifier = Modifier.size(11.dp).clip(CircleShape)
+                modifier = Modifier.size(20.dp).clip(CircleShape)
                     .background(Color.White)
             )
         }
     }
 }
+
+/** Toque sobre os controles, com uma folga em volta deles. */
+private fun carOnControls(position: Offset, bounds: Rect, density: Float): Boolean =
+    !bounds.isEmpty && bounds.inflate(8f * density).contains(position)
 
 private suspend fun animateMetaAlpha(
     from: Float,
