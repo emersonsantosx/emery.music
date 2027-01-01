@@ -525,6 +525,7 @@ internal fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
     var queueGeneration by remember { mutableIntStateOf(0) }
     var libraryGeneration by remember { mutableIntStateOf(0) }
     var syncSong by remember { mutableStateOf<Song?>(null) }
+    var testSong by remember { mutableStateOf<Song?>(null) }
     var createForSong by remember { mutableStateOf<Song?>(null) }
     var createForSongs by remember { mutableStateOf<List<Song>>(emptyList()) }
     var creatingPlaylist by remember { mutableStateOf(false) }
@@ -594,7 +595,7 @@ internal fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
     // na tela inicial sem nada aberto.
     BackHandler(
         enabled = pickerSong != null || pickerBlock != null || optionsSong != null || blockOptions != null || queueOpen || sortSheet != null ||
-            syncSong != null ||
+            syncSong != null || testSong != null ||
             creatingPlaylist || namingEqPreset || renameTarget != null ||
             deleteTarget != null || lyricsOpen || playerOpen || carOpen || searchOpen ||
             detailStack.isNotEmpty() || tab != Tab.Inicio
@@ -602,6 +603,7 @@ internal fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
         when {
             sortSheet != null -> sortSheet = null
             syncSong != null -> syncSong = null
+            testSong != null -> testSong = null
             pickerSong != null -> pickerSong = null
             pickerBlock != null -> pickerBlock = null
             optionsSong != null -> {
@@ -3117,9 +3119,17 @@ internal fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                     onLyricSync = if (optSong.id == pb.currentId && config.lyrics) ({
                         optionsSong = null
                         syncSong = optSong
+                    }) else null,
+                    onTestLyrics = if (optSong.id == pb.currentId && config.lyrics) ({
+                        optionsSong = null
+                        testSong = optSong
                     }) else null
                 )
             }
+        }
+
+        testSong?.let { song ->
+            LyricTestSheet(song) { testSong = null }
         }
 
         syncSong?.let { song ->

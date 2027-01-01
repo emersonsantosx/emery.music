@@ -367,7 +367,8 @@ internal fun SongOptionsSheet(
     onArtist: () -> Unit,
     onShare: () -> Unit,
     onLyricSync: (() -> Unit)? = null,
-    onCarMode: (() -> Unit)? = null
+    onCarMode: (() -> Unit)? = null,
+    onTestLyrics: (() -> Unit)? = null
 ) {
     BottomSheet(onDismiss, scrollable = true) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -402,6 +403,9 @@ internal fun SongOptionsSheet(
         SheetItem(LineIcons.share, "Compartilhar") { onShare() }
         if (onLyricSync != null) {
             SheetItem(LineIcons.quotes, "Sincronia da letra") { onLyricSync() }
+        }
+        if (onTestLyrics != null) {
+            SheetItem(LineIcons.quotes, "Testar fontes da letra") { onTestLyrics() }
         }
         if (onCarMode != null) {
             SheetItem(LineIcons.car, "Modo carro") { onCarMode() }
