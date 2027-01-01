@@ -13,6 +13,7 @@ internal class LyricCandidate(
     val score: Int
 ) {
     val censored = lines.any { "**" in it.text }
+    val glued = isGlued(lines)
     val byWord = lines.any { line -> line.words.any { it.startMs >= 0 } }
 }
 

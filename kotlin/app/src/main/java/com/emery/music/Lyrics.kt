@@ -967,10 +967,15 @@ internal fun LyricsView(
                         )
                     }
                 }
-                if (!result?.credit.isNullOrBlank()) {
+                // De onde veio, para saber qual fonte culpar quando
+                // a letra vier errada. Credito exigido vale por si.
+                val origin = result?.credit?.ifBlank { null }
+                    ?: Lyrics.SOURCES.firstOrNull { it.id == result?.sourceId }
+                        ?.let { "Fonte: ${it.name}" }
+                if (origin != null) {
                     item {
                         Text(
-                            result?.credit.orEmpty(),
+                            origin,
                             color = Color.White.copy(alpha = 0.45f),
                             fontSize = 13.sp, fontWeight = FontWeight.Medium,
                             fontFamily = EmeryFont,
