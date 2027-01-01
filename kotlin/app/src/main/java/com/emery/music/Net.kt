@@ -1766,11 +1766,15 @@ object Lyrics {
                 plausibleTiming(cached.lines, song.durationMs)
             ) {
                 val byWord = cached.lines.any { line -> line.words.any { it.startMs >= 0 } }
-                if (byWord || cached.searches >= 2) {
+                // Palavras grudadas guardadas: procura de novo.
+                val glued = isGlued(cached.lines)
+                if (!glued && (byWord || cached.searches >= 2)) {
                     CacheStore.touch(file)
                     return cached
                 }
-                stale = cached
+                stale = if (glued) {
+                    cached.copy(lines = respace(cached.lines, emptyList()))
+                } else cached
             }
         }
         val configSig = saveConfig(config)
@@ -1824,7 +1828,9 @@ object Lyrics {
             val choice = pickLyrics(found)
             if (choice != null && choice.confirmed) {
                 // Ja por palavra, ou a procura passou do razoavel.
-                if (choice.candidate.byWord ||
+                // Grudada espera outra fonte para copiar os espacos.
+                val readable = !choice.candidate.glued || found.any { !it.glued }
+                if ((choice.candidate.byWord && readable) ||
                     System.currentTimeMillis() - startedAt > 12000
                 ) break
             }
@@ -1839,8 +1845,12 @@ object Lyrics {
             return if (anyResponded) keep(context, kept, file, noneFile) else kept
         }
         if (choice != null) {
+            val picked = choice.candidate
+            val lines = if (picked.glued) {
+                respace(picked.lines, found.filter { !it.glued }.map { it.lines })
+            } else picked.lines
             val done = LyricsResult(
-                choice.candidate.lines, choice.candidate.sourceId,
+                lines, choice.candidate.sourceId,
                 choice.candidate.credit, searches = searches
             )
             // Reserva sem confirmacao so fica guardada se todas
@@ -1973,10 +1983,12 @@ object Lyrics {
                     // como no print do Emerson. Quem nao tem espaco
                     // antes e a silaba seguinte a uma com part=true.
                     var previousPart = false
+                    var previousRaw = ""
                     var first = true
                     for (j in 0 until array.length()) {
                         val w = array.optJSONObject(j) ?: continue
-                        val text = w.optString("text").trim()
+                        val raw = w.optString("text")
+                        val text = raw.trim()
                         if (text.isBlank()) {
                             previousPart = w.optBoolean("part")
                             continue
@@ -1986,8 +1998,11 @@ object Lyrics {
                             ?: (start + w.optLong("duration"))
                         words += LyricWord(
                             text, start, end, backing,
-                            spaceBefore = !first && !previousPart
+                            spaceBefore = !first && (!previousPart ||
+                                raw.firstOrNull()?.isWhitespace() == true ||
+                                previousRaw.lastOrNull()?.isWhitespace() == true)
                         )
+                        previousRaw = raw
                         first = false
                         previousPart = w.optBoolean("part")
                     }
@@ -2111,6 +2126,7 @@ object Lyrics {
             }
             val words = mutableListOf<LyricWord>()
             var previousSpanEnd = -1
+            var previousRawText = ""
             for (s in span.findAll(inner)) {
                 val start = clock(attrValue(s.groupValues[1], "begin"))
                 val end = clock(attrValue(s.groupValues[1], "end"))
@@ -2147,8 +2163,10 @@ object Lyrics {
                     if (end > start) end else start + 300, backing,
                     spaceBefore = previousSpanEnd >= 0 &&
                         (between.any { it.isWhitespace() } ||
-                            rawText.firstOrNull()?.isWhitespace() == true)
+                            rawText.firstOrNull()?.isWhitespace() == true ||
+                            previousRawText.lastOrNull()?.isWhitespace() == true)
                 )
+                previousRawText = rawText
                 previousSpanEnd = s.range.last + 1
             }
             val plain = unescapeXml(inner.replace(Regex("<[^>]+>"), " "))
