@@ -18,10 +18,21 @@ import java.util.concurrent.atomic.AtomicLong
  * sem uso quando passa dele.
  */
 object CacheStore {
-    /** Teto dos downloads guardados, em bytes: 64 MB. */
-    // 40 MB gerenciados + 24 MB do Coil = teto real de 64 MB
-    // (auditoria 26: antes o Coil ficava fora da conta).
-    const val MAX_BYTES: Long = 40L * 1024 * 1024
+    /** Opcoes do limite de imagens, em MB, escolhido em
+     *  Configuracoes. O Coil fica com 24 MB dentro dele. */
+    val LIMITS = listOf(64, 128, 256, 512)
+    const val LIMIT_KEY = "cache-limite-mb"
+    private const val COIL_MB = 24
+
+    fun limitMb(context: Context): Int =
+        context.getSharedPreferences("emery", Context.MODE_PRIVATE).getInt(LIMIT_KEY, 64)
+
+    private fun maxBytes(context: Context): Long =
+        (limitMb(context) - COIL_MB).coerceAtLeast(16) * 1024L * 1024
+
+    /** Letras e tags sao texto pequeno e fazem falta sem internet:
+     *  nao entram no limite, so saem quando ele limpa. */
+    private val KEPT = listOf("letra-v5", "pasta-tags")
 
     /** Pastas gerenciadas dentro do cache do Android. */
     private val MANAGED = listOf(
@@ -93,10 +104,10 @@ object CacheStore {
      * Marcadores .ok entram na conta e na limpeza como qualquer
      * arquivo: marcador apagado so faz a busca tentar de novo.
      */
-    fun prune(context: Context) {
+    fun prune(context: Context, force: Boolean = false) {
         val now = System.currentTimeMillis()
         val last = lastPruneAt.get()
-        if (now - last < 60_000L) return
+        if (!force && now - last < 60_000L) return
         if (!lastPruneAt.compareAndSet(last, now)) return
         try {
             // Cache de versao antiga nao e mais lido: apaga sempre,
@@ -110,7 +121,7 @@ object CacheStore {
             val files = mutableListOf<File>()
             var total = 0L
             for (name in MANAGED) {
-                if (name in OBSOLETE) continue
+                if (name in OBSOLETE || name in KEPT) continue
                 val dir = File(context.cacheDir, name)
                 dir.walkTopDown().forEach { file ->
                     if (!file.isFile) return@forEach
@@ -124,12 +135,13 @@ object CacheStore {
                     total += file.length()
                 }
             }
-            if (total <= MAX_BYTES) return
+            val limit = maxBytes(context)
+            if (total <= limit) return
             // Apaga ate 90% do teto, para nao limpar de novo no
             // proximo download pequeno. Arquivo recem-baixado nao
             // entra: a poda roda logo depois do download e nao pode
             // apagar justamente o que acabou de chegar e esta em uso.
-            val target = MAX_BYTES * 9 / 10
+            val target = limit * 9 / 10
             for (file in files.sortedBy { it.lastModified() }) {
                 if (total <= target) break
                 if (now - file.lastModified() < 60_000L) continue
@@ -200,4 +212,34 @@ object CacheStore {
         }
         source.deleteRecursively()
     }
+
+    /** Espaco ocupado por um tipo de download. */
+    fun size(context: Context, kind: CacheKind): Long =
+        folders(context, kind).sumOf { dir ->
+            dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+        }
+
+    /** Apaga os downloads de um tipo; voltam quando forem pedidos. */
+    fun clear(context: Context, kind: CacheKind) {
+        try {
+            folders(context, kind).forEach { dir ->
+                // So os arquivos: a pasta fica, para uma escrita em
+                // andamento nao ficar sem destino.
+                dir.walkTopDown().filter { it.isFile }.forEach { it.delete() }
+            }
+        } catch (_: Exception) {}
+    }
+
+    private fun folders(context: Context, kind: CacheKind): List<File> =
+        context.cacheDir.listFiles().orEmpty().filter { dir ->
+            dir.isDirectory && kind.prefixes.any { dir.name.startsWith(it) }
+        }
+}
+
+/** Os tipos mostrados na tela de armazenamento. */
+enum class CacheKind(val label: String, val prefixes: List<String>) {
+    PHOTOS("Fotos de artistas", listOf("artista-", "rostos-")),
+    COVERS("Capas", listOf("capas-pasta", "image_cache")),
+    LYRICS("Letras", listOf("letra-")),
+    BIOS("Biografias", listOf("sobre-"))
 }

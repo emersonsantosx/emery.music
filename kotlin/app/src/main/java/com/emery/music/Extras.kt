@@ -157,7 +157,9 @@ internal data class BackupData(
     // Nome e ajuste codificado. Copia antiga nao tem.
     val eqPresets: List<Pair<String, String>> = emptyList(),
     // Aparencia, reproducao, letras e o som de cada aparelho.
-    val settings: Map<String, Any> = emptyMap()
+    val settings: Map<String, Any> = emptyMap(),
+    // Mais tocadas, por chave da musica.
+    val playCounts: Map<String, PlayCount> = emptyMap()
 )
 
 internal fun encodeBackup(data: BackupData): String {
@@ -188,6 +190,11 @@ internal fun encodeBackup(data: BackupData): String {
         .put("letra-ajustes", offsets)
         .put("predefinicoes-eq", presets)
         .put("ajustes", settings)
+        .put("contagem", JSONObject().also { counts ->
+            data.playCounts.forEach { (key, c) ->
+                counts.put(key, JSONArray().put(c.plays).put(c.lastAt))
+            }
+        })
         .toString()
 }
 
@@ -223,6 +230,12 @@ internal fun decodeBackup(text: String): BackupData? = try {
         } ?: emptyList(),
         settings = root.optJSONObject("ajustes")?.let { obj ->
             backupSettings(obj.keys().asSequence().associateWith { obj.opt(it) })
+        } ?: emptyMap(),
+        playCounts = root.optJSONObject("contagem")?.let { obj ->
+            obj.keys().asSequence().mapNotNull { key ->
+                val a = obj.optJSONArray(key) ?: return@mapNotNull null
+                key to PlayCount(a.optInt(0), a.optLong(1), Long.MIN_VALUE)
+            }.toMap()
         } ?: emptyMap()
     )
 } catch (_: Exception) { null }
