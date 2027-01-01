@@ -1663,20 +1663,16 @@ object Lyrics {
             "Sincronizada por palavra ou por linha, conforme o que estiver no banco."
         ),
         LyricSource(
-            "lyprio", "Lyprio",
-            "Reúne vários backends num lugar só. Precisa de credencial própria do provedor, ainda sem ela no emery."
-        ),
-        LyricSource(
             "unison", "Unison",
             "Base colaborativa. Pode vir por palavra, por linha ou simples, sem sincronia."
         ),
         LyricSource(
             "lrclib", "LRCLIB",
-            "Base comunitária, sincronizada por linha. É a fonte que o emery. usa hoje."
+            "Base comunitária, sincronizada por linha."
         ),
         LyricSource(
             "kugou", "KuGou",
-            "Sincronizada por linha, forte em música chinesa e asiática."
+            "Palavra por palavra ou por linha, forte em música chinesa e asiática."
         )
     )
 
@@ -1804,7 +1800,6 @@ object Lyrics {
                     "paxsenix" -> fromPaxsenix(song)
                     "betterlyrics" -> fromBetterLyrics(song)
                     "lrcred" -> fromLrcRed(song)
-                    "lyprio" -> fromLyprio(song)
                     "unison" -> fromUnison(song)
                     "lrclib" -> fromLrcLib(song)
                     "kugou" -> fromKuGou(song)
@@ -2020,26 +2015,30 @@ object Lyrics {
         // A resposta nao diz qual gravacao veio: so vale como certa
         // para musica sem convidado nem versao.
         val plain = wanted.guests.isEmpty() && wanted.versions.isEmpty()
+        // Com convidado no nome o servico as vezes nao acha a faixa
+        // que acha so com o artista principal.
         val names = (listOf(wanted.artist) + wanted.guests).joinToString(", ")
-        val query = "s=${enc(wanted.title)}&a=${enc(names)}" +
-            "&al=${enc(song.album)}&d=$durationSec"
         var responded = false
-        for (host in listOf("lyrics-api.boidu.dev", "api.betterlyrics.org")) {
-            val result = httpGet("https://$host/getLyrics?$query")
-            if (result.responded) responded = true
-            val body = result.body ?: continue
-            val ttml = try {
-                JSONObject(body).optString("ttml")
-            } catch (_: Exception) { "" }
-            val lines = parseTtml(ttml.ifBlank { body })
-            if (!lines.isNullOrEmpty()) {
-                // Sem conferencia possivel, mas pedida com o
-                // album: vale mais que uma sabidamente errada.
-                return ProviderResult(lines, responded = true, exact = plain, score = 970)
+        for (who in listOf(names, wanted.artist).distinct()) {
+            val query = "s=${enc(wanted.title)}&a=${enc(who)}" +
+                "&al=${enc(song.album)}&d=$durationSec"
+            for (host in listOf("lyrics-api.boidu.dev", "api.betterlyrics.org")) {
+                val result = httpGet("https://$host/getLyrics?$query")
+                if (result.responded) responded = true
+                val body = result.body ?: continue
+                val ttml = try {
+                    JSONObject(body).optString("ttml")
+                } catch (_: Exception) { "" }
+                val lines = parseTtml(ttml.ifBlank { body })
+                if (!lines.isNullOrEmpty()) {
+                    // Sem conferencia possivel, mas pedida com o
+                    // album: vale mais que uma sabidamente errada.
+                    return ProviderResult(lines, responded = true, exact = plain, score = 970)
+                }
+                // Respondeu sem letra: outro host repetiria a mesma
+                // consulta.
+                break
             }
-            // Respondeu sem letra para esta musica: trocar de host
-            // so repetiria a mesma consulta.
-            return ProviderResult(responded = true)
         }
         return ProviderResult(responded = responded)
     }
@@ -2192,18 +2191,6 @@ object Lyrics {
         }
         .replace("&amp;", "&")
 
-    // ---------- Lyprio ----------
-
-    private fun fromLyprio(song: Song): ProviderResult {
-        // Investigado no codigo aberto do Metrolist: a Lyprio nao
-        // tem endpoint publico. Base e chave HMAC sao segredos de
-        // build de cada aplicativo, e reutilizar a credencial de
-        // outro nao e caminho. Sem credencial propria emitida pelo
-        // provedor, a fonte nao entrega e a cascata segue para a
-        // proxima, sem travar a marcacao de ausencia.
-        return ProviderResult(responded = true)
-    }
-
     // ---------- Unison ----------
 
     private fun fromUnison(song: Song): ProviderResult {
@@ -2212,10 +2199,15 @@ object Lyrics {
         val body = search.body ?: return ProviderResult(responded = search.responded)
         var bestVideo = ""
         var best: TrackMatch? = null
+        var bestRank = -1
         try {
             val data = JSONObject(body).optJSONArray("data") ?: return ProviderResult(responded = true)
             for (i in 0 until data.length()) {
                 val item = data.optJSONObject(i) ?: continue
+                // Letra sem tempo nao serve, e escolhida no lugar de
+                // uma sincronizada deixava a fonte sem entregar nada.
+                val sync = item.optString("syncType")
+                if (sync == "plain" || item.optBoolean("hidden")) continue
                 // A busca da Unison e aproximada e devolve outra
                 // musica do mesmo artista: titulo, artista e
                 // duracao conferem aqui, nunca na confianca.
@@ -2223,7 +2215,10 @@ object Lyrics {
                     song, item.optString("song"), item.optString("artist"),
                     item.optString("album"), item.optDouble("duration")
                 ) ?: continue
-                if (found.score > (best?.score ?: -1)) {
+                // No empate, a marcada palavra por palavra.
+                val rank = found.score * 2 + if (sync == "richsync") 1 else 0
+                if (rank > bestRank) {
+                    bestRank = rank
                     best = found
                     bestVideo = item.optString("videoId")
                 }
