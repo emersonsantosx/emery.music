@@ -87,6 +87,7 @@ import java.io.File
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -160,6 +161,18 @@ internal fun CarModeScreen(
     fun showControls() {
         controlsVisible = true
     }
+    // Toque simples espera um instante para ver se vem o segundo.
+    val tapJob = remember { arrayOfNulls<Job>(1) }
+    val lastTap = remember { arrayOf(Offset.Zero) }
+    val latestOnToggle by rememberUpdatedState(onToggle)
+    var pauseFlash by remember { mutableIntStateOf(0) }
+    var pauseFlashVisible by remember { mutableStateOf(false) }
+    LaunchedEffect(pauseFlash) {
+        if (pauseFlash == 0) return@LaunchedEffect
+        pauseFlashVisible = true
+        delay(650)
+        pauseFlashVisible = false
+    }
     // Onde os controles estao na tela, para o gesto nao virar
     // volume nem troca de musica em cima deles.
     val controlsBounds = remember { arrayOf(Rect.Zero) }
@@ -195,11 +208,11 @@ internal fun CarModeScreen(
         // Aviso so nas primeiras vezes: texto longo para ler
         // dirigindo nao pode aparecer em toda abertura.
         val prefs = context.getSharedPreferences("emery", Context.MODE_PRIVATE)
-        val seen = prefs.getInt("carro-dica-vistas", 0)
+        val seen = prefs.getInt("carro-dica-vistas-2", 0)
         if (seen >= CAR_HINT_TIMES) return@LaunchedEffect
         delay(700)
         hintVisible = true
-        prefs.edit().putInt("carro-dica-vistas", seen + 1).apply()
+        prefs.edit().putInt("carro-dica-vistas-2", seen + 1).apply()
         delay(3000)
         hintVisible = false
     }
@@ -536,12 +549,26 @@ internal fun CarModeScreen(
                                         maxOf(abs(dxDp), abs(dyDp)) * density.density <= touchSlopPx -> {
                                         val onLyrics = latestLyricsOpen &&
                                             xDp > widthDp * 0.51f && yDp >= 74f
+                                        val second = tapJob[0]?.isActive == true &&
+                                            (change.position - lastTap[0]).getDistance() <
+                                            64f * density.density
+                                        tapJob[0]?.cancel()
+                                        tapJob[0] = null
                                         when {
-                                            !latestControlsVisible -> showControls()
                                             // Meio da letra: a linha recebe
                                             // o toque e pula.
-                                            onLyrics -> Unit
-                                            else -> controlsVisible = false
+                                            onLyrics -> showControls()
+                                            second -> {
+                                                latestOnToggle()
+                                                pauseFlash++
+                                            }
+                                            else -> {
+                                                lastTap[0] = change.position
+                                                tapJob[0] = scope.launch {
+                                                    delay(300)
+                                                    controlsVisible = !latestControlsVisible
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -897,11 +924,26 @@ internal fun CarModeScreen(
                 Text(
                     "Deslize para cima e para baixo: volume. " +
                         "Para os lados: trocar de música. " +
-                        "Segure um segundo e arraste: navegar na música.",
+                        "Segure um segundo e arraste: navegar na música. " +
+                        "Toque duas vezes: pausar e continuar.",
                     color = Color.White, fontSize = 15.sp,
                     fontWeight = FontWeight.Bold, fontFamily = EmeryFont
                 )
             }
+        }
+
+        // Confirmacao do toque duplo, grande para ver de relance.
+        AnimatedVisibility(
+            visible = pauseFlashVisible,
+            enter = fadeIn(tween(120)),
+            exit = fadeOut(tween(260)),
+            modifier = Modifier.align(Alignment.Center)
+        ) {
+            Box(
+                modifier = Modifier.size(112.dp).clip(CircleShape)
+                    .background(Color(0xFF0A0D14).copy(alpha = 0.72f)),
+                contentAlignment = Alignment.Center
+            ) { OutlinePlayPause(pb.playing, Modifier.size(52.dp)) }
         }
 
         // Indicador de volume: vidro no centro, porcentagem em

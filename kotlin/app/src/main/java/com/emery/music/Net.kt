@@ -1617,6 +1617,8 @@ data class LyricsResult(
     val lines: List<LyricLine>,
     val sourceId: String = "",
     val credit: String = "",
+    // Quantas procuras completas ja houve pela versao por palavra.
+    val searches: Int = 0,
     // Vazio por falta de rede nao e letra inexistente: a tela
     // mostra sem internet, e ausencia nenhuma e marcada.
     val offline: Boolean = false,
@@ -1755,19 +1757,27 @@ object Lyrics {
         val config = loadConfig(prefs.getString("fontes-letra-v1", null))
             .filter { it.enabled }
         if (config.isEmpty()) return LyricsResult(emptyList(), noSources = true)
+        // Letra so por linha guardada antes de o app procurar a
+        // versao palavra por palavra: procura de novo, e ela fica de
+        // reserva para quando estiver sem internet.
+        var stale: LyricsResult? = null
         if (file.exists()) {
             val cached = readCache(file)
             // Letra guardada por fonte que o usuario desligou nao
             // volta do cache ignorando a configuracao: busca de
             // novo so nas fontes ligadas.
             if (cached != null && config.any { it.source.id == cached.sourceId }) {
-                CacheStore.touch(file)
-                return cached
+                val byWord = cached.lines.any { line -> line.words.any { it.startMs >= 0 } }
+                if (byWord || cached.searches >= 2) {
+                    CacheStore.touch(file)
+                    return cached
+                }
+                stale = cached
             }
         }
         val configSig = saveConfig(config)
         val noneFile = File(dir, "$key.none")
-        if (noneFile.exists()) {
+        if (stale == null && noneFile.exists()) {
             val parts = try { noneFile.readText().trim().split("|", limit = 2) } catch (_: Exception) { emptyList() }
             val markedAt = parts.firstOrNull()?.toLongOrNull() ?: 0L
             // Ausencia vale tres dias e so para a mesma configuracao:
@@ -1778,10 +1788,12 @@ object Lyrics {
             }
         }
         var allResponded = true
-        // Primeira fonte com a gravacao certa encerra. Sem isso, as
-        // outras ainda sao consultadas e fica a melhor que apareceu.
-        var spare: LyricsResult? = null
-        var spareScore = -1
+        var anyResponded = false
+        var silent = 0
+        // Gravacao certa e palavra por palavra encerra. Com a certa
+        // so por linha, segue atras da versao por palavra.
+        val found = mutableListOf<LyricCandidate>()
+        val startedAt = System.currentTimeMillis()
         for (state in config) {
             // Ainda e a faixa atual? Pulou, desiste da cascata.
             if (latestLyricKey != key) return LyricsResult(emptyList())
@@ -1799,26 +1811,45 @@ object Lyrics {
             } catch (_: Exception) {
                 ProviderResult()
             }
-            if (!result.responded) allResponded = false
+            if (result.responded) anyResponded = true else {
+                allResponded = false
+                silent++
+            }
+            // Sem rede e ja com letra guardada: nao faz esperar.
+            if (stale != null && !anyResponded && silent >= 2) break
             val lines = result.lines
             if (!lines.isNullOrEmpty()) {
-                val done = LyricsResult(lines, state.source.id, result.credit)
-                // Palavrao em asterisco e versao censurada: vale
-                // procurar outra antes de ficar com ela.
-                val censored = lines.any { "**" in it.text }
-                if (result.exact && !censored) return keep(context, done, file, noneFile)
-                val score = result.score - if (censored) 30 else 0
-                if (score > spareScore) {
-                    spare = done
-                    spareScore = score
-                }
+                found += LyricCandidate(
+                    lines, state.source.id, result.credit, result.exact, result.score
+                )
+            }
+            val choice = pickLyrics(found)
+            if (choice != null && choice.confirmed) {
+                // Ja por palavra, ou a procura passou do razoavel.
+                if (choice.candidate.byWord ||
+                    System.currentTimeMillis() - startedAt > 12000
+                ) break
             }
         }
         if (latestLyricKey != key) return LyricsResult(emptyList())
-        spare?.let {
-            // Reserva so fica guardada se todas responderam: sem
-            // rede em alguma, a certa pode aparecer depois.
-            return if (allResponded) keep(context, it, file, noneFile) else it
+        val searches = if (allResponded) 2
+        else (stale?.searches ?: 0) + if (anyResponded) 1 else 0
+        val choice = pickLyrics(found)
+        val old = stale
+        if (old != null && (choice == null || (!choice.confirmed && !choice.candidate.byWord))) {
+            val kept = old.copy(searches = searches)
+            return if (anyResponded) keep(context, kept, file, noneFile) else kept
+        }
+        if (choice != null) {
+            val done = LyricsResult(
+                choice.candidate.lines, choice.candidate.sourceId,
+                choice.candidate.credit, searches = searches
+            )
+            // Reserva sem confirmacao so fica guardada se todas
+            // responderam: sem rede em alguma, a certa pode aparecer.
+            return if (choice.confirmed || allResponded) {
+                keep(context, done, file, noneFile)
+            } else done
         }
         // Ausencia so depois de todas falharem respondendo. Sem
         // internet em alguma fonte, a proxima abertura tenta de novo.
@@ -2595,6 +2626,7 @@ object Lyrics {
         val root = JSONObject()
         root.put("fonte", result.sourceId)
         root.put("credito", result.credit)
+        root.put("busca", result.searches)
         val array = org.json.JSONArray()
         for (line in result.lines) {
             val item = JSONObject()
@@ -2645,7 +2677,8 @@ object Lyrics {
                 )
             }
             if (lines.isEmpty()) null else LyricsResult(
-                lines, root.optString("fonte"), root.optString("credito")
+                lines, root.optString("fonte"), root.optString("credito"),
+                searches = root.optInt("busca")
             )
         } catch (_: Exception) { null }
     }

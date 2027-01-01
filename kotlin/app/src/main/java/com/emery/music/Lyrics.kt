@@ -1144,23 +1144,13 @@ internal fun lyricLetters(
 ): List<LyricLetter> {
     if (words.isEmpty()) return emptyList()
     val timed = words.any { it.startMs >= 0 }
-    // Sem tempo de palavra, reparte o tempo da linha pelas palavras
-    // pelo tamanho, nos valores da previa aprovada: a luz comeca
-    // 120ms depois do tempo da linha e percorre 88% do intervalo
-    // dela. Antes comecava no tempo cru da linha e ia ate quase a
-    // proxima, iluminando a frente da voz nas fontes so por linha.
-    // O fundo sem tempo entra cantando ainda durante a principal e
-    // termina com ela, como ja era.
-    val synthStart = if (backing) {
+    // Sem tempo de palavra, a linha acende inteira no tempo dela,
+    // como o Apple Music faz com letra so por linha. Repartir o
+    // intervalo pelas palavras era chute, e em musica lenta a luz
+    // andava fora do cantor. O fundo entra ja perto do fim.
+    val lineLight = if (backing) {
         lineStartMs + ((lineEndMs - lineStartMs) * 0.55f).toLong()
-    } else lineStartMs + 120L
-    val synthEnd = if (backing) {
-        lineEndMs - 150L
-    } else {
-        lineStartMs + ((lineEndMs - lineStartMs) * 0.88f).toLong()
-    }.coerceAtLeast(synthStart + 200)
-    val totalWeight = words.sumOf { it.text.length + 1.6 }
-    var cursor = synthStart.toFloat()
+    } else lineStartMs
     val letters = mutableListOf<LyricLetter>()
     words.forEachIndexed { wordIndex, word ->
         val wordStart: Long
@@ -1172,11 +1162,8 @@ internal fun lyricLetters(
             wordStart = lineStartMs
             wordEnd = lineEndMs
         } else {
-            val duration = (synthEnd - synthStart) *
-                ((word.text.length + 1.6) / totalWeight).toFloat()
-            wordStart = cursor.toLong()
-            cursor += duration
-            wordEnd = cursor.toLong().coerceAtLeast(wordStart + 60)
+            wordStart = lineLight
+            wordEnd = lineLight + 110
         }
         // Tempo da palavra repartido letra a letra, na ordem de
         // leitura, respeitando caractere composto.
@@ -1188,10 +1175,13 @@ internal fun lyricLetters(
             i += length
         }
         if (parts.isEmpty()) return@forEachIndexed
-        val letterDuration = (wordEnd - wordStart).toFloat() / parts.size
+        // Sem tempo de palavra todas as letras dividem o mesmo.
+        val letterDuration = if (timed) (wordEnd - wordStart).toFloat() / parts.size else 0f
         parts.forEachIndexed { letterIndex, part ->
             var start = wordStart + (letterIndex * letterDuration).toLong()
-            var end = wordStart + ((letterIndex + 1) * letterDuration).toLong()
+            var end = if (timed) {
+                wordStart + ((letterIndex + 1) * letterDuration).toLong()
+            } else wordEnd
             // Pontuacao nao e cantada: herda o tempo da letra
             // anterior e acende junto com ela, no mesmo trecho.
             // Com tempo proprio, a fronteira da luz cruzava a
@@ -1360,7 +1350,11 @@ internal fun LyricLettersText(
             !isCurrent -> 0.85f
             else -> {
                 val length = (letter.endMs - letter.startMs).toFloat()
-                val ramp = maxOf(120f, length * 2.2f)
+                // Borda macia centrada no instante em que a letra e
+                // cantada. Antes a rampa comecava nele e durava mais
+                // que o dobro da letra, e a luz vinha atrasada.
+                val ramp = maxOf(90f, minOf(length * 2f, length + 140f))
+                val center = letter.startMs + length / 2f
                 val wordLength = (letter.wordEndMs - letter.wordStartMs).toFloat()
                 val rise = ((positionMs - letter.wordStartMs) / maxOf(1000f, wordLength))
                     .coerceIn(0f, 1f)
@@ -1375,8 +1369,9 @@ internal fun LyricLettersText(
                         glow = wave > 0.15f
                     }
                 }
-                base + (1f - base) *
-                    ((positionMs - letter.startMs) / ramp).coerceIn(0f, 1f)
+                val light = if (positionMs < letter.wordStartMs - 40) 0f
+                else ((positionMs - center) / ramp + 0.5f).coerceIn(0f, 1f)
+                base + (1f - base) * light
             }
         }
         alphas[index] = (alpha * 64f).roundToInt() or
