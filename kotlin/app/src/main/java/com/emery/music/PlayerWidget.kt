@@ -1,5 +1,6 @@
 package com.emery.music
 
+import android.util.TypedValue
 import android.util.SizeF
 import android.os.Bundle
 import android.os.Build
@@ -53,7 +54,7 @@ class PlayerWidget : AppWidgetProvider() {
         }
     }
 
-    // Abaixo do Android 12 o formato segue a altura informada.
+    // Redimensionou: recalcula o formato e o tamanho da capa.
     override fun onAppWidgetOptionsChanged(
         context: Context, manager: AppWidgetManager, id: Int, options: Bundle
     ) {
@@ -112,49 +113,99 @@ class PlayerWidget : AppWidgetProvider() {
         private fun render(context: Context, manager: AppWidgetManager, ids: IntArray, state: WidgetState) {
             val theme = context.getSharedPreferences("emery", Context.MODE_PRIVATE)
                 .getString(THEME, THEME_COVER) ?: THEME_COVER
-            val cover = cover(context, state.art)
+            val source = decode(context, state.art)
             // Claro e escuro de cada tema; no "sistema" o Android
             // troca sozinho, sem o app precisar estar aberto.
             val (light, dark) = when (theme) {
                 "claro" -> LightWidget to LightWidget
                 "escuro" -> DarkWidget to DarkWidget
                 "sistema" -> LightWidget to DarkWidget
-                else -> coverColors(cover).let { it to it }
+                else -> coverColors(source).let { it to it }
             }
-            fun build(layout: Int) = views(context, layout, state, cover, light, dark)
-            if (Build.VERSION.SDK_INT >= 31) {
-                val sizes = mapOf(
-                    SizeF(180f, 40f) to build(R.layout.widget_player),
-                    SizeF(180f, 120f) to build(R.layout.widget_player_large)
-                )
-                manager.updateAppWidget(ids, RemoteViews(sizes))
-            } else {
-                ids.forEach { id ->
-                    val height = manager.getAppWidgetOptions(id)
-                        .getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT, 180)
+            val covers = HashMap<Int, Bitmap>()
+            ids.forEach { id ->
+                val options = manager.getAppWidgetOptions(id)
+                fun build(width: Int, height: Int) =
+                    views(context, widgetPlan(width, height), width, height, state, source, covers, light, dark)
+                // Em pe, o launcher informa a menor largura e a maior altura.
+                val width = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH).takeIf { it > 0 } ?: 300
+                val height = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT).takeIf { it > 0 } ?: 160
+                if (Build.VERSION.SDK_INT >= 31) {
+                    // Um desenho sob medida para cada tamanho possivel.
+                    @Suppress("DEPRECATION")
+                    val sizes = options.getParcelableArrayList<SizeF>(AppWidgetManager.OPTION_APPWIDGET_SIZES)
+                        ?.distinct()?.take(6).orEmpty()
+                        .ifEmpty { listOf(SizeF(width.toFloat(), height.toFloat())) }
                     manager.updateAppWidget(
                         id,
-                        build(if (height >= 120) R.layout.widget_player_large else R.layout.widget_player)
+                        RemoteViews(sizes.associateWith { build(it.width.toInt(), it.height.toInt()) })
                     )
+                } else {
+                    manager.updateAppWidget(id, build(width, height))
                 }
             }
         }
 
         private fun views(
-            context: Context, layout: Int, state: WidgetState, cover: Bitmap?,
-            light: WidgetColors, dark: WidgetColors
+            context: Context, plan: WidgetPlan, width: Int, height: Int, state: WidgetState,
+            source: Bitmap?, covers: HashMap<Int, Bitmap>, light: WidgetColors, dark: WidgetColors
         ): RemoteViews {
+            val layout = when (plan.shape) {
+                WidgetShape.ROW -> R.layout.widget_player
+                WidgetShape.SIDE -> R.layout.widget_player_large
+                WidgetShape.TALL -> R.layout.widget_player_tall
+            }
             val views = RemoteViews(context.packageName, layout)
             val empty = state.title.isEmpty()
-            val large = layout == R.layout.widget_player_large
+            val density = context.resources.displayMetrics.density
+            fun px(dp: Int) = (dp * density).toInt()
             views.setTextViewText(R.id.widget_title, if (empty) "e. music" else state.title)
             views.setTextViewText(R.id.widget_artist, if (empty) "Toque para abrir" else state.artist)
-            if (cover != null) views.setImageViewBitmap(R.id.widget_art, cover)
-            else views.setImageViewResource(R.id.widget_art, R.drawable.widget_note)
             views.setImageViewResource(
                 R.id.widget_toggle,
                 if (state.playing) R.drawable.widget_pause else R.drawable.widget_play
             )
+
+            if (plan.cover > 0) {
+                val size = px(plan.cover).coerceIn(96, 600)
+                views.setImageViewBitmap(
+                    R.id.widget_art,
+                    covers.getOrPut(size) { cover(context, source, size) }
+                )
+                if (Build.VERSION.SDK_INT >= 31) {
+                    views.setViewLayoutWidth(R.id.widget_art, plan.cover.toFloat(), TypedValue.COMPLEX_UNIT_DIP)
+                    views.setViewLayoutHeight(R.id.widget_art, plan.cover.toFloat(), TypedValue.COMPLEX_UNIT_DIP)
+                }
+            } else {
+                views.setViewVisibility(R.id.widget_art, View.GONE)
+            }
+
+            fun textSize(id: Int, sp: Float) = views.setTextViewTextSize(id, TypedValue.COMPLEX_UNIT_SP, sp)
+            when (plan.shape) {
+                WidgetShape.ROW -> {
+                    // Bem baixo ou estreito: sobra o essencial.
+                    if (height < 56) views.setViewVisibility(R.id.widget_artist, View.GONE)
+                }
+                WidgetShape.SIDE -> {
+                    // A coluna de texto fica da mesma altura da capa.
+                    val vertical = px(maxOf(height - plan.cover, 0)) / 2
+                    views.setViewPadding(R.id.widget_content, px(14), vertical, px(14), vertical)
+                    textSize(R.id.widget_title, if (plan.cover >= 150) 20f else if (plan.cover >= 120) 18f else 16f)
+                    textSize(R.id.widget_artist, if (plan.cover >= 120) 15f else 13f)
+                    if (plan.cover >= 134) views.setInt(R.id.widget_title, "setMaxLines", 2)
+                    if (plan.cover < 120) views.setViewVisibility(R.id.widget_brand, View.GONE)
+                }
+                WidgetShape.TALL -> {
+                    val inner = width - 24
+                    // Os botoes acompanham a largura da capa.
+                    val span = maxOf(plan.cover, 220).coerceAtMost(inner)
+                    val inset = px(inner - span) / 2
+                    views.setViewPadding(R.id.widget_controls, inset, 0, inset, 0)
+                    textSize(R.id.widget_title, if (plan.cover >= 180) 21f else if (width >= 250) 18f else 15f)
+                    textSize(R.id.widget_artist, if (plan.cover >= 180) 16f else if (width >= 250) 14f else 12f)
+                    if (width < 250 && height < 170) views.setViewVisibility(R.id.widget_artist, View.GONE)
+                }
+            }
 
             val night = context.resources.configuration.uiMode and
                 Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
@@ -168,12 +219,10 @@ class PlayerWidget : AppWidgetProvider() {
             paint(R.id.widget_bg, "setColorFilter") { it.background }
             paint(R.id.widget_title, "setTextColor") { it.text }
             paint(R.id.widget_artist, "setTextColor") { it.muted }
-            if (large) paint(R.id.widget_brand, "setTextColor") { it.muted }
+            if (plan.shape == WidgetShape.SIDE) paint(R.id.widget_brand, "setTextColor") { it.muted }
             listOf(R.id.widget_previous, R.id.widget_toggle, R.id.widget_next).forEach { id ->
                 paint(id, "setColorFilter") { it.text }
             }
-            if (cover == null) paint(R.id.widget_art, "setColorFilter") { it.muted }
-            else views.setInt(R.id.widget_art, "setColorFilter", 0)
             views.setInt(R.id.widget_next, "setImageAlpha", if (state.hasNext) 255 else 76)
 
             val open = PendingIntent.getActivity(
@@ -188,7 +237,9 @@ class PlayerWidget : AppWidgetProvider() {
                 Triple(R.id.widget_toggle, TOGGLE, 12),
                 Triple(R.id.widget_next, NEXT, 13)
             ).forEach { (id, action, code) ->
-                views.setViewVisibility(id, if (empty) View.GONE else View.VISIBLE)
+                // Estreito e baixo: o "anterior" da lugar ao titulo.
+                val hidden = empty || (id == R.id.widget_previous && plan.shape == WidgetShape.ROW && width < 250)
+                views.setViewVisibility(id, if (hidden) View.GONE else View.VISIBLE)
                 views.setOnClickPendingIntent(
                     id,
                     PendingIntent.getForegroundService(
@@ -231,9 +282,7 @@ class PlayerWidget : AppWidgetProvider() {
             return WidgetColors(Color.HSVToColor(hsv), 0xFFFFFFFF.toInt(), 0xBFFFFFFF.toInt())
         }
 
-        // Capa pequena com os cantos arredondados; o widget nao
-        // aceita imagem grande.
-        private fun cover(context: Context, art: String): Bitmap? {
+        private fun decode(context: Context, art: String): Bitmap? {
             if (art.isEmpty()) return null
             return try {
                 val uri = Uri.parse(art)
@@ -242,27 +291,43 @@ class PlayerWidget : AppWidgetProvider() {
                     BitmapFactory.decodeStream(it, null, bounds)
                 }
                 var sample = 1
-                while (minOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= 360) sample *= 2
+                while (minOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= 600) sample *= 2
                 val options = BitmapFactory.Options().apply { inSampleSize = sample }
-                val source = context.contentResolver.openInputStream(uri)?.use {
+                context.contentResolver.openInputStream(uri)?.use {
                     BitmapFactory.decodeStream(it, null, options)
-                } ?: return null
-                val size = 360
-                val out = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+                }
+            } catch (_: Exception) {
+                null
+            }
+        }
+
+        // Capa quadrada de cantos arredondados, no tamanho exato em
+        // que aparece. Sem capa, um quadro cinza com a nota.
+        private fun cover(context: Context, source: Bitmap?, size: Int): Bitmap {
+            val out = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(out)
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+            if (source != null) {
                 val scale = size.toFloat() / minOf(source.width, source.height)
                 val matrix = Matrix().apply {
                     setScale(scale, scale)
                     postTranslate((size - source.width * scale) / 2, (size - source.height * scale) / 2)
                 }
-                val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
-                    shader = BitmapShader(source, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
-                        .also { it.setLocalMatrix(matrix) }
-                }
-                Canvas(out).drawRoundRect(RectF(0f, 0f, size.toFloat(), size.toFloat()), 40f, 40f, paint)
-                out
-            } catch (_: Exception) {
-                null
+                paint.shader = BitmapShader(source, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
+                    .also { it.setLocalMatrix(matrix) }
+            } else {
+                paint.color = 0x33888888
             }
+            val radius = size * 0.1f
+            canvas.drawRoundRect(RectF(0f, 0f, size.toFloat(), size.toFloat()), radius, radius, paint)
+            if (source == null) {
+                context.getDrawable(R.drawable.widget_note)?.mutate()?.let { note ->
+                    note.setTint(0xFF8E8E93.toInt())
+                    note.setBounds(size / 4, size / 4, size * 3 / 4, size * 3 / 4)
+                    note.draw(canvas)
+                }
+            }
+            return out
         }
     }
 }
