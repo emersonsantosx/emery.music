@@ -409,6 +409,31 @@ internal class PlayQueue(
         val physical = if (shuffle) {
             listOf(start) + source.filter { it.id != start.id }.shuffled()
         } else source
+        // Mesma fila que o reprodutor ja tem, o caso de tocar uma
+        // musica atras da outra na mesma lista: so pula para ela.
+        // Remontar mandava a fila inteira de novo para o servico e
+        // segurava a tela por um instante a cada toque.
+        val ready = physical == queueSongs && c.mediaItemCount == physical.size &&
+            physical.indices.all { c.getMediaItemAt(it).mediaId == physical[it].id.toString() }
+        if (ready) {
+            val index = physical.indexOfFirst { it.id == start.id }.coerceAtLeast(0)
+            val changed = source != queueSource || shuffle != pb.shuffle
+            queueSource = source
+            pb.shuffle = shuffle
+            prefs.edit()
+                .putLong("retomar-musica", start.id)
+                .putString("retomar-musica-chave", songReserveKey(start))
+                .putLong("retomar-posicao", 0)
+                .apply()
+            if (changed) persistQueue()
+            c.shuffleModeEnabled = false
+            c.seekTo(index, 0)
+            c.prepare()
+            c.play()
+            pb.currentId = start.id
+            miniClosed = false
+            return
+        }
         // Montar a fila de 2.000 musicas fora da thread principal:
         // tocar numa musica travava a tela ate a fila ficar pronta.
         scope.launch {

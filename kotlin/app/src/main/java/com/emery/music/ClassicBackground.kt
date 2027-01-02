@@ -357,7 +357,7 @@ internal fun ClassicAlbumBackground(
     )
     var area by remember { mutableStateOf(IntSize.Zero) }
     Box(
-        modifier = Modifier.fillMaxSize().background(TintState.deep)
+        modifier = Modifier.fillMaxSize().liveBackground { TintState.deep }
             .onSizeChanged { area = it }
     ) {
         Crossfade(

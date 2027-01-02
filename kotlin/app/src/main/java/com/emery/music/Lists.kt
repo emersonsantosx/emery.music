@@ -400,16 +400,18 @@ internal fun SongRow(
         Spacer(Modifier.width(4.dp))
         // Coracao honesto: antes eram tres pontos que alternavam favorito
         // sem dizer nada, toque que parecia nao fazer o que prometia.
-        if (showFavorite) Box(
-            modifier = Modifier.size(width = 36.dp, height = 44.dp).clip(CircleShape)
-                .press(haptic = false, onClick = favoriteClick, onLongPress = {}),
-            contentAlignment = Alignment.Center
-        ) {
-            LineIcon(
-                if (favorite) LineIcons.heartFill else LineIcons.heart,
-                if (favorite) TintState.accent else ThemeState.colors.faint,
-                Modifier.size(19.dp), 1.8f
-            )
+        Scoped {
+            if (showFavorite) Box(
+                modifier = Modifier.size(width = 36.dp, height = 44.dp).clip(CircleShape)
+                    .press(haptic = false, onClick = favoriteClick, onLongPress = {}),
+                contentAlignment = Alignment.Center
+            ) {
+                LineIcon(
+                    if (favorite) LineIcons.heartFill else LineIcons.heart,
+                    if (favorite) TintState.accent else ThemeState.colors.faint,
+                    Modifier.size(19.dp), 1.8f
+                )
+            }
         }
         if (onMore != null) Box(
             modifier = Modifier.size(width = 36.dp, height = 44.dp).clip(CircleShape)

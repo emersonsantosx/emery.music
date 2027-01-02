@@ -218,6 +218,7 @@ internal fun BottomSheet(
     scrollable: Boolean = false,
     content: @Composable ColumnScope.() -> Unit
 ) {
+    val sheetBase = ThemeState.colors.bg2
     var shown by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { shown = true }
     // Arrastar para baixo de qualquer ponto da folha fecha: pela
@@ -321,7 +322,7 @@ internal fun BottomSheet(
                     )
                     .graphicsLayer { translationY = dragY }
                     .clip(RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp))
-                    .background(lerp(ThemeState.colors.bg2, TintState.deep, if (TintState.active) 0.10f else 0f))
+                    .liveBackground { lerp(sheetBase, TintState.deep, if (TintState.active) 0.10f else 0f) }
                     .navigationBarsPadding()
                     .padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 20.dp)
             ) {
