@@ -265,9 +265,10 @@ private fun BottomBarContent(tab: Tab, detailOpen: Boolean, onSelect: (Tab) -> U
     // .barra-inferior + .nav-item do aprovado: vidro, linha no topo,
     // icone de linha 23dp, ativo sobe e cresce um fio na cor clara,
     // rotulo 11sp bold. Sem pilula do Material.
+    val glass = ThemeState.colors.glass
     Column(
         modifier = Modifier.fillMaxWidth()
-            .background(lerp(ThemeState.colors.glass, TintState.deep.copy(alpha = 0.55f), if (TintState.active) 0.30f else 0f))
+            .liveBackground { lerp(glass, TintState.deep.copy(alpha = 0.55f), if (TintState.active) 0.30f else 0f) }
     ) {
         Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(ThemeState.colors.line))
         Row(

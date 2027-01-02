@@ -235,6 +235,7 @@ internal sealed interface Detail {
     data object LyricSources : Detail
     data object Equalizer : Detail
     data object Storage : Detail
+    data object Transitions : Detail
     data object Favorites : Detail
     data class Playlist(val id: Long) : Detail
 }

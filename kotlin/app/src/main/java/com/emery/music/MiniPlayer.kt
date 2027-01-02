@@ -1,5 +1,7 @@
 package com.emery.music
 
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Size
 import android.Manifest
 import android.app.Activity
 import android.content.ComponentName
@@ -314,6 +316,7 @@ internal fun MiniPlayer(
             }
         }
     }
+    val lineColor = ThemeState.colors.line
     Box(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)
             .onSizeChanged { cardWidth = it.width }
@@ -439,9 +442,19 @@ internal fun MiniPlayer(
                 clip = true
             }
             .clip(RoundedCornerShape(20.dp))
-            .background(TintState.deep.copy(alpha = 0.42f))
+            .liveBackground { TintState.deep.copy(alpha = 0.42f) }
             .background(ThemeState.colors.glass.copy(alpha = 0.72f))
-            .border(1.dp, if (TintState.active) TintState.accent.copy(alpha = 0.28f) else ThemeState.colors.line, RoundedCornerShape(20.dp))
+            .drawWithContent {
+                drawContent()
+                val stroke = 1.dp.toPx()
+                drawRoundRect(
+                    color = if (TintState.active) TintState.accent.copy(alpha = 0.28f) else lineColor,
+                    topLeft = Offset(stroke / 2, stroke / 2),
+                    size = Size(size.width - stroke, size.height - stroke),
+                    cornerRadius = CornerRadius(20.dp.toPx() - stroke / 2),
+                    style = Stroke(stroke)
+                )
+            }
     ) {
         MiniPlayerProgress(song, pb)
         val (before, current, after) = frozen ?: Triple(previousSong, song, nextSong)

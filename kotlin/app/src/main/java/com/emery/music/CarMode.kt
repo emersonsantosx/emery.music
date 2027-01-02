@@ -787,7 +787,7 @@ internal fun CarModeScreen(
                         }
                         .shadow(18.dp, RoundedCornerShape(20.dp), clip = false)
                         .clip(RoundedCornerShape(20.dp))
-                        .background(TintState.deep)
+                        .liveBackground { TintState.deep }
                         .border(1.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(20.dp)),
                     contentAlignment = Alignment.Center
                 ) {
@@ -1086,7 +1086,7 @@ internal fun CarModeScreen(
                                     Box(
                                         modifier = Modifier.size(51.dp)
                                             .clip(RoundedCornerShape(14.dp))
-                                            .background(TintState.deep),
+                                            .liveBackground { TintState.deep },
                                         contentAlignment = Alignment.Center
                                     ) {
                                         LineIcon(

@@ -339,7 +339,7 @@ internal fun LyricsCoverBackground(song: Song, contrast: Boolean) {
     ) {
         value = withContext(Dispatchers.IO) { blurredLyricsCover(context, song) }
     }
-    Box(modifier = Modifier.fillMaxSize().background(TintState.deep)) {
+    Box(modifier = Modifier.fillMaxSize().liveBackground { TintState.deep }) {
         // Troca de musica: a capa desfocada atravessa em fade,
         // sem corte seco. Ampliada com filtro, a grade minuscula
         // vira so cor macia, sem arte legivel.
@@ -353,7 +353,7 @@ internal fun LyricsCoverBackground(song: Song, contrast: Boolean) {
                     modifier = Modifier.fillMaxSize()
                 )
             } else {
-                Box(modifier = Modifier.fillMaxSize().background(TintState.deep))
+                Box(modifier = Modifier.fillMaxSize().liveBackground { TintState.deep })
             }
         }
         // Veu escuro por cima, mais forte nas bordas e no modo de

@@ -719,7 +719,7 @@ internal fun PlayerScreen(
                 clip = progress > 0.001f
                 shadowElevation = progress * 36f
             }
-            .background(TintState.deep)
+            .liveBackground { TintState.deep }
     ) {
         // Foto do artista sangrando a tela inteira, estilo Groove Music:
         // serie de imagens do artista rodando em tela cheia, cruzamento
@@ -1073,7 +1073,7 @@ internal fun PlayerScreen(
                                 clip = false
                             )
                             .clip(RoundedCornerShape(coverRadius))
-                            .background(TintState.deep)
+                            .liveBackground { TintState.deep }
                             .tap { userTouched(); onAlbum() },
                         contentAlignment = Alignment.Center
                     ) {
@@ -1323,40 +1323,42 @@ internal fun PlayerScreen(
                     onSeek = { seekTo(it) },
                     compact = playerLandscape
                 )
-                Row(
-                    modifier = Modifier.fillMaxWidth()
-                        .padding(top = if (playerLandscape) 2.dp else 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    // Paisagem: os cinco juntos no centro, sem jogar
-                    // aleatorio e repetir para as pontas.
-                    horizontalArrangement = if (playerLandscape) {
-                        Arrangement.spacedBy(26.dp, Alignment.CenterHorizontally)
-                    } else Arrangement.SpaceBetween
-                ) {
-                    Box(contentAlignment = Alignment.BottomCenter) {
-                        Box(modifier = Modifier.size(54.dp).clip(CircleShape).tap(enabled = controlsVisible) { userTouched(); onShuffle() }, contentAlignment = Alignment.Center) {
-                            LineIcon(LineIcons.shuffle, Color.White.copy(alpha = if (pb.shuffle) 1f else 0.72f), Modifier.size(20.dp), 1.5f)
+                Scoped {
+                    Row(
+                        modifier = Modifier.fillMaxWidth()
+                            .padding(top = if (playerLandscape) 2.dp else 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        // Paisagem: os cinco juntos no centro, sem jogar
+                        // aleatorio e repetir para as pontas.
+                        horizontalArrangement = if (playerLandscape) {
+                            Arrangement.spacedBy(26.dp, Alignment.CenterHorizontally)
+                        } else Arrangement.SpaceBetween
+                    ) {
+                        Box(contentAlignment = Alignment.BottomCenter) {
+                            Box(modifier = Modifier.size(54.dp).clip(CircleShape).tap(enabled = controlsVisible) { userTouched(); onShuffle() }, contentAlignment = Alignment.Center) {
+                                LineIcon(LineIcons.shuffle, Color.White.copy(alpha = if (pb.shuffle) 1f else 0.72f), Modifier.size(20.dp), 1.5f)
+                            }
+                            if (pb.shuffle) Box(modifier = Modifier.size(4.dp).offset(y = (-6).dp).clip(CircleShape).background(TintState.accent))
                         }
-                        if (pb.shuffle) Box(modifier = Modifier.size(4.dp).offset(y = (-6).dp).clip(CircleShape).background(TintState.accent))
-                    }
-                    Box(modifier = Modifier.size(54.dp).clip(CircleShape).tap(enabled = controlsVisible) { userTouched(); onPrevious() }, contentAlignment = Alignment.Center) {
-                        OutlineSkip(next = false, modifier = Modifier.size(25.dp))
-                    }
-                    Box(modifier = Modifier.size(if (playerLandscape) 56.dp else 68.dp).clip(CircleShape).tap(enabled = controlsVisible) { userTouched(); onToggle() }, contentAlignment = Alignment.Center) {
-                        OutlinePlayPause(pb.playing, Modifier.size(38.dp))
-                    }
-                    Box(modifier = Modifier.size(54.dp).clip(CircleShape).tap(enabled = controlsVisible) { userTouched(); onNext() }, contentAlignment = Alignment.Center) {
-                        OutlineSkip(next = true, modifier = Modifier.size(25.dp))
-                    }
-                    Box(contentAlignment = Alignment.BottomCenter) {
-                        Box(modifier = Modifier.size(54.dp).clip(CircleShape).tap(enabled = controlsVisible) { userTouched(); onRepeat() }, contentAlignment = Alignment.Center) {
-                            LineIcon(LineIcons.repeat, Color.White.copy(alpha = if (pb.repeat != Player.REPEAT_MODE_OFF) 1f else 0.72f), Modifier.size(20.dp), 1.5f)
+                        Box(modifier = Modifier.size(54.dp).clip(CircleShape).tap(enabled = controlsVisible) { userTouched(); onPrevious() }, contentAlignment = Alignment.Center) {
+                            OutlineSkip(next = false, modifier = Modifier.size(25.dp))
                         }
-                        if (pb.repeat == Player.REPEAT_MODE_ONE) {
-                            Text("1", color = TintState.accent, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold,
-                                modifier = Modifier.align(Alignment.TopEnd).offset(x = (-8).dp, y = 7.dp))
+                        Box(modifier = Modifier.size(if (playerLandscape) 56.dp else 68.dp).clip(CircleShape).tap(enabled = controlsVisible) { userTouched(); onToggle() }, contentAlignment = Alignment.Center) {
+                            OutlinePlayPause(pb.playing, Modifier.size(38.dp))
                         }
-                        if (pb.repeat != Player.REPEAT_MODE_OFF) Box(modifier = Modifier.size(4.dp).offset(y = (-6).dp).clip(CircleShape).background(TintState.accent))
+                        Box(modifier = Modifier.size(54.dp).clip(CircleShape).tap(enabled = controlsVisible) { userTouched(); onNext() }, contentAlignment = Alignment.Center) {
+                            OutlineSkip(next = true, modifier = Modifier.size(25.dp))
+                        }
+                        Box(contentAlignment = Alignment.BottomCenter) {
+                            Box(modifier = Modifier.size(54.dp).clip(CircleShape).tap(enabled = controlsVisible) { userTouched(); onRepeat() }, contentAlignment = Alignment.Center) {
+                                LineIcon(LineIcons.repeat, Color.White.copy(alpha = if (pb.repeat != Player.REPEAT_MODE_OFF) 1f else 0.72f), Modifier.size(20.dp), 1.5f)
+                            }
+                            if (pb.repeat == Player.REPEAT_MODE_ONE) {
+                                Text("1", color = TintState.accent, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold,
+                                    modifier = Modifier.align(Alignment.TopEnd).offset(x = (-8).dp, y = 7.dp))
+                            }
+                            if (pb.repeat != Player.REPEAT_MODE_OFF) Box(modifier = Modifier.size(4.dp).offset(y = (-6).dp).clip(CircleShape).background(TintState.accent))
+                        }
                     }
                 }
                 }

@@ -220,11 +220,11 @@ internal fun SettingsScreen(
     onBackup: () -> Unit = {},
     onRestore: () -> Unit = {},
     onStorage: () -> Unit = {},
+    onTransitions: () -> Unit = {},
     // Rolagem guardada na pilha do App, para voltar das fontes
     // de letras onde estava nas configuracoes.
     listState: LazyListState = rememberLazyListState()
 ) {
-    var crossfadeOpen by remember { mutableStateOf(false) }
     var timerOpen by remember { mutableStateOf(false) }
     var bluetoothDenied by remember { mutableStateOf(false) }
     val context = LocalContext.current
@@ -363,66 +363,14 @@ internal fun SettingsScreen(
                     if (Eq.settings.on) Eq.presetName else "Desligado"
                 ) { onEqualizer() }
                 SettingsDivider()
-                // Como no Samsung Music: na secao de reproducao,
-                // "Crossfade entre faixas" com o valor em segundos
-                // e a barra de 0 a 10, com zero desligando.
-                var crossfadeDraft by remember(config.crossfadeSeconds) {
-                    mutableIntStateOf(config.crossfadeSeconds)
-                }
-                val crossfadeLabel = when (crossfadeDraft) {
-                    0 -> "Desligado"
-                    1 -> "1 segundo"
-                    else -> "$crossfadeDraft segundos"
-                }
                 SettingsRow(
-                    Color(0xFF3E6B8A), LineIcons.crossfade,
-                    "Crossfade entre faixas", crossfadeLabel
-                ) { crossfadeOpen = !crossfadeOpen }
-                AnimatedVisibility(
-                    visible = crossfadeOpen,
-                    enter = fadeIn(spring(dampingRatio = 0.9f, stiffness = 320f)) +
-                        expandVertically(spring(dampingRatio = 0.88f, stiffness = 320f)),
-                    exit = fadeOut(tween(200)) + shrinkVertically(tween(200))
-                ) {
-                    // Valor local durante o arrasto: gravar todas
-                    // as preferencias a cada passo da barra era
-                    // trabalho jogado fora. Grava ao soltar.
-                    Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                "0", color = c.muted, fontSize = 12.5.sp,
-                                fontWeight = FontWeight.Bold, fontFamily = EmeryFont
-                            )
-                            Slider(
-                                value = crossfadeDraft.toFloat(),
-                                onValueChange = { v ->
-                                    crossfadeDraft = v.roundToInt().coerceIn(0, 10)
-                                },
-                                onValueChangeFinished = {
-                                    config.crossfadeSeconds = crossfadeDraft
-                                    onChanged()
-                                },
-                                valueRange = 0f..10f,
-                                steps = 9,
-                                colors = SliderDefaults.colors(
-                                    thumbColor = TintState.accent,
-                                    activeTrackColor = TintState.accent,
-                                    inactiveTrackColor = c.surface2
-                                ),
-                                modifier = Modifier.weight(1f).padding(horizontal = 10.dp)
-                            )
-                            Text(
-                                "10", color = c.muted, fontSize = 12.5.sp,
-                                fontWeight = FontWeight.Bold, fontFamily = EmeryFont
-                            )
-                        }
-                        Text(
-                            "Mistura o fim de uma música com o começo da próxima. Zero desliga.",
-                            color = c.muted, fontSize = 13.sp, lineHeight = 18.sp,
-                            fontFamily = EmeryFont, modifier = Modifier.padding(top = 4.dp)
-                        )
+                    Color(0xFF3E6B8A), LineIcons.crossfade, "Transições",
+                    when (config.crossfadeSeconds) {
+                        0 -> ""
+                        1 -> "1 segundo"
+                        else -> "${config.crossfadeSeconds} segundos"
                     }
-                }
+                ) { onTransitions() }
                 SettingsDivider()
                 // O timer conta tempo de reproducao: a chave
                 // guarda o restante em milissegundos, atualizado

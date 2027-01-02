@@ -1636,7 +1636,11 @@ internal fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
         store.registerOnSharedPreferenceChangeListener(watcher)
         onDispose { store.unregisterOnSharedPreferenceChangeListener(watcher) }
     }
-    val mostPlayed = remember(songs, playCounts) { mostPlayedSongs(songs, playCounts) }
+    // Montar as chaves da biblioteca inteira custa caro: fora da
+    // thread principal, senao cada reproducao contada travava a tela.
+    val mostPlayed by produceState(emptyList<Pair<Song, Int>>(), songs, playCounts) {
+        value = withContext(Dispatchers.Default) { mostPlayedSongs(songs, playCounts) }
+    }
     val sortedSongs = remember(songs, songSort, if (songSort == "tocadas") mostPlayed else null) {
         if (songSort == "tocadas") {
             // Quem nunca tocou vai para o fim, por artista.
@@ -1722,36 +1726,38 @@ internal fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                 }
             }
     ) {
-        // Brilho tingido no topo, como na previa aprovada. Uma camada so:
-        // duas radiais em tela cheia custavam desenho a cada rolagem.
-        Box(modifier = Modifier.fillMaxWidth().height(420.dp)) {
-            Box(
-                modifier = Modifier.fillMaxSize().background(
-                    Brush.radialGradient(
-                        colors = listOf(TintState.deep.copy(alpha = if (ThemeState.light) 0.30f else 0.46f), Color.Transparent),
-                        center = Offset(980f, -60f), radius = 780f
+        Scoped {
+            // Brilho tingido no topo, como na previa aprovada. Uma camada so:
+            // duas radiais em tela cheia custavam desenho a cada rolagem.
+            Box(modifier = Modifier.fillMaxWidth().height(420.dp)) {
+                Box(
+                    modifier = Modifier.fillMaxSize().background(
+                        Brush.radialGradient(
+                            colors = listOf(TintState.deep.copy(alpha = if (ThemeState.light) 0.30f else 0.46f), Color.Transparent),
+                            center = Offset(980f, -60f), radius = 780f
+                        )
                     )
                 )
-            )
+                Box(
+                    modifier = Modifier.fillMaxSize().background(
+                        Brush.radialGradient(
+                            colors = listOf(TintState.accent.copy(alpha = if (ThemeState.light) 0.16f else 0.22f), Color.Transparent),
+                            center = Offset(40f, -90f), radius = 640f
+                        )
+                    )
+                )
+            }
+            // Veu da cor do album descendo pela tela, sem competir com o texto.
             Box(
                 modifier = Modifier.fillMaxSize().background(
-                    Brush.radialGradient(
-                        colors = listOf(TintState.accent.copy(alpha = if (ThemeState.light) 0.16f else 0.22f), Color.Transparent),
-                        center = Offset(40f, -90f), radius = 640f
+                    Brush.verticalGradient(
+                        0f to TintState.deep.copy(alpha = if (ThemeState.light) 0.10f else 0.16f),
+                        0.42f to TintState.deep.copy(alpha = if (ThemeState.light) 0.04f else 0.06f),
+                        0.75f to Color.Transparent
                     )
                 )
             )
         }
-        // Veu da cor do album descendo pela tela, sem competir com o texto.
-        Box(
-            modifier = Modifier.fillMaxSize().background(
-                Brush.verticalGradient(
-                    0f to TintState.deep.copy(alpha = if (ThemeState.light) 0.10f else 0.16f),
-                    0.42f to TintState.deep.copy(alpha = if (ThemeState.light) 0.04f else 0.06f),
-                    0.75f to Color.Transparent
-                )
-            )
-        )
         // Conteudo rola por baixo do cabecalho e da barra, como no aprovado.
         val screenKey = "${tab.name}|${detail?.toString() ?: ""}|$searchOpen"
         val screenEnter = remember(screenKey) { Animatable(0f) }
@@ -1822,6 +1828,7 @@ internal fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                     onLyricSources = { pushDetail(Detail.LyricSources) },
                     onEqualizer = { pushDetail(Detail.Equalizer) },
                     onStorage = { pushDetail(Detail.Storage) },
+                    onTransitions = { pushDetail(Detail.Transitions) },
                     onBackup = { backupSaveLauncher.launch("emery-music-copia.json") },
                     onRestore = { backupOpenLauncher.launch(arrayOf("*/*")) },
                     onCarMode = {
@@ -1839,6 +1846,12 @@ internal fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                 )
                 detail is Detail.Equalizer -> EqualizerScreen(
                     onSavePreset = { namingEqPreset = true },
+                    onBack = { popDetail() },
+                    listState = detailScrollState?.list ?: fallbackScrollState
+                )
+                detail is Detail.Transitions -> TransitionsScreen(
+                    config = config,
+                    onChanged = { saveConfig() },
                     onBack = { popDetail() },
                     listState = detailScrollState?.list ?: fallbackScrollState
                 )
@@ -2074,204 +2087,210 @@ internal fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                 }
             }
         }
-        if (detail !is Detail.Artist && detail !is Detail.Album) {
-            // Veu unico do topo, nos dois temas: quase opaco so na zona
-            // da marca e desvanecendo logo abaixo do cabecalho. A cauda
-            // longa anterior descia 72dp alem do respiro e apagava o
-            // titulo recem-nascido, Boa noite e os titulos das abas,
-            // mesmo sem rolar. Agora o titulo nasce legivel e so
-            // desvanece quando rola por baixo do cabecalho.
-            val scrimBase = lerp(
-                ThemeState.colors.bg, TintState.deep,
-                if (ThemeState.light) 0.10f else 0.18f
-            )
-            Box(
-                modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth()
-                    .height(topPad + 16.dp)
-                    .then(if (backdropBlur > 0.05f) Modifier.blur(backdropBlur.dp) else Modifier)
-                    .background(
-                        Brush.verticalGradient(
-                            0f to scrimBase.copy(alpha = 0.98f),
-                            0.66f to scrimBase.copy(alpha = 0.96f),
-                            0.78f to scrimBase.copy(alpha = 0.66f),
-                            0.88f to scrimBase.copy(alpha = 0.26f),
-                            0.96f to scrimBase.copy(alpha = 0.05f),
-                            1f to Color.Transparent
-                        )
-                    )
-            )
-            // Veu do topo, so materializa ao rolar: em repouso nao
-            // existe e a primeira fileira nasce inteira.
-            if (LayoutState.topVeil > 0f) {
-                val veilAlpha = LayoutState.topVeil
-                // Com titulo fixo, o veu fica opaco so ate logo
-                // abaixo do titulo e da contagem e derrete numa
-                // cauda curta de 40dp, terminando perto da frase:
-                // a cauda longa anterior descia ate 320dp e lavava
-                // os cartoes bem abaixo do titulo. A saudacao do
-                // Inicio nao tem contagem, entao o veu dela e 43dp
-                // mais curto, a diferenca exata dos blocos fixos.
-                // Sem titulo fixo, o veu de 250dp da previa aprovada
-                // fica como estava.
-                val veilHeight = when {
-                    fixedTitle == null -> 250.dp
-                    fixedTitle.greeting -> 184.dp
-                    else -> 227.dp
-                }
-                val veilStops = if (fixedTitle != null) {
-                    val h = veilHeight.value
-                    val tail = 40f
-                    arrayOf(
-                        0f to scrimBase.copy(alpha = veilAlpha),
-                        (h - tail) / h to scrimBase.copy(alpha = 0.98f * veilAlpha),
-                        (h - tail * 0.8f) / h to scrimBase.copy(alpha = 0.90f * veilAlpha),
-                        (h - tail * 0.6f) / h to scrimBase.copy(alpha = 0.72f * veilAlpha),
-                        (h - tail * 0.4f) / h to scrimBase.copy(alpha = 0.48f * veilAlpha),
-                        (h - tail * 0.2f) / h to scrimBase.copy(alpha = 0.22f * veilAlpha),
-                        (h - tail * 0.07f) / h to scrimBase.copy(alpha = 0.07f * veilAlpha),
-                        1f to Color.Transparent
-                    )
-                } else arrayOf(
-                    0f to scrimBase.copy(alpha = veilAlpha),
-                    0.52f to scrimBase.copy(alpha = 0.98f * veilAlpha),
-                    0.64f to scrimBase.copy(alpha = 0.88f * veilAlpha),
-                    0.77f to scrimBase.copy(alpha = 0.58f * veilAlpha),
-                    0.89f to scrimBase.copy(alpha = 0.28f * veilAlpha),
-                    1f to Color.Transparent
+        Scoped {
+            if (detail !is Detail.Artist && detail !is Detail.Album) {
+                // Veu unico do topo, nos dois temas: quase opaco so na zona
+                // da marca e desvanecendo logo abaixo do cabecalho. A cauda
+                // longa anterior descia 72dp alem do respiro e apagava o
+                // titulo recem-nascido, Boa noite e os titulos das abas,
+                // mesmo sem rolar. Agora o titulo nasce legivel e so
+                // desvanece quando rola por baixo do cabecalho.
+                val scrimBase = lerp(
+                    ThemeState.colors.bg, TintState.deep,
+                    if (ThemeState.light) 0.10f else 0.18f
                 )
                 Box(
                     modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth()
-                        .height(veilHeight)
+                        .height(topPad + 16.dp)
                         .then(if (backdropBlur > 0.05f) Modifier.blur(backdropBlur.dp) else Modifier)
-                        .background(Brush.verticalGradient(*veilStops))
-                )
-            }
-            Column(
-                modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth()
-                    .then(if (backdropBlur > 0.05f) Modifier.blur(backdropBlur.dp) else Modifier)
-            ) {
-                Header(
-                    searchOpen = searchOpen,
-                    settingsOpen = detail is Detail.Settings,
-                    onSearch = {
-                        if (!searchOpen) {
-                            searchReturnStack = detailStack
-                            searchReturnScroll = detailScrollStates
-                            clearDetail()
-                            searchOpen = true
-                        } else {
-                            searchOpen = false
-                            query = ""
-                            searchReturnStack?.let { detailStack = it }
-                            searchReturnScroll?.let { detailScrollStates = it }
-                            searchReturnStack = null
-                            searchReturnScroll = null
-                        }
-                    },
-                    onSettings = { searchOpen = false; query = ""; pushDetail(Detail.Settings) }
-                )
-                AnimatedVisibility(
-                    visible = searchOpen,
-                    enter = fadeIn(spring(dampingRatio = 0.9f, stiffness = 320f)) +
-                        slideInVertically(spring(dampingRatio = 0.86f, stiffness = 320f)) { -it / 3 },
-                    exit = fadeOut(tween(200)) + slideOutVertically(tween(200)) { -it / 3 }
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth()
-                            .padding(start = 20.dp, end = 20.dp, top = 2.dp, bottom = 14.dp)
-                            .height(54.dp).clip(RoundedCornerShape(16.dp))
-                            .background(ThemeState.colors.surface)
-                            .border(
-                                1.dp,
-                                if (query.isNotEmpty()) TintState.accent.copy(alpha = 0.65f) else ThemeState.colors.line,
-                                RoundedCornerShape(16.dp)
+                        .background(
+                            Brush.verticalGradient(
+                                0f to scrimBase.copy(alpha = 0.98f),
+                                0.66f to scrimBase.copy(alpha = 0.96f),
+                                0.78f to scrimBase.copy(alpha = 0.66f),
+                                0.88f to scrimBase.copy(alpha = 0.26f),
+                                0.96f to scrimBase.copy(alpha = 0.05f),
+                                1f to Color.Transparent
                             )
-                            .padding(start = 16.dp, end = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        LineIcon(LineIcons.search, ThemeState.colors.muted, Modifier.size(20.dp), 1.9f)
-                        BasicTextField(
-                            value = query,
-                            onValueChange = { query = it },
-                            singleLine = true,
-                            textStyle = TextStyle(color = ThemeState.colors.text, fontSize = 16.sp, fontWeight = FontWeight.Medium, fontFamily = EmeryFont),
-                            cursorBrush = SolidColor(TintState.accent),
-                            modifier = Modifier.weight(1f).padding(start = 11.dp).focusRequester(searchFocus),
-                            decorationBox = { inner ->
-                                if (query.isEmpty()) Text("Músicas, álbuns e artistas", color = ThemeState.colors.faint, fontSize = 16.sp, fontWeight = FontWeight.Medium, fontFamily = EmeryFont)
-                                inner()
-                            }
                         )
-                        if (query.isNotEmpty()) {
-                            Box(
-                                modifier = Modifier.size(38.dp).clip(CircleShape)
-                                    .background(ThemeState.colors.surface2)
-                                    .tap { query = "" },
-                                contentAlignment = Alignment.Center
-                            ) { LineIcon(LineIcons.close, ThemeState.colors.muted, Modifier.size(16.dp), 2.2f) }
+                )
+                // Veu do topo, so materializa ao rolar: em repouso nao
+                // existe e a primeira fileira nasce inteira.
+                if (LayoutState.topVeil > 0f) {
+                    val veilAlpha = LayoutState.topVeil
+                    // Com titulo fixo, o veu fica opaco so ate logo
+                    // abaixo do titulo e da contagem e derrete numa
+                    // cauda curta de 40dp, terminando perto da frase:
+                    // a cauda longa anterior descia ate 320dp e lavava
+                    // os cartoes bem abaixo do titulo. A saudacao do
+                    // Inicio nao tem contagem, entao o veu dela e 43dp
+                    // mais curto, a diferenca exata dos blocos fixos.
+                    // Sem titulo fixo, o veu de 250dp da previa aprovada
+                    // fica como estava.
+                    val veilHeight = when {
+                        fixedTitle == null -> 250.dp
+                        fixedTitle.greeting -> 184.dp
+                        else -> 227.dp
+                    }
+                    val veilStops = if (fixedTitle != null) {
+                        val h = veilHeight.value
+                        val tail = 40f
+                        arrayOf(
+                            0f to scrimBase.copy(alpha = veilAlpha),
+                            (h - tail) / h to scrimBase.copy(alpha = 0.98f * veilAlpha),
+                            (h - tail * 0.8f) / h to scrimBase.copy(alpha = 0.90f * veilAlpha),
+                            (h - tail * 0.6f) / h to scrimBase.copy(alpha = 0.72f * veilAlpha),
+                            (h - tail * 0.4f) / h to scrimBase.copy(alpha = 0.48f * veilAlpha),
+                            (h - tail * 0.2f) / h to scrimBase.copy(alpha = 0.22f * veilAlpha),
+                            (h - tail * 0.07f) / h to scrimBase.copy(alpha = 0.07f * veilAlpha),
+                            1f to Color.Transparent
+                        )
+                    } else arrayOf(
+                        0f to scrimBase.copy(alpha = veilAlpha),
+                        0.52f to scrimBase.copy(alpha = 0.98f * veilAlpha),
+                        0.64f to scrimBase.copy(alpha = 0.88f * veilAlpha),
+                        0.77f to scrimBase.copy(alpha = 0.58f * veilAlpha),
+                        0.89f to scrimBase.copy(alpha = 0.28f * veilAlpha),
+                        1f to Color.Transparent
+                    )
+                    Box(
+                        modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth()
+                            .height(veilHeight)
+                            .then(if (backdropBlur > 0.05f) Modifier.blur(backdropBlur.dp) else Modifier)
+                            .background(Brush.verticalGradient(*veilStops))
+                    )
+                }
+                Column(
+                    modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth()
+                        .then(if (backdropBlur > 0.05f) Modifier.blur(backdropBlur.dp) else Modifier)
+                ) {
+                    Header(
+                        searchOpen = searchOpen,
+                        settingsOpen = detail is Detail.Settings,
+                        onSearch = {
+                            if (!searchOpen) {
+                                searchReturnStack = detailStack
+                                searchReturnScroll = detailScrollStates
+                                clearDetail()
+                                searchOpen = true
+                            } else {
+                                searchOpen = false
+                                query = ""
+                                searchReturnStack?.let { detailStack = it }
+                                searchReturnScroll?.let { detailScrollStates = it }
+                                searchReturnStack = null
+                                searchReturnScroll = null
+                            }
+                        },
+                        onSettings = { searchOpen = false; query = ""; pushDetail(Detail.Settings) }
+                    )
+                    AnimatedVisibility(
+                        visible = searchOpen,
+                        enter = fadeIn(spring(dampingRatio = 0.9f, stiffness = 320f)) +
+                            slideInVertically(spring(dampingRatio = 0.86f, stiffness = 320f)) { -it / 3 },
+                        exit = fadeOut(tween(200)) + slideOutVertically(tween(200)) { -it / 3 }
+                    ) {
+                        Scoped {
+                        Row(
+                                modifier = Modifier.fillMaxWidth()
+                                    .padding(start = 20.dp, end = 20.dp, top = 2.dp, bottom = 14.dp)
+                                    .height(54.dp).clip(RoundedCornerShape(16.dp))
+                                    .background(ThemeState.colors.surface)
+                                    .border(
+                                        1.dp,
+                                        if (query.isNotEmpty()) TintState.accent.copy(alpha = 0.65f) else ThemeState.colors.line,
+                                        RoundedCornerShape(16.dp)
+                                    )
+                                    .padding(start = 16.dp, end = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                LineIcon(LineIcons.search, ThemeState.colors.muted, Modifier.size(20.dp), 1.9f)
+                                BasicTextField(
+                                    value = query,
+                                    onValueChange = { query = it },
+                                    singleLine = true,
+                                    textStyle = TextStyle(color = ThemeState.colors.text, fontSize = 16.sp, fontWeight = FontWeight.Medium, fontFamily = EmeryFont),
+                                    cursorBrush = SolidColor(TintState.accent),
+                                    modifier = Modifier.weight(1f).padding(start = 11.dp).focusRequester(searchFocus),
+                                    decorationBox = { inner ->
+                                        if (query.isEmpty()) Text("Músicas, álbuns e artistas", color = ThemeState.colors.faint, fontSize = 16.sp, fontWeight = FontWeight.Medium, fontFamily = EmeryFont)
+                                        inner()
+                                    }
+                                )
+                                if (query.isNotEmpty()) {
+                                    Box(
+                                        modifier = Modifier.size(38.dp).clip(CircleShape)
+                                            .background(ThemeState.colors.surface2)
+                                            .tap { query = "" },
+                                        contentAlignment = Alignment.Center
+                                    ) { LineIcon(LineIcons.close, ThemeState.colors.muted, Modifier.size(16.dp), 2.2f) }
+                                }
+                            }
                         }
                     }
-                }
-                // Titulo da aba e contagem fixos, acima do veu: ficam
-                // ao rolar, os cartoes derretem por baixo. Largura so
-                // do texto e toque consumido nele, para nao abrir o
-                // cartao escondido atras do titulo; arrastar fora do
-                // texto continua rolando a lista por baixo.
-                AnimatedVisibility(
-                    visible = fixedTitle != null,
-                    enter = fadeIn(spring(dampingRatio = 0.9f, stiffness = 320f)) +
-                        slideInVertically(spring(dampingRatio = 0.86f, stiffness = 320f)) { -it / 3 },
-                    exit = fadeOut(tween(200)) + slideOutVertically(tween(200)) { -it / 3 }
-                ) {
-                    val ft = fixedTitle
-                    if (ft != null) Column(
-                        modifier = Modifier
-                            .padding(
-                                start = 20.dp, end = 20.dp,
-                                top = if (ft.greeting) 10.dp else 12.dp,
-                                bottom = if (ft.greeting) 0.dp else 6.dp
-                            )
-                            .pointerInput(Unit) { detectTapGestures { } }
+                    // Titulo da aba e contagem fixos, acima do veu: ficam
+                    // ao rolar, os cartoes derretem por baixo. Largura so
+                    // do texto e toque consumido nele, para nao abrir o
+                    // cartao escondido atras do titulo; arrastar fora do
+                    // texto continua rolando a lista por baixo.
+                    AnimatedVisibility(
+                        visible = fixedTitle != null,
+                        enter = fadeIn(spring(dampingRatio = 0.9f, stiffness = 320f)) +
+                            slideInVertically(spring(dampingRatio = 0.86f, stiffness = 320f)) { -it / 3 },
+                        exit = fadeOut(tween(200)) + slideOutVertically(tween(200)) { -it / 3 }
                     ) {
-                        Text(
-                            ft.title, color = ThemeState.colors.text,
-                            fontSize = if (ft.greeting) 32.sp else 38.sp,
-                            lineHeight = if (ft.greeting) 39.sp else 46.sp,
-                            letterSpacing = if (ft.greeting) (-0.96).sp else (-1.14).sp,
-                            fontWeight = FontWeight.ExtraLight, fontFamily = EmeryFont,
-                            maxLines = 1, overflow = TextOverflow.Ellipsis
-                        )
-                        if (ft.subtitle != null) Text(
-                            ft.subtitle, color = ThemeState.colors.muted,
-                            fontSize = 14.sp, lineHeight = 20.sp,
-                            fontWeight = FontWeight.Medium, fontFamily = EmeryFont,
-                            maxLines = 1, overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(top = 8.dp)
-                        )
+                        val ft = fixedTitle
+                        if (ft != null) Column(
+                            modifier = Modifier
+                                .padding(
+                                    start = 20.dp, end = 20.dp,
+                                    top = if (ft.greeting) 10.dp else 12.dp,
+                                    bottom = if (ft.greeting) 0.dp else 6.dp
+                                )
+                                .pointerInput(Unit) { detectTapGestures { } }
+                        ) {
+                            Text(
+                                ft.title, color = ThemeState.colors.text,
+                                fontSize = if (ft.greeting) 32.sp else 38.sp,
+                                lineHeight = if (ft.greeting) 39.sp else 46.sp,
+                                letterSpacing = if (ft.greeting) (-0.96).sp else (-1.14).sp,
+                                fontWeight = FontWeight.ExtraLight, fontFamily = EmeryFont,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis
+                            )
+                            if (ft.subtitle != null) Text(
+                                ft.subtitle, color = ThemeState.colors.muted,
+                                fontSize = 14.sp, lineHeight = 20.sp,
+                                fontWeight = FontWeight.Medium, fontFamily = EmeryFont,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(top = 8.dp)
+                            )
+                        }
                     }
                 }
             }
         }
         // Desvanecimento da base: o conteudo some suave sob o mini
         // player e a barra, sem corte seco nem faixa branca vazia.
-        val baseBase = lerp(
-            ThemeState.colors.bg, TintState.deep,
-            if (ThemeState.light) 0.08f else 0.14f
-        )
-        Box(
-            modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()
-                .height(bottomPad + 72.dp)
-                .then(if (backdropBlur > 0.05f) Modifier.blur(backdropBlur.dp) else Modifier)
-                .background(
-                    Brush.verticalGradient(
-                        0f to Color.Transparent,
-                        0.38f to baseBase.copy(alpha = 0.42f),
-                        0.62f to baseBase.copy(alpha = 0.78f),
-                        0.82f to baseBase.copy(alpha = 0.96f),
-                        1f to baseBase
+        Scoped {
+            val baseBase = lerp(
+                ThemeState.colors.bg, TintState.deep,
+                if (ThemeState.light) 0.08f else 0.14f
+            )
+            Box(
+                modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                    .height(bottomPad + 72.dp)
+                    .then(if (backdropBlur > 0.05f) Modifier.blur(backdropBlur.dp) else Modifier)
+                    .background(
+                        Brush.verticalGradient(
+                            0f to Color.Transparent,
+                            0.38f to baseBase.copy(alpha = 0.42f),
+                            0.62f to baseBase.copy(alpha = 0.78f),
+                            0.82f to baseBase.copy(alpha = 0.96f),
+                            1f to baseBase
+                        )
                     )
-                )
-        )
+            )
+        }
         val screenHeightPx = with(LocalDensity.current) {
             LocalConfiguration.current.screenHeightDp.dp.toPx()
         }

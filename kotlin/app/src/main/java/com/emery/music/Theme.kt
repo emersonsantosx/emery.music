@@ -1,5 +1,6 @@
 package com.emery.music
 
+import androidx.compose.ui.draw.drawBehind
 import android.Manifest
 import android.app.Activity
 import android.content.ComponentName
@@ -1541,3 +1542,14 @@ internal fun LineIcon(
         }
     }
 }
+
+/** Area que se redesenha sozinha: o estado lido dentro dela, como a
+ *  cor do album durante a transicao, nao recompoe a tela em volta. */
+@Composable
+internal fun Scoped(content: @Composable () -> Unit) {
+    content()
+}
+
+/** Cor lida so na hora de desenhar: animar nao recompoe nada. */
+internal fun Modifier.liveBackground(color: () -> Color): Modifier =
+    drawBehind { drawRect(color()) }
