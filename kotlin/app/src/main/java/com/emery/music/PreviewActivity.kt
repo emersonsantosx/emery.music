@@ -1,5 +1,6 @@
 package com.emery.music
 
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.widthIn
 import android.Manifest
 import android.app.Activity
@@ -392,21 +393,38 @@ class PreviewActivity : ComponentActivity() {
                     ) { LineIcon(LineIcons.close, c.muted, Modifier.size(16.dp), 2.2f) }
                 }
                 var drag by remember { mutableStateOf<Float?>(null) }
-                Slider(
-                    value = drag ?: position.toFloat().coerceIn(0f, duration.toFloat().coerceAtLeast(1f)),
-                    onValueChange = { drag = it },
-                    onValueChangeFinished = {
-                        drag?.let {
-                            player?.seekTo(it.toLong())
-                            position = it.toLong()
+                // Barra propria, como a dos reprodutores: sem o
+                // ponto e o traco grosso da barra padrao.
+                val total = duration.toFloat().coerceAtLeast(1f)
+                val shown = (drag ?: position.toFloat()).coerceIn(0f, total)
+                val usable = duration > 0 && !failed
+                var barWidth by remember { mutableIntStateOf(1) }
+                fun at(x: Float): Float = (x / barWidth).coerceIn(0f, 1f) * total
+                fun commit() {
+                    drag?.let {
+                        player?.seekTo(it.toLong())
+                        position = it.toLong()
+                    }
+                    drag = null
+                }
+                Box(
+                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp).height(36.dp)
+                        .onSizeChanged { barWidth = it.width.coerceAtLeast(1) }
+                        .pointerInput(usable, total) {
+                            if (usable) detectTapGestures { drag = at(it.x); commit() }
                         }
-                        drag = null
-                    },
-                    valueRange = 0f..duration.toFloat().coerceAtLeast(1f),
-                    enabled = duration > 0 && !failed,
-                    colors = SliderDefaults.colors(thumbColor = Blue, activeTrackColor = Blue, inactiveTrackColor = c.surface2),
-                    modifier = Modifier.padding(top = 8.dp)
-                )
+                        .pointerInput(usable, total) {
+                            if (usable) detectHorizontalDragGestures(
+                                onDragStart = { drag = at(it.x) },
+                                onDragEnd = { commit() },
+                                onDragCancel = { drag = null }
+                            ) { change, _ -> drag = at(change.position.x) }
+                        },
+                    contentAlignment = Alignment.CenterStart
+                ) {
+                    Box(Modifier.fillMaxWidth().height(6.dp).clip(CircleShape).background(c.surface2))
+                    Box(Modifier.fillMaxWidth(shown / total).height(6.dp).clip(CircleShape).background(Blue))
+                }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(formatDuration(drag?.toLong() ?: position), color = c.muted, fontSize = 12.sp, fontFamily = EmeryFont)
                     Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {

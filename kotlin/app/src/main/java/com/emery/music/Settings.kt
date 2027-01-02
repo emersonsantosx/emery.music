@@ -357,6 +357,45 @@ internal fun SettingsScreen(
                 )
             }
 
+            SettingsGroup("Widget") {
+                val context = LocalContext.current
+                val store = remember { context.getSharedPreferences("emery", Context.MODE_PRIVATE) }
+                var widgetTheme by remember {
+                    mutableStateOf(store.getString(PlayerWidget.THEME, PlayerWidget.THEME_COVER) ?: PlayerWidget.THEME_COVER)
+                }
+                Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth()
+                            .clip(RoundedCornerShape(999.dp)).background(c.surface2)
+                            .border(1.dp, c.line, RoundedCornerShape(999.dp)).padding(3.dp)
+                    ) {
+                        listOf(
+                            PlayerWidget.THEME_COVER to "Capa", "claro" to "Claro",
+                            "escuro" to "Escuro", "sistema" to "Sistema"
+                        ).forEach { (value, label) ->
+                            val active = widgetTheme == value
+                            Box(
+                                modifier = Modifier.weight(1f).clip(RoundedCornerShape(999.dp))
+                                    .background(if (active) c.text else Color.Transparent)
+                                    .tap {
+                                        widgetTheme = value
+                                        store.edit().putString(PlayerWidget.THEME, value).apply()
+                                        PlayerWidget.redraw(context)
+                                    }
+                                    .padding(vertical = 7.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(label, color = if (active) c.bg else c.muted, fontSize = 13.sp, fontWeight = FontWeight.Bold, fontFamily = EmeryFont)
+                            }
+                        }
+                    }
+                    Text(
+                        "Cor do widget na tela inicial. Em \"Capa\", o fundo acompanha a capa da música.",
+                        color = c.muted, fontSize = 13.sp, lineHeight = 18.sp, fontFamily = EmeryFont,
+                        modifier = Modifier.padding(top = 10.dp)
+                    )
+                }
+            }
             SettingsGroup("Reprodução") {
                 SettingsRow(
                     Color(0xFF8A3B54), LineIcons.equalizer, "Equalizador",
