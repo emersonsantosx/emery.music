@@ -863,9 +863,10 @@ class PlaybackService : MediaSessionService() {
         } catch (_: Exception) {
             return
         }
-        // Nada tocou (fila apagada, ligacao em curso): o aviso sai.
+        // Nada para tocar (fila apagada): o aviso sai. Com fila, a
+        // notificacao da musica ja tomou o lugar dele.
         handler.postDelayed({
-            if (activePlayer?.playWhenReady != true) stopForeground(STOP_FOREGROUND_REMOVE)
+            if ((activePlayer?.mediaItemCount ?: 0) == 0) stopForeground(STOP_FOREGROUND_REMOVE)
         }, 5000)
     }
 
