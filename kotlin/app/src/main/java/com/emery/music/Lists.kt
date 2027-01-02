@@ -450,7 +450,6 @@ internal fun SongList(
     onShuffle: (() -> Unit)? = null,
     onMore: ((Song) -> Unit)? = null,
     sortLabel: String? = null,
-    onSort: (() -> Unit)? = null,
     // Secao da ordenacao: musicas e favoritas dividem a lista,
     // mas trocar a ordem de uma nao pode rolar a outra ao topo.
     sortSection: String = "musicas",
@@ -473,19 +472,9 @@ internal fun SongList(
             if (onPlayAll != null && onShuffle != null && songs.isNotEmpty()) {
                 PlayButtons(onPlayAll, onShuffle)
             }
-            if (sortLabel != null && onSort != null && songs.isNotEmpty()) {
-                // Sem Tocar e Aleatorio acima, Favoritas, a
-                // pilula ganha o respiro que os botoes dariam.
-                Row(
-                    modifier = Modifier.padding(
-                        start = 20.dp,
-                        top = if (onPlayAll == null) 18.dp else 0.dp,
-                        bottom = 14.dp
-                    )
-                ) {
-                    SortPill(sortLabel, onSort)
-                }
-            }
+            // A ordenacao mora ao lado do titulo. Sem Tocar e
+            // Aleatorio, a lista so precisa do respiro.
+            if (onPlayAll == null && songs.isNotEmpty()) Spacer(Modifier.height(14.dp))
         }
         if (songs.isEmpty()) {
             // Favoritas vazia era tela em branco sem saida: estado

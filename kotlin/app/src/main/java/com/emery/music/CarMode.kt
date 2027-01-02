@@ -882,9 +882,9 @@ internal fun CarModeScreen(
                     Spacer(Modifier.width(28.dp))
                     Box(
                         modifier = Modifier.size(76.dp).clip(CircleShape)
-                            .tap(enabled = controlsVisible) { onNext() },
+                            .tap(enabled = controlsVisible, feedback = pb.hasNext) { if (pb.hasNext) onNext() },
                         contentAlignment = Alignment.Center
-                    ) { OutlineSkip(next = true, modifier = Modifier.size(44.dp)) }
+                    ) { OutlineSkip(next = true, modifier = Modifier.size(44.dp).graphicsLayer { alpha = if (pb.hasNext) 1f else 0.3f }) }
                 }
             }
         }

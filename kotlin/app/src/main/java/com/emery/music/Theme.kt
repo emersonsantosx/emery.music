@@ -337,7 +337,10 @@ internal fun ReportTopVeil(state: LazyGridState) {
  *  para a primeira fileira nascer inteira, como na previa aprovada. */
 internal val FixedTitleBlock = 92.dp
 internal val FixedGreetingBlock = 49.dp
-internal data class FixedTabTitle(val title: String, val subtitle: String?, val greeting: Boolean = false)
+internal data class FixedTabTitle(
+    val title: String, val subtitle: String?, val greeting: Boolean = false,
+    val sortLabel: String? = null, val onSort: (() -> Unit)? = null
+)
 
 internal object ThemeState {
     var colors by mutableStateOf(DarkColors)
@@ -562,6 +565,8 @@ internal class PlaybackState {
     var durationMs by mutableLongStateOf(0L)
     var shuffle by mutableStateOf(false)
     var repeat by mutableIntStateOf(Player.REPEAT_MODE_OFF)
+    /** Falso na ultima da fila sem repetir: o botao de proxima apaga. */
+    var hasNext by mutableStateOf(true)
 }
 
 /** Imagem sempre com tamanho alvo: capa de 3000px nao e decodificada

@@ -487,8 +487,8 @@ internal fun MiniPlayer(
             Box(modifier = Modifier.size(42.dp).clip(CircleShape).tap { onToggle() }, contentAlignment = Alignment.Center) {
                 OutlinePlayPause(pb.playing, Modifier.size(22.dp), ThemeState.colors.text)
             }
-            Box(modifier = Modifier.size(42.dp).clip(CircleShape).tap { onNext() }, contentAlignment = Alignment.Center) {
-                OutlineSkip(next = true, modifier = Modifier.size(21.dp), ThemeState.colors.text)
+            Box(modifier = Modifier.size(42.dp).clip(CircleShape).tap(feedback = pb.hasNext) { if (pb.hasNext) onNext() }, contentAlignment = Alignment.Center) {
+                OutlineSkip(next = true, modifier = Modifier.size(21.dp).graphicsLayer { alpha = if (pb.hasNext) 1f else 0.3f }, ThemeState.colors.text)
             }
         }
     }

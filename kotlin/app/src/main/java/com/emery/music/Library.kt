@@ -474,7 +474,8 @@ internal fun SortPill(label: String, onClick: () -> Unit) {
         LineIcon(LineIcons.sort, ThemeState.colors.muted, Modifier.size(16.dp), 1.9f)
         Spacer(Modifier.size(8.dp))
         Text(label, color = ThemeState.colors.text, fontSize = 13.5.sp,
-            fontWeight = FontWeight.SemiBold, fontFamily = EmeryFont, maxLines = 1)
+            fontWeight = FontWeight.SemiBold, fontFamily = EmeryFont, maxLines = 1,
+            overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
         Spacer(Modifier.size(6.dp))
         LineIcon(LineIcons.chevronDown, ThemeState.colors.muted, Modifier.size(14.dp), 2f)
     }
@@ -516,7 +517,7 @@ internal fun SortSheet(
 @Composable
 internal fun AlbumsScreen(
     songs: List<Song>, onAlbum: (String) -> Unit,
-    sort: String = "titulo-az", onSort: () -> Unit = {},
+    sort: String = "titulo-az",
     onAlbumOptions: (String) -> Unit = {},
     // Rolagem guardada no App, para voltar do album onde estava.
     gridState: LazyGridState = rememberLazyGridState()
@@ -536,9 +537,6 @@ internal fun AlbumsScreen(
         horizontalArrangement = Arrangement.spacedBy(16.dp),
         verticalArrangement = Arrangement.spacedBy(22.dp)
     ) {
-        item(span = { GridItemSpan(maxLineSpan) }, contentType = "ordenacao") {
-            SortPill(albumSortOptions.firstOrNull { it.id == sort }?.short ?: "Título A a Z", onSort)
-        }
         items(albums, key = { it.first().albumKey }, contentType = { "album" }) { albumSongs ->
             val first = albumSongs.first()
             Column(modifier = Modifier.clip(RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp)).press(onClick = { onAlbum(first.albumKey) }, onLongPress = { onAlbumOptions(first.albumKey) })) {
@@ -556,7 +554,7 @@ internal fun AlbumsScreen(
 @Composable
 internal fun ArtistsScreen(
     songs: List<Song>, onArtist: (String) -> Unit,
-    sort: String = "nome-az", onSort: () -> Unit = {},
+    sort: String = "nome-az", 
     onArtistOptions: (String) -> Unit = {},
     // Rolagem guardada no App, para voltar do artista onde estava.
     gridState: LazyGridState = rememberLazyGridState()
@@ -575,9 +573,6 @@ internal fun ArtistsScreen(
         horizontalArrangement = Arrangement.spacedBy(16.dp),
         verticalArrangement = Arrangement.spacedBy(22.dp)
     ) {
-        item(span = { GridItemSpan(maxLineSpan) }, contentType = "ordenacao") {
-            SortPill(artistSortOptions.firstOrNull { it.id == sort }?.short ?: "Nome A a Z", onSort)
-        }
         items(artists, key = { normalize(it.first) }, contentType = { "artista" }) { (artist, songCount, albumCount) ->
             Column(modifier = Modifier.clip(RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp)).press(onClick = { onArtist(artist) }, onLongPress = { onArtistOptions(artist) })) {
                 ArtistPhoto(

@@ -129,6 +129,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.key
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
@@ -1559,6 +1560,25 @@ internal fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
             }
         }
     }
+    // Letra buscada assim que a musica comeca, para ja estar
+    // pronta ao abrir a tela. A espera curta pula quem passa
+    // varias faixas seguidas.
+    LaunchedEffect(currentSong?.id, config.lyrics, pb.playing) {
+        val song = currentSong ?: return@LaunchedEffect
+        if (!config.lyrics || !pb.playing) return@LaunchedEffect
+        delay(700)
+        withContext(Dispatchers.IO) {
+            try {
+                Lyrics.fetch(context, song)
+            } catch (_: Exception) {
+            }
+        }
+    }
+    val hasNext = remember(queueSongs, pb.currentId, pb.repeat) {
+        val at = queueSongs.indexOfFirst { it.id == pb.currentId }
+        at < 0 || at < queueSongs.lastIndex || pb.repeat == Player.REPEAT_MODE_ALL
+    }
+    SideEffect { pb.hasNext = hasNext }
     // Tocadas recentemente sao gravadas no servico, em
     // onMediaItemTransition, inclusive com a tela apagada.
     val recentSongs = remember(songs, recents) {
@@ -1658,7 +1678,12 @@ internal fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
     val fixedTitle: FixedTabTitle? = when {
         loading || songs.isEmpty() || searchOpen -> null
         detail is Detail.Favorites ->
-            FixedTabTitle("Favoritas", songsLabel(songs.count { it.id in favorites }))
+            FixedTabTitle(
+                "Favoritas", songsLabel(songs.count { it.id in favorites }),
+                sortLabel = favoriteSortOptions.firstOrNull { it.id == favoriteSort }?.short
+                    ?.takeIf { songs.any { song -> song.id in favorites } },
+                onSort = { sortSheet = "favoritas" }
+            )
         detail != null -> null
         else -> when (tab) {
             Tab.Inicio -> FixedTabTitle(
@@ -1669,9 +1694,21 @@ internal fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                     else -> "Boa noite"
                 }, null, greeting = true
             )
-            Tab.Musicas -> FixedTabTitle("Músicas", "${songs.size} músicas · $totalDuration")
-            Tab.Albuns -> FixedTabTitle("Álbuns", "$albumCount álbuns")
-            Tab.Artistas -> FixedTabTitle("Artistas", "$artistCount artistas")
+            Tab.Musicas -> FixedTabTitle(
+                "Músicas", "${songs.size} músicas · $totalDuration",
+                sortLabel = musicSortOptions.firstOrNull { it.id == songSort }?.short ?: "Artista",
+                onSort = { sortSheet = "musicas" }
+            )
+            Tab.Albuns -> FixedTabTitle(
+                "Álbuns", "$albumCount álbuns",
+                sortLabel = albumSortOptions.firstOrNull { it.id == albumSort }?.short ?: "Título A a Z",
+                onSort = { sortSheet = "albuns" }
+            )
+            Tab.Artistas -> FixedTabTitle(
+                "Artistas", "$artistCount artistas",
+                sortLabel = artistSortOptions.firstOrNull { it.id == artistSort }?.short ?: "Nome A a Z",
+                onSort = { sortSheet = "artistas" }
+            )
             Tab.Generos -> FixedTabTitle("Gêneros", "$genreCount gêneros · ${songs.size} músicas")
         }
     }
@@ -1886,7 +1923,6 @@ internal fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                         sortLabel = favoriteSortOptions
                             .firstOrNull { it.id == favoriteSort }?.short
                             ?: "Favoritadas",
-                        onSort = { sortSheet = "favoritas" },
                         sortSection = "favoritas",
                         listState = detailScrollState?.list ?: fallbackScrollState
                     )
@@ -2063,18 +2099,17 @@ internal fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                         onShuffle = { playback.playQueue(sortedSongs, sortedSongs.random(), true) },
                         onMore = { optionsSong = it },
                         sortLabel = musicSortOptions.firstOrNull { it.id == songSort }?.short ?: "Artista",
-                        onSort = { sortSheet = "musicas" },
                         listState = songsScrollState
                     )
                     Tab.Albuns -> AlbumsScreen(
                         songs, { pushDetail(Detail.Album(it)) },
-                        sort = albumSort, onSort = { sortSheet = "albuns" },
+                        sort = albumSort,
                         onAlbumOptions = { blockOptions = albumTarget(it) },
                         gridState = albumsGridState
                     )
                     Tab.Artistas -> ArtistsScreen(
                         songs, { pushDetail(Detail.Artist(it)) },
-                        sort = artistSort, onSort = { sortSheet = "artistas" },
+                        sort = artistSort,
                         onArtistOptions = { blockOptions = artistTarget(it) },
                         gridState = artistsGridState
                     )
@@ -2241,28 +2276,39 @@ internal fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                     ) {
                         val ft = fixedTitle
                         if (ft != null) Column(
-                            modifier = Modifier
+                            modifier = Modifier.fillMaxWidth()
                                 .padding(
                                     start = 20.dp, end = 20.dp,
                                     top = if (ft.greeting) 10.dp else 12.dp,
                                     bottom = if (ft.greeting) 0.dp else 6.dp
                                 )
-                                .pointerInput(Unit) { detectTapGestures { } }
                         ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(
                                 ft.title, color = ThemeState.colors.text,
                                 fontSize = if (ft.greeting) 32.sp else 38.sp,
                                 lineHeight = if (ft.greeting) 39.sp else 46.sp,
                                 letterSpacing = if (ft.greeting) (-0.96).sp else (-1.14).sp,
                                 fontWeight = FontWeight.ExtraLight, fontFamily = EmeryFont,
-                                maxLines = 1, overflow = TextOverflow.Ellipsis
+                                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.pointerInput(Unit) { detectTapGestures { } }
                             )
+                            // A ordenacao na linha do titulo, a
+                            // mesma posicao em todas as abas.
+                            val sortLabel = ft.sortLabel
+                            val onSort = ft.onSort
+                            if (sortLabel != null && onSort != null) Box(
+                                modifier = Modifier.weight(1f).padding(start = 12.dp),
+                                contentAlignment = Alignment.CenterEnd
+                            ) { SortPill(sortLabel, onSort) }
+                            }
                             if (ft.subtitle != null) Text(
                                 ft.subtitle, color = ThemeState.colors.muted,
                                 fontSize = 14.sp, lineHeight = 20.sp,
                                 fontWeight = FontWeight.Medium, fontFamily = EmeryFont,
                                 maxLines = 1, overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.padding(top = 8.dp)
+                                    .pointerInput(Unit) { detectTapGestures { } }
                             )
                         }
                     }
