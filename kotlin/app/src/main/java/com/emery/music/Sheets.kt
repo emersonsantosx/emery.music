@@ -1,5 +1,8 @@
 package com.emery.music
 
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.imePadding
 import android.Manifest
 import android.app.Activity
 import android.content.ComponentName
@@ -324,6 +327,9 @@ internal fun BottomSheet(
                     .clip(RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp))
                     .liveBackground { lerp(sheetBase, TintState.deep, if (TintState.active) 0.10f else 0f) }
                     .navigationBarsPadding()
+                    // Teclado aberto: a folha sobe junto, com o
+                    // fundo dela continuando por tras dele.
+                    .imePadding()
                     .padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 20.dp)
             ) {
                 Box(
@@ -341,8 +347,10 @@ internal fun BottomSheet(
                     // Paisagem e lista longa de playlists: sem
                     // rolagem a folha passava da tela e as opcoes
                     // de cima ficavam inalcancaveis.
+                    val keyboard = WindowInsets.ime.asPaddingValues().calculateBottomPadding()
                     val maxSheetHeight =
-                        (LocalConfiguration.current.screenHeightDp * 0.82f).dp
+                        ((LocalConfiguration.current.screenHeightDp * 0.82f).dp - keyboard)
+                            .coerceAtLeast(160.dp)
                     Column(
                         modifier = Modifier.heightIn(max = maxSheetHeight)
                             .verticalScroll(rememberScrollState())
