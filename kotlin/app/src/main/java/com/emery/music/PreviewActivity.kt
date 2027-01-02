@@ -1,5 +1,6 @@
 package com.emery.music
 
+import androidx.compose.foundation.layout.widthIn
 import android.Manifest
 import android.app.Activity
 import android.bluetooth.BluetoothClass
