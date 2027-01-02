@@ -219,6 +219,7 @@ internal fun SettingsScreen(
     onCarMode: () -> Unit = {},
     onBackup: () -> Unit = {},
     onRestore: () -> Unit = {},
+    onImportPlaylists: () -> Unit = {},
     onStorage: () -> Unit = {},
     onTransitions: () -> Unit = {},
     // Rolagem guardada na pilha do App, para voltar das fontes
@@ -575,6 +576,8 @@ internal fun SettingsScreen(
                 SettingsRow(Color(0xFF2E6E5E), LineIcons.share, "Salvar cópia de segurança", "") { onBackup() }
                 SettingsDivider()
                 SettingsRow(Color(0xFF5B4A8A), LineIcons.queueAdd, "Restaurar cópia", "") { onRestore() }
+                SettingsDivider()
+                SettingsRow(Color(0xFF9A5B2E), LineIcons.plus, "Importar playlists", "M3U") { onImportPlaylists() }
                 SettingsDivider()
                 SettingsRow(Color(0xFF8A5CF6), LineIcons.folder, "Armazenamento", "") { onStorage() }
             }

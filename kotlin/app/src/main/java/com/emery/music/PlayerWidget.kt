@@ -193,7 +193,6 @@ class PlayerWidget : AppWidgetProvider() {
                     textSize(R.id.widget_title, if (plan.cover >= 150) 20f else if (plan.cover >= 120) 18f else 16f)
                     textSize(R.id.widget_artist, if (plan.cover >= 120) 15f else 13f)
                     if (plan.cover >= 134) views.setInt(R.id.widget_title, "setMaxLines", 2)
-                    if (plan.cover < 120) views.setViewVisibility(R.id.widget_brand, View.GONE)
                 }
                 WidgetShape.TALL -> {
                     val inner = width - 24
@@ -219,7 +218,6 @@ class PlayerWidget : AppWidgetProvider() {
             paint(R.id.widget_bg, "setColorFilter") { it.background }
             paint(R.id.widget_title, "setTextColor") { it.text }
             paint(R.id.widget_artist, "setTextColor") { it.muted }
-            if (plan.shape == WidgetShape.SIDE) paint(R.id.widget_brand, "setTextColor") { it.muted }
             listOf(R.id.widget_previous, R.id.widget_toggle, R.id.widget_next).forEach { id ->
                 paint(id, "setColorFilter") { it.text }
             }

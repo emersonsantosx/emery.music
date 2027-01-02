@@ -559,6 +559,7 @@ internal fun PlaylistScreen(
     onRemove: (Song) -> Unit,
     onRename: () -> Unit,
     onDelete: () -> Unit,
+    onExport: () -> Unit = {},
     // Nova ordem das musicas exibidas, ao soltar o arrasto:
     // o App grava ids e chaves reserva na mesma ordem.
     onReorder: (List<Long>) -> Unit = {},
@@ -716,6 +717,15 @@ internal fun PlaylistScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text("Renomear", color = ThemeState.colors.text, fontSize = 13.5.sp, fontWeight = FontWeight.Bold, fontFamily = EmeryFont)
+                    }
+                    if (playlistSongs.isNotEmpty()) Row(
+                        modifier = Modifier.height(38.dp).clip(RoundedCornerShape(999.dp))
+                            .background(ThemeState.colors.surface)
+                            .border(1.dp, ThemeState.colors.line, RoundedCornerShape(999.dp))
+                            .tap { onExport() }.padding(horizontal = 16.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Exportar", color = ThemeState.colors.text, fontSize = 13.5.sp, fontWeight = FontWeight.Bold, fontFamily = EmeryFont)
                     }
                     Row(
                         modifier = Modifier.height(38.dp).clip(RoundedCornerShape(999.dp))
