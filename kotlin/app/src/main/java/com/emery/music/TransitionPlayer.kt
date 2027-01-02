@@ -2,6 +2,7 @@ package com.emery.music
 
 import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 
@@ -28,6 +29,30 @@ internal class TransitionPlayer(
     private val exo: ExoPlayer,
     private val control: TransportControl
 ) : ForwardingPlayer(exo) {
+    private val watchers = java.util.concurrent.CopyOnWriteArrayList<Player.Listener>()
+
+    override fun addListener(listener: Player.Listener) {
+        watchers.add(listener)
+        super.addListener(listener)
+    }
+
+    override fun removeListener(listener: Player.Listener) {
+        watchers.remove(listener)
+        super.removeListener(listener)
+    }
+
+    /**
+     * Avisa a sessao da intencao antes de o reprodutor mudar de
+     * fato. Cada passo do fade mexe no volume e a sessao reenvia o
+     * estado que tem guardado: sem este aviso ele ainda dizia
+     * tocando, e o botao e a capa voltavam por um instante.
+     */
+    fun announce(playWhenReady: Boolean) {
+        watchers.forEach {
+            it.onPlayWhenReadyChanged(playWhenReady, Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST)
+        }
+    }
+
     override fun play() = control.play(exo)
     override fun pause() = control.pause(exo)
     override fun setPlayWhenReady(playWhenReady: Boolean) {

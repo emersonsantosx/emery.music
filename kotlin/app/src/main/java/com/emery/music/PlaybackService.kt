@@ -217,6 +217,7 @@ class PlaybackService : MediaSessionService() {
             return
         }
         pausingPlayer = player
+        wrappers[player]?.announce(false)
         ramp(0f, ms) {
             pausingPlayer = null
             // Troca manual no meio: a que saia some junto.
@@ -232,6 +233,7 @@ class PlaybackService : MediaSessionService() {
             if (pausingPlayer === player) {
                 // Play no meio do fade de pausa: so volta a subir.
                 cancelRamp()
+                wrappers[player]?.announce(true)
                 ramp(1f, ms)
                 return
             }
