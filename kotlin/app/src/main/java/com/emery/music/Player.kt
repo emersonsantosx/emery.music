@@ -1346,8 +1346,8 @@ internal fun PlayerScreen(
                         Box(modifier = Modifier.size(if (playerLandscape) 56.dp else 68.dp).clip(CircleShape).tap(enabled = controlsVisible) { userTouched(); onToggle() }, contentAlignment = Alignment.Center) {
                             OutlinePlayPause(pb.playing, Modifier.size(38.dp))
                         }
-                        Box(modifier = Modifier.size(54.dp).clip(CircleShape).tap(enabled = controlsVisible) { userTouched(); onNext() }, contentAlignment = Alignment.Center) {
-                            OutlineSkip(next = true, modifier = Modifier.size(25.dp))
+                        Box(modifier = Modifier.size(54.dp).clip(CircleShape).tap(enabled = controlsVisible, feedback = pb.hasNext) { userTouched(); if (pb.hasNext) onNext() }, contentAlignment = Alignment.Center) {
+                            OutlineSkip(next = true, modifier = Modifier.size(25.dp).graphicsLayer { alpha = if (pb.hasNext) 1f else 0.3f })
                         }
                         Box(contentAlignment = Alignment.BottomCenter) {
                             Box(modifier = Modifier.size(54.dp).clip(CircleShape).tap(enabled = controlsVisible) { userTouched(); onRepeat() }, contentAlignment = Alignment.Center) {
@@ -2441,12 +2441,12 @@ internal fun ClassicControls(
             modifier = Modifier.align(Alignment.Center).offset(x = 112.dp)
                 .size(width = 72.dp, height = if (landscape) 56.dp else 64.dp)
                 .clip(CircleShape)
-                .tap(enabled = controlsVisible) { onTouch(); onNext() },
+                .tap(enabled = controlsVisible, feedback = pb.hasNext) { onTouch(); if (pb.hasNext) onNext() },
             contentAlignment = Alignment.Center
         ) {
             ClassicSkip(
                 next = true,
-                modifier = Modifier.size(width = 44.dp, height = 27.dp)
+                modifier = Modifier.size(width = 44.dp, height = 27.dp).graphicsLayer { alpha = if (pb.hasNext) 1f else 0.3f }
             )
         }
     }

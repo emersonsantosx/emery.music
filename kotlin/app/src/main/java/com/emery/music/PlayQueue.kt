@@ -249,7 +249,15 @@ internal fun <T> reorderForShuffle(
     queue: List<T>, source: List<T>, currentIndex: Int, on: Boolean,
     id: (T) -> Long
 ): List<T> {
-    if (on) return queue.take(currentIndex + 1) + queue.drop(currentIndex + 1).shuffled()
+    if (on) {
+        // No fim da fila nao sobra o que embaralhar: mistura tudo
+        // de novo, com a atual na frente.
+        if (queue.size - currentIndex - 1 < 2 && currentIndex in queue.indices) {
+            val rest = queue.filterIndexed { index, _ -> index != currentIndex }
+            return listOf(queue[currentIndex]) + rest.shuffled()
+        }
+        return queue.take(currentIndex + 1) + queue.drop(currentIndex + 1).shuffled()
+    }
     val inQueue = queue.mapTo(HashSet()) { id(it) }
     val restored = source.filter { id(it) in inQueue }
     val found = restored.mapTo(HashSet()) { id(it) }
