@@ -206,7 +206,13 @@ import kotlin.math.roundToInt
 
 
 @Composable
-internal fun SectionHead(title: String, actionLabel: String = "Ver todas", onSeeAll: (() -> Unit)? = null) {
+internal fun SectionHead(
+    title: String,
+    actionLabel: String = "Ver todas",
+    extraLabel: String? = null,
+    onExtra: () -> Unit = {},
+    onSeeAll: (() -> Unit)? = null
+) {
     // .secao-cabeca do aprovado: titulo 21sp bold, Ver todas 13sp com seta.
     Row(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp),
@@ -217,6 +223,13 @@ internal fun SectionHead(title: String, actionLabel: String = "Ver todas", onSee
             fontWeight = FontWeight.Bold, letterSpacing = (-0.38).sp, fontFamily = EmeryFont,
             modifier = Modifier.weight(1f)
         )
+        if (extraLabel != null) {
+            Text(
+                extraLabel, color = ThemeState.colors.muted, fontSize = 13.sp, fontWeight = FontWeight.Bold, fontFamily = EmeryFont,
+                modifier = Modifier.padding(end = 14.dp).clip(RoundedCornerShape(999.dp))
+                    .tap { onExtra() }.padding(horizontal = 2.dp, vertical = 6.dp)
+            )
+        }
         if (onSeeAll != null) {
             Row(
                 modifier = Modifier.clip(RoundedCornerShape(999.dp)).tap { onSeeAll() }
@@ -248,6 +261,7 @@ internal fun HomeScreen(
     playlists: List<UserPlaylist> = emptyList(),
     onPlaylist: (Long) -> Unit = {},
     onNewPlaylist: () -> Unit = {},
+    onImportPlaylists: () -> Unit = {},
     onMore: ((Song) -> Unit)? = null,
     onAlbumOptions: (String) -> Unit = {},
     onArtistOptions: (String) -> Unit = {},
@@ -447,7 +461,10 @@ internal fun HomeScreen(
         }
         item(contentType = "cabeca") {
             Spacer(Modifier.height(30.dp))
-            SectionHead("Playlists", actionLabel = "Nova playlist") { onNewPlaylist() }
+            SectionHead(
+                "Playlists", actionLabel = "Nova playlist",
+                extraLabel = "Importar", onExtra = onImportPlaylists
+            ) { onNewPlaylist() }
             Spacer(Modifier.height(12.dp))
         }
         // .grade-playlists do aprovado: Favoritas e as playlists

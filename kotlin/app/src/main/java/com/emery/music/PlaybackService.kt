@@ -1,5 +1,9 @@
 package com.emery.music
 
+import androidx.media3.session.DefaultMediaNotificationProvider
+import android.app.NotificationManager
+import android.app.NotificationChannel
+import android.app.Notification
 import android.app.PendingIntent
 import android.content.Context
 import android.content.SharedPreferences
@@ -218,6 +222,7 @@ class PlaybackService : MediaSessionService() {
         }
         pausingPlayer = player
         wrappers[player]?.announce(false)
+        refreshWidget()
         ramp(0f, ms) {
             pausingPlayer = null
             // Troca manual no meio: a que saia some junto.
@@ -742,6 +747,128 @@ class PlaybackService : MediaSessionService() {
         queueVersion * 31 + if (includeRepeat) player.repeatMode else 0
 
     private val trackGains = HashMap<ExoPlayer, TrackGain>()
+
+    private var lastWidget: WidgetState? = null
+    private val widgetRunnable = Runnable { publishWidget() }
+
+    // Varios eventos chegam juntos numa troca: um desenho so.
+    private fun refreshWidget() {
+        handler.removeCallbacks(widgetRunnable)
+        handler.postDelayed(widgetRunnable, 150)
+    }
+
+    private fun publishWidget(stopped: Boolean = false) {
+        val player = activePlayer
+        val metadata = player?.currentMediaItem?.mediaMetadata
+        // Sem fila o widget fica com a ultima musica, pausado.
+        val state = if (player == null || metadata == null) {
+            lastWidget?.copy(playing = false) ?: return
+        } else {
+            WidgetState(
+                metadata.title?.toString() ?: "",
+                metadata.artist?.toString() ?: "",
+                metadata.artworkUri?.toString() ?: "",
+                !stopped && player.playWhenReady && pausingPlayer !== player &&
+                    player.playbackState != Player.STATE_ENDED,
+                player.hasNextMediaItem()
+            )
+        }
+        if (state == lastWidget) return
+        lastWidget = state
+        PlayerWidget.publish(this, state)
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val action = intent?.action
+        if (action != PlayerWidget.TOGGLE && action != PlayerWidget.NEXT &&
+            action != PlayerWidget.PREVIOUS
+        ) {
+            return super.onStartCommand(intent, flags, startId)
+        }
+        widgetCommand(action)
+        return START_NOT_STICKY
+    }
+
+    private fun widgetCommand(action: String) {
+        val player = activePlayer ?: return
+        val session = mediaSession ?: return
+        // Sem nenhuma tela ligada, a sessao precisa ser registrada
+        // para a notificacao de reproducao aparecer.
+        addSession(session)
+        // Quem abre o servico assim precisa ir para o primeiro
+        // plano em segundos; a notificacao da musica substitui
+        // este aviso no mesmo lugar.
+        if (!player.isPlaying) holdForeground()
+        if (player.mediaItemCount > 0) {
+            applyWidgetAction(action)
+            return
+        }
+        val app = applicationContext
+        val saved = app.getSharedPreferences("emery", Context.MODE_PRIVATE)
+        queueSaver.execute {
+            val items = try { loadQueueItems(app) } catch (_: Exception) { emptyList() }
+            handler.post {
+                val current = activePlayer ?: return@post
+                if (items.isEmpty()) return@post
+                if (current.mediaItemCount == 0) {
+                    val id = saved.getLong("retomar-musica", Long.MIN_VALUE).toString()
+                    val index = items.indexOfFirst { it.mediaId == id }
+                    current.repeatMode = saved.getInt("retomar-repetir", Player.REPEAT_MODE_OFF)
+                    current.setMediaItems(
+                        items, index.coerceAtLeast(0),
+                        if (index < 0) 0L else saved.getLong("retomar-posicao", 0L)
+                    )
+                    current.prepare()
+                }
+                applyWidgetAction(action)
+            }
+        }
+    }
+
+    private fun applyWidgetAction(action: String) {
+        var player = activePlayer ?: return
+        if (player.playbackState == Player.STATE_IDLE) player.prepare()
+        val playing = player.playWhenReady && pausingPlayer !== player &&
+            player.playbackState != Player.STATE_ENDED
+        if (action == PlayerWidget.TOGGLE) {
+            if (playing) transport.pause(player)
+            else {
+                if (player.playbackState == Player.STATE_ENDED) player.seekTo(0)
+                transport.play(player)
+            }
+        } else {
+            val wrapper = wrappers[player] ?: return
+            if (action == PlayerWidget.NEXT) wrapper.seekToNext() else wrapper.seekToPrevious()
+            // A troca com mistura muda quem e o ativo.
+            player = activePlayer ?: return
+            transport.play(player)
+        }
+        refreshWidget()
+    }
+
+    private fun holdForeground() {
+        val manager = getSystemService(NotificationManager::class.java) ?: return
+        val channel = DefaultMediaNotificationProvider.DEFAULT_CHANNEL_ID
+        if (manager.getNotificationChannel(channel) == null) {
+            manager.createNotificationChannel(
+                NotificationChannel(channel, "Reprodução", NotificationManager.IMPORTANCE_LOW)
+            )
+        }
+        val notification = Notification.Builder(this, channel)
+            .setSmallIcon(R.drawable.widget_note)
+            .setContentTitle("e. music")
+            .build()
+        try {
+            startForeground(DefaultMediaNotificationProvider.DEFAULT_NOTIFICATION_ID, notification)
+        } catch (_: Exception) {
+            return
+        }
+        // Nada para tocar (fila apagada): o aviso sai. Com fila, a
+        // notificacao da musica ja tomou o lugar dele.
+        handler.postDelayed({
+            if ((activePlayer?.mediaItemCount ?: 0) == 0) stopForeground(STOP_FOREGROUND_REMOVE)
+        }, 5000)
+    }
 
     private fun crossfadeSeconds(): Int =
         (prefs?.getInt("crossfade-segundos", 0) ?: 0).coerceIn(0, 10)
@@ -1400,6 +1527,11 @@ class PlaybackService : MediaSessionService() {
         wrappers[second] = TransitionPlayer(second, transport)
         first.addListener(playerListener(first))
         second.addListener(playerListener(second))
+        val widgetWatcher = object : Player.Listener {
+            override fun onEvents(player: Player, events: Player.Events) = refreshWidget()
+        }
+        first.addListener(widgetWatcher)
+        second.addListener(widgetWatcher)
         prefs?.registerOnSharedPreferenceChangeListener(prefsListener)
         // Timer gravado volta congelado: so conta quando der
         // play, nunca expira com o servico recem-criado e a
@@ -1500,6 +1632,8 @@ class PlaybackService : MediaSessionService() {
         handler.removeCallbacks(monitorRunnable)
         handler.removeCallbacks(meterRunnable)
         cancelRamp()
+        handler.removeCallbacks(widgetRunnable)
+        publishWidget(stopped = true)
         prefs?.unregisterOnSharedPreferenceChangeListener(prefsListener)
         fade = null
         wrappers.clear()

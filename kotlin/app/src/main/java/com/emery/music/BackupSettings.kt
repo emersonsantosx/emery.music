@@ -11,7 +11,7 @@ private val BACKUP_INTS = setOf(
     "crossfade-segundos", "cache-limite-mb", "fade-tocar-ms", "fade-busca-ms", "troca-manual-ms"
 )
 private val BACKUP_STRINGS = setOf(
-    "tema", "tema-reprodutor", "troca-manual", "fontes-letra-v1", "eqGeral", "ordem-musicas",
+    "tema", "tema-reprodutor", "troca-manual", "widget-tema", "fontes-letra-v1", "eqGeral", "ordem-musicas",
     "ordem-albuns", "ordem-artistas", "ordem-favoritas", "ordem-genero"
 )
 

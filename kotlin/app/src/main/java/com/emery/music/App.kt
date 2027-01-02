@@ -1,5 +1,6 @@
 package com.emery.music
 
+import androidx.compose.runtime.saveable.rememberSaveable
 import android.Manifest
 import android.app.Activity
 import android.bluetooth.BluetoothClass
@@ -743,6 +744,47 @@ internal fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                 } catch (_: Exception) { false }
             }
             notice = if (saved) "Cópia salva" else "Não foi possível salvar a cópia"
+        }
+    }
+    // Playlists em M3U: uma para salvar, varias para abrir.
+    var exportPlaylistId by rememberSaveable { mutableStateOf(0L) }
+    val playlistSaveLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/octet-stream")
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        val pl = playlists.firstOrNull { it.id == exportPlaylistId }
+        val byId = songs.associateBy { it.id }
+        val list = pl?.songIds?.mapNotNull { byId[it] }.orEmpty()
+        if (pl == null || list.isEmpty()) {
+            notice = "Nada para exportar"
+            return@rememberLauncherForActivityResult
+        }
+        scope.launch {
+            val saved = withContext(Dispatchers.IO) { writePlaylist(context, uri, pl.name, list) }
+            notice = if (saved) "Playlist exportada" else "Não foi possível exportar"
+        }
+    }
+    val playlistOpenLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isEmpty()) return@rememberLauncherForActivityResult
+        if (songs.isEmpty()) {
+            notice = "Espere as músicas carregarem e tente de novo"
+            return@rememberLauncherForActivityResult
+        }
+        val library = songs
+        scope.launch {
+            val result = withContext(Dispatchers.IO) { readPlaylists(context, uris, library) }
+            if (result.playlists.isEmpty()) {
+                notice = if (result.total == 0) "Esse arquivo não é uma playlist M3U"
+                else "Nenhuma música da playlist está neste aparelho"
+                return@launch
+            }
+            // Mesmo nome junta com a que ja existe, sem duplicar.
+            playlists = mergePlaylists(playlists, result.playlists, library)
+            savePlaylists()
+            val name = result.playlists.singleOrNull()?.name ?: "${result.playlists.size} playlists"
+            notice = "Importado: $name (${result.found} de ${result.total})"
         }
     }
     val backupOpenLauncher = rememberLauncherForActivityResult(
@@ -1868,6 +1910,7 @@ internal fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                     onTransitions = { pushDetail(Detail.Transitions) },
                     onBackup = { backupSaveLauncher.launch("emery-music-copia.json") },
                     onRestore = { backupOpenLauncher.launch(arrayOf("*/*")) },
+                    onImportPlaylists = { playlistOpenLauncher.launch(arrayOf("*/*")) },
                     onCarMode = {
                         if (currentSong == null) {
                             notice = "Toque uma música para abrir o modo carro"
@@ -1939,6 +1982,11 @@ internal fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                             onBack = { popDetail() },
                             onPlay = { queue, song, sh -> playback.playQueue(queue, song, sh) },
                             onMore = { optionsSong = it },
+                            onExport = {
+                                exportPlaylistId = pl.id
+                                val file = pl.name.replace(Regex("[\\\\/:*?\"<>|]"), " ").trim().ifEmpty { "playlist" }
+                                playlistSaveLauncher.launch("$file.m3u8")
+                            },
                             onRemove = { song ->
                                 playlists = playlists.map {
                                     if (it.id == pl.id) {
@@ -2081,6 +2129,7 @@ internal fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                         playlists = playlists,
                         onPlaylist = { pushDetail(Detail.Playlist(it)) },
                         onNewPlaylist = { createForSong = null; createForSongs = emptyList(); creatingPlaylist = true },
+                        onImportPlaylists = { playlistOpenLauncher.launch(arrayOf("*/*")) },
                         onMore = { optionsSong = it },
                         onAlbumOptions = { blockOptions = albumTarget(it) },
                         onArtistOptions = { blockOptions = artistTarget(it) },
