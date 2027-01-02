@@ -1,5 +1,7 @@
 package com.emery.music
 
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.ime
 import android.Manifest
 import android.app.Activity
 import android.content.ComponentName
@@ -462,10 +464,13 @@ internal fun SearchScreen(
     val visibleArtists = if (artistsExpanded) data.artists else data.artists.take(6)
     val visibleAlbums = if (albumsExpanded) data.albums else data.albums.take(8)
     val visibleSongs = if (songsExpanded) data.songs else data.songs.take(12)
+    // Com o teclado aberto os ultimos resultados ainda rolam
+    // para cima dele.
+    val keyboard = WindowInsets.ime.asPaddingValues().calculateBottomPadding()
     LazyColumn(
         state = listState,
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(top = LayoutState.topPad, bottom = LayoutState.bottomPad + 18.dp)
+        contentPadding = PaddingValues(top = LayoutState.topPad, bottom = maxOf(LayoutState.bottomPad, keyboard) + 18.dp)
     ) {
         if (data.artists.isEmpty() && data.albums.isEmpty() && data.songs.isEmpty() &&
             foundPlaylists.isEmpty() && emptyReady
