@@ -85,6 +85,7 @@ internal fun saveQueueItems(context: Context, queue: List<Song>) {
                     .put("titulo", song.title).put("artista", song.artist)
                     .put("album", song.album)
                     .put("capa", song.albumArtUri?.toString() ?: "")
+                    .put("faixa", song.track)
             )
         }
         val target = queueItemsFile(context)
@@ -95,7 +96,8 @@ internal fun saveQueueItems(context: Context, queue: List<Song>) {
 }
 
 private fun queueItem(
-    id: Long, uri: Uri, title: String, artist: String, album: String, art: Uri?
+    id: Long, uri: Uri, title: String, artist: String, album: String, art: Uri?,
+    track: Int = 0
 ): MediaItem = MediaItem.Builder()
     .setMediaId(id.toString())
     .setUri(uri)
@@ -104,6 +106,7 @@ private fun queueItem(
             .setTitle(title)
             .setArtist(artist)
             .setAlbumTitle(album)
+            .setTrackNumber(track)
             .setArtworkUri(art)
             .build()
     )
@@ -122,7 +125,8 @@ internal fun loadQueueItems(context: Context): List<MediaItem> {
                     o.getLong("id"), Uri.parse(o.getString("uri")),
                     repairMojibake(o.optString("titulo")), repairMojibake(o.optString("artista")),
                     repairMojibake(o.optString("album")),
-                    if (art.isEmpty()) null else Uri.parse(art)
+                    if (art.isEmpty()) null else Uri.parse(art),
+                    o.optInt("faixa")
                 )
             }
         }

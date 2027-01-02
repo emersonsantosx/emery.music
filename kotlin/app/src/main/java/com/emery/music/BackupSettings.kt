@@ -5,11 +5,13 @@ package com.emery.music
 private val BACKUP_BOOLEANS = setOf(
     "fotosFundo", "letras", "contrasteLetra", "carro-tela-acesa", "carro-bluetooth",
     "carro-bluetooth-sair",
-    "eqPorAparelho", "eqNivelar"
+    "eqPorAparelho", "eqNivelar", "crossfade-album"
 )
-private val BACKUP_INTS = setOf("crossfade-segundos", "cache-limite-mb")
+private val BACKUP_INTS = setOf(
+    "crossfade-segundos", "cache-limite-mb", "fade-tocar-ms", "fade-busca-ms", "troca-manual-ms"
+)
 private val BACKUP_STRINGS = setOf(
-    "tema", "tema-reprodutor", "fontes-letra-v1", "eqGeral", "ordem-musicas",
+    "tema", "tema-reprodutor", "troca-manual", "fontes-letra-v1", "eqGeral", "ordem-musicas",
     "ordem-albuns", "ordem-artistas", "ordem-favoritas", "ordem-genero"
 )
 

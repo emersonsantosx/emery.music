@@ -1822,6 +1822,7 @@ internal fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                     onLyricSources = { pushDetail(Detail.LyricSources) },
                     onEqualizer = { pushDetail(Detail.Equalizer) },
                     onStorage = { pushDetail(Detail.Storage) },
+                    onTransitions = { pushDetail(Detail.Transitions) },
                     onBackup = { backupSaveLauncher.launch("emery-music-copia.json") },
                     onRestore = { backupOpenLauncher.launch(arrayOf("*/*")) },
                     onCarMode = {
@@ -1839,6 +1840,12 @@ internal fun EmeryApp(controllerFuture: ListenableFuture<MediaController>?) {
                 )
                 detail is Detail.Equalizer -> EqualizerScreen(
                     onSavePreset = { namingEqPreset = true },
+                    onBack = { popDetail() },
+                    listState = detailScrollState?.list ?: fallbackScrollState
+                )
+                detail is Detail.Transitions -> TransitionsScreen(
+                    config = config,
+                    onChanged = { saveConfig() },
                     onBack = { popDetail() },
                     listState = detailScrollState?.list ?: fallbackScrollState
                 )

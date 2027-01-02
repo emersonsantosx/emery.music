@@ -66,8 +66,13 @@ class PlaybackService : MediaSessionService() {
         val targetIndex: Int,
         val queueHash: Int,
         val fadeMs: Long,
-        val outgoingDurationMs: Long
+        val outgoingDurationMs: Long,
+        // Troca pedida por ele: a mistura anda pelo relogio a
+        // partir do momento em que a nova comeca a soar.
+        val manual: Boolean = false
     ) {
+        val createdAtMs: Long = SystemClock.elapsedRealtime()
+        var soundingSinceMs: Long = 0
         var lastIncomingPositionMs: Long = 0
         var lastTickAtMs: Long = SystemClock.elapsedRealtime()
         // Buffering no meio da mistura: congela o que sai em vez
@@ -148,6 +153,253 @@ class PlaybackService : MediaSessionService() {
 
     private val monitorRunnable = Runnable { tickCrossfade() }
 
+    // Volume final de cada reprodutor: a parte dele na mistura
+    // vezes o fade de tocar, pausar e buscar.
+    private val mix = HashMap<ExoPlayer, Float>()
+    private var duck = 1f
+    private var rampRunnable: Runnable? = null
+    private var rampEnd: (() -> Unit)? = null
+    private var pausingPlayer: ExoPlayer? = null
+    private var pendingSeekMs: Long? = null
+    private val wrappers = HashMap<ExoPlayer, TransitionPlayer>()
+
+    private fun setMix(player: ExoPlayer, value: Float) {
+        mix[player] = value
+        player.volume = value * duck
+    }
+
+    private fun setDuck(value: Float) {
+        duck = value
+        listOfNotNull(activePlayer, standbyPlayer).forEach { it.volume = (mix[it] ?: 1f) * duck }
+    }
+
+    private fun cancelRamp() {
+        rampRunnable?.let { handler.removeCallbacks(it) }
+        rampRunnable = null
+        rampEnd = null
+        pausingPlayer = null
+        pendingSeekMs = null
+    }
+
+    private fun ramp(to: Float, fullMs: Int, end: (() -> Unit)? = null) {
+        rampRunnable?.let { handler.removeCallbacks(it) }
+        val from = duck
+        val length = (fullMs * abs(to - from)).toLong()
+        rampEnd = end
+        val start = SystemClock.uptimeMillis()
+        val step = object : Runnable {
+            override fun run() {
+                val p = if (length <= 0) 1f else
+                    ((SystemClock.uptimeMillis() - start).toFloat() / length).coerceIn(0f, 1f)
+                setDuck(from + (to - from) * p)
+                if (p < 1f) {
+                    handler.postDelayed(this, 15)
+                } else {
+                    rampRunnable = null
+                    val done = rampEnd
+                    rampEnd = null
+                    done?.invoke()
+                }
+            }
+        }
+        rampRunnable = step
+        step.run()
+    }
+
+    private fun setting(key: String, fallback: Int): Int = prefs?.getInt(key, fallback) ?: fallback
+
+    private fun pauseSmoothly(player: ExoPlayer) {
+        val ms = setting(TransitionKeys.PLAY_FADE, TransitionKeys.PLAY_FADE_DEFAULT)
+        if (pausingPlayer === player) return
+        transport.flush()
+        if (ms <= 0 || !player.isPlaying) {
+            player.pause()
+            return
+        }
+        pausingPlayer = player
+        ramp(0f, ms) {
+            pausingPlayer = null
+            // Troca manual no meio: a que saia some junto.
+            if (fade?.manual == true) commitFade()
+            player.pause()
+            setDuck(1f)
+        }
+    }
+
+    private val transport = object : TransportControl {
+        override fun play(player: ExoPlayer) {
+            val ms = setting(TransitionKeys.PLAY_FADE, TransitionKeys.PLAY_FADE_DEFAULT)
+            if (pausingPlayer === player) {
+                // Play no meio do fade de pausa: so volta a subir.
+                cancelRamp()
+                ramp(1f, ms)
+                return
+            }
+            if (player.playWhenReady) {
+                player.play()
+                return
+            }
+            cancelRamp()
+            if (ms > 0 && player === activePlayer) {
+                setDuck(0f)
+                player.play()
+                ramp(1f, ms)
+            } else {
+                setDuck(1f)
+                player.play()
+            }
+        }
+
+        override fun pause(player: ExoPlayer) {
+            if (player === activePlayer) pauseSmoothly(player) else player.pause()
+        }
+
+        override fun pausing(player: ExoPlayer): Boolean = pausingPlayer === player
+
+        override fun pendingSeek(player: ExoPlayer): Long? =
+            if (player === activePlayer) pendingSeekMs else null
+
+        override fun seek(player: ExoPlayer, index: Int, positionMs: Long): Boolean {
+            flush()
+            if (player !== activePlayer || !player.playWhenReady) return false
+            if (index != player.currentMediaItemIndex) {
+                return startManualFade(player, null, index, positionMs)
+            }
+            // Buscar na escolhida durante a mistura: fica so ela.
+            if (fade?.manual == true) commitFade()
+            val ms = setting(TransitionKeys.SEEK_FADE, TransitionKeys.SEEK_FADE_DEFAULT)
+            if (ms <= 0 || !player.isPlaying || positionMs < 0) return false
+            pendingSeekMs = positionMs
+            ramp(0f, ms / 2) {
+                pendingSeekMs = null
+                player.seekTo(index, positionMs)
+                ramp(1f, ms / 2)
+            }
+            return true
+        }
+
+        override fun load(
+            player: ExoPlayer, items: List<MediaItem>, index: Int, positionMs: Long
+        ): Boolean {
+            flush()
+            if (player !== activePlayer || !player.isPlaying || index !in items.indices) return false
+            return startManualFade(player, items, index, positionMs)
+        }
+
+        override fun flush() {
+            val end = rampEnd
+            val waiting = pausingPlayer != null || pendingSeekMs != null
+            if (!waiting) return
+            rampRunnable?.let { handler.removeCallbacks(it) }
+            rampRunnable = null
+            rampEnd = null
+            setDuck(0f)
+            end?.invoke()
+            cancelRamp()
+            setDuck(1f)
+        }
+    }
+
+    // Troca manual com mistura: a atual segue tocando sem ser
+    // tocada e some enquanto a escolhida entra no outro
+    // reprodutor, que a sessao passa a mostrar na hora.
+    private fun startManualFade(
+        active: ExoPlayer, items: List<MediaItem>?, index: Int, positionMs: Long
+    ): Boolean {
+        val mode = prefs?.getString(TransitionKeys.MANUAL, TransitionKeys.MANUAL_OFF)
+            ?: TransitionKeys.MANUAL_OFF
+        val fadeMs = manualFadeMs(
+            mode, setting(TransitionKeys.MANUAL_SHORT, TransitionKeys.MANUAL_SHORT_DEFAULT),
+            crossfadeSeconds()
+        )
+        if (fadeMs <= 0) return false
+        val current = fade
+        if (current != null) {
+            // Segunda troca antes de a primeira soar: so muda o
+            // destino, a que esta audivel continua.
+            if (current.manual && current.soundingSinceMs == 0L && items == null) return false
+            commitFade()
+        }
+        // O commit pode ter trocado quem e o ativo.
+        val outgoing = activePlayer ?: return false
+        val incoming = standbyPlayer ?: return false
+        if (outgoing !== active || !outgoing.isPlaying) return false
+        if (items == null && index !in 0 until outgoing.mediaItemCount) return false
+        incoming.setAudioAttributes(audioAttributes, false)
+        setMix(incoming, 0f)
+        incoming.repeatMode = outgoing.repeatMode
+        incoming.shuffleModeEnabled = false
+        incoming.playbackParameters = outgoing.playbackParameters
+        if (items != null) {
+            incoming.setMediaItems(items, index, positionMs)
+        } else if (standbyQueueVersion == queueVersion &&
+            incoming.mediaItemCount == outgoing.mediaItemCount
+        ) {
+            incoming.seekTo(index, positionMs.coerceAtLeast(0))
+        } else {
+            val copy = (0 until outgoing.mediaItemCount).map { outgoing.getMediaItemAt(it) }
+            incoming.setMediaItems(copy, index, positionMs.coerceAtLeast(0))
+        }
+        incoming.prepare()
+        outgoing.setPauseAtEndOfMediaItems(true)
+        disarm()
+        activePlayer = incoming
+        standbyPlayer = outgoing
+        if (items != null) queueVersion++
+        fade = FadeState(
+            outgoing = outgoing,
+            incoming = incoming,
+            outgoingIndex = outgoing.currentMediaItemIndex,
+            targetIndex = index,
+            // Fila nova: a copia antiga nao serve de reserva.
+            queueHash = if (items != null) -1 else queueSignature(incoming, includeRepeat = false),
+            fadeMs = fadeMs,
+            outgoingDurationMs = outgoing.duration,
+            manual = true
+        )
+        applyEndOfSongSetting()
+        incoming.play()
+        mediaSession?.setPlayer(wrappers.getValue(incoming))
+        recordRecent(incoming.currentMediaItem)
+        playMeter.restart()
+        meterTick()
+        scheduleMonitor(20)
+        return true
+    }
+
+    private fun updateManualFade(f: FadeState) {
+        val now = SystemClock.elapsedRealtime()
+        if (!f.incoming.playWhenReady) {
+            commitFade()
+            return
+        }
+        // Quem segura o foco de audio e a que sai. Ligacao: a
+        // escolhida assume o foco e espera a chamada acabar. Outro
+        // aplicativo ou fone arrancado: pausa de verdade, sem
+        // roubar o som de volta. Chegar ao proprio fim nao conta.
+        val outgoingDone = f.outgoing.playbackState == Player.STATE_ENDED ||
+            f.outgoingDurationMs - f.outgoing.currentPosition <= 500
+        if (!outgoingDone && !f.outgoing.playWhenReady) {
+            f.incoming.pause()
+            commitFade()
+            return
+        }
+        if (f.outgoing.playbackSuppressionReason ==
+            Player.PLAYBACK_SUPPRESSION_REASON_TRANSIENT_AUDIO_FOCUS_LOSS
+        ) {
+            commitFade()
+            return
+        }
+        if (f.soundingSinceMs == 0L) {
+            if (f.incoming.isPlaying) f.soundingSinceMs = now
+            else if (now - f.createdAtMs > 3000) commitFade()
+            return
+        }
+        val progress = ((now - f.soundingSinceMs).toFloat() / f.fadeMs).coerceIn(0f, 1f)
+        applyFadeVolumes(progress)
+        if (progress >= 1f || outgoingDone) commitFade()
+    }
+
     private val prefsListener =
         SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
             when (key) {
@@ -167,7 +419,7 @@ class PlaybackService : MediaSessionService() {
                         scheduleMonitor(0)
                     }
                 }
-                "crossfade-segundos" -> scheduleMonitor(0)
+                "crossfade-segundos", TransitionKeys.KEEP_ALBUMS -> scheduleMonitor(0)
             }
         }
 
@@ -257,11 +509,16 @@ class PlaybackService : MediaSessionService() {
             // Vencer no meio do crossfade pausa a mistura como
             // ela esta, sem descartar a musica que estava
             // saindo: dar play retoma o fade de onde parou.
+            if (f.manual) {
+                commitFade()
+                activePlayer?.let { pauseSmoothly(it) }
+                return
+            }
             f.outgoing.pause()
             f.incoming.pause()
             resetFadeClocks(f)
         } else {
-            activePlayer?.pause()
+            activePlayer?.let { pauseSmoothly(it) }
         }
     }
 
@@ -325,6 +582,10 @@ class PlaybackService : MediaSessionService() {
     private fun applyEndOfSongSetting() {
         val armed = prefs?.getBoolean("timer-fim-musica", false) == true
         val f = fade
+        if (f?.manual == true) {
+            f.incoming.setPauseAtEndOfMediaItems(armed)
+            return
+        }
         if (f == null) {
             // No fim desta musica: pausa no fim do item, inclusive
             // com repetir uma faixa e na ultima da fila, onde a
@@ -499,7 +760,7 @@ class PlaybackService : MediaSessionService() {
         // durante o fade e o reprodutor que esta saindo, senao o
         // pedido do novo pausaria o antigo no comeco da mistura.
         standby.setAudioAttributes(audioAttributes, false)
-        standby.volume = 0f
+        setMix(standby, 0f)
         if (standbyQueueVersion == queueVersion &&
             standby.mediaItemCount == active.mediaItemCount &&
             standby.mediaItemCount > 0
@@ -531,14 +792,14 @@ class PlaybackService : MediaSessionService() {
         // se cruzam sem mergulho no meio, como nos players de
         // referencia. Rampa reta dos dois lados soa como um buraco.
         val angle = progress.coerceIn(0f, 1f) * (PI / 2).toFloat()
-        f.outgoing.volume = cos(angle)
-        f.incoming.volume = sin(angle)
+        setMix(f.outgoing, cos(angle))
+        setMix(f.incoming, sin(angle))
     }
 
     private fun startFade(active: ExoPlayer, targetIndex: Int, fadeMs: Long, durationMs: Long) {
         val incoming = standbyPlayer ?: return
         val outgoing = active
-        incoming.volume = 0f
+        setMix(incoming, 0f)
         if (incoming.currentMediaItemIndex != targetIndex || incoming.currentPosition > 250) {
             incoming.seekTo(targetIndex, 0)
         }
@@ -564,7 +825,7 @@ class PlaybackService : MediaSessionService() {
             outgoingDurationMs = durationMs
         )
         disarm()
-        mediaSession?.setPlayer(incoming)
+        mediaSession?.setPlayer(wrappers.getValue(incoming))
         activePlayer = incoming
         standbyPlayer = outgoing
         incoming.play()
@@ -590,7 +851,7 @@ class PlaybackService : MediaSessionService() {
             prefs?.getBoolean("timer-fim-musica", false) == true
         fade = null
         disarm()
-        f.incoming.volume = 1f
+        setMix(f.incoming, 1f)
         f.incoming.setAudioAttributes(audioAttributes, true)
         if (fires) {
             // Desliga antes de pausar para o listener de pausa
@@ -613,7 +874,7 @@ class PlaybackService : MediaSessionService() {
             f.outgoing.clearMediaItems()
             standbyQueueVersion = null
         }
-        f.outgoing.volume = 1f
+        setMix(f.outgoing, 1f)
         f.outgoing.setPauseAtEndOfMediaItems(false)
         f.outgoing.setAudioAttributes(audioAttributes, false)
         activePlayer = f.incoming
@@ -752,8 +1013,10 @@ class PlaybackService : MediaSessionService() {
             // proxima troca ja e corte seco (item 68). Fade
             // congelado por pausa nao reagenda: eventos de pulo,
             // busca, fila e play chamam o monitor quando precisa.
-            updateFade(currentFade)
-            if (fade?.incoming?.playWhenReady == true) scheduleMonitor(40)
+            if (currentFade.manual) updateManualFade(currentFade) else updateFade(currentFade)
+            if (fade?.incoming?.playWhenReady == true) {
+                scheduleMonitor(if (fade?.manual == true) 20 else 40)
+            }
             return
         }
         val active = activePlayer ?: return
@@ -762,7 +1025,11 @@ class PlaybackService : MediaSessionService() {
             // Desligado nas configuracoes, como o zero do Samsung
             // Music. A mudanca de preferencia religa o monitor.
             disarm()
-            if (active.volume != 1f) active.volume = 1f
+            if ((mix[active] ?: 1f) != 1f) setMix(active, 1f)
+            return
+        }
+        if (pausingPlayer != null || pendingSeekMs != null) {
+            scheduleMonitor(100)
             return
         }
         if (!active.playWhenReady) {
@@ -774,7 +1041,7 @@ class PlaybackService : MediaSessionService() {
             scheduleMonitor(400)
             return
         }
-        if (active.volume != 1f) active.volume = 1f
+        if ((mix[active] ?: 1f) != 1f) setMix(active, 1f)
         // Timer no fim desta musica manda pausar, nao misturar com
         // a proxima. Sem crossfade nessa troca.
         if (prefs?.getBoolean("timer-fim-musica", false) == true) {
@@ -798,6 +1065,23 @@ class PlaybackService : MediaSessionService() {
         // Musica curta nao vira so fade: no maximo metade dela. E
         // se a proxima e curta, o fade nao passa dela, para nao
         // atravessar duas trocas de uma vez.
+        // Faixas seguidas do mesmo album tocam emendadas: o
+        // reprodutor ja passa de uma para a outra sem intervalo.
+        if (targetIndex != active.currentMediaItemIndex &&
+            prefs?.getBoolean(TransitionKeys.KEEP_ALBUMS, true) != false
+        ) {
+            val now = active.getMediaItemAt(active.currentMediaItemIndex).mediaMetadata
+            val next = active.getMediaItemAt(targetIndex).mediaMetadata
+            if (continuesAlbum(
+                    now.albumTitle?.toString(), now.artworkUri?.toString(), now.trackNumber,
+                    next.albumTitle?.toString(), next.artworkUri?.toString(), next.trackNumber
+                )
+            ) {
+                disarm()
+                scheduleMonitor(1000)
+                return
+            }
+        }
         var fadeMs = minOf(seconds * 1000L, duration / 2)
         val standby = standbyPlayer
         if (standby != null && armedTargetIndex == targetIndex && standby.duration > 0) {
@@ -946,7 +1230,7 @@ class PlaybackService : MediaSessionService() {
                         oldPosition.positionMs > 250
                 val seekAway = newPosition.mediaItemIndex != f?.targetIndex
                 if (reason == Player.DISCONTINUITY_REASON_SEEK &&
-                    f != null && f.incoming === player &&
+                    f != null && !f.manual && f.incoming === player &&
                     (seekFromIncoming || seekAway)
                 ) {
                     commitFade()
@@ -999,7 +1283,7 @@ class PlaybackService : MediaSessionService() {
                 if (playWhenReady) {
                     // Play com a mistura congelada retoma as duas
                     // musicas de onde pararam, nao so a nova.
-                    if (f != null && f.incoming === player) resumeFade(f)
+                    if (f != null && !f.manual && f.incoming === player) resumeFade(f)
                     scheduleMonitor(0)
                 } else {
                     // Pausa salva posicao e musica na hora, sem
@@ -1008,7 +1292,14 @@ class PlaybackService : MediaSessionService() {
                     // Pausa durante o fade congela a mistura em
                     // vez de encerrar e descartar o resto da
                     // musica que estava saindo (item 36).
-                    if (f != null && f.incoming === player) freezeFade(f)
+                    // Pausa do sistema no meio de um fade nosso.
+                    if (pausingPlayer != null || pendingSeekMs != null) {
+                        cancelRamp()
+                        setDuck(1f)
+                    }
+                    if (f != null && f.incoming === player) {
+                        if (f.manual) commitFade() else freezeFade(f)
+                    }
                 }
             }
 
@@ -1103,6 +1394,8 @@ class PlaybackService : MediaSessionService() {
         Eq.levelListener = { trackGains.keys.toList().forEach { levelTrack(it) } }
         activePlayer = first
         standbyPlayer = second
+        wrappers[first] = TransitionPlayer(first, transport)
+        wrappers[second] = TransitionPlayer(second, transport)
         first.addListener(playerListener(first))
         second.addListener(playerListener(second))
         prefs?.registerOnSharedPreferenceChangeListener(prefsListener)
@@ -1116,7 +1409,7 @@ class PlaybackService : MediaSessionService() {
             Intent(this, MainActivity::class.java),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
-        mediaSession = MediaSession.Builder(this, first)
+        mediaSession = MediaSession.Builder(this, wrappers.getValue(first))
             .setSessionActivity(openApp)
             .setCallback(object : MediaSession.Callback {
                 @OptIn(UnstableApi::class)
@@ -1203,8 +1496,12 @@ class PlaybackService : MediaSessionService() {
         if (timerArmed) persistTimerRemaining(timerRemainingNowMs())
         handler.removeCallbacks(timerRunnable)
         handler.removeCallbacks(monitorRunnable)
+        handler.removeCallbacks(meterRunnable)
+        cancelRamp()
         prefs?.unregisterOnSharedPreferenceChangeListener(prefsListener)
         fade = null
+        wrappers.clear()
+        mix.clear()
         mediaSession?.release()
         mediaSession = null
         activePlayer?.release()
